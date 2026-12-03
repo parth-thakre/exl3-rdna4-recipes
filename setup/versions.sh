@@ -5,7 +5,7 @@
 
 # ExLlamaV3 v1.6.9 plus one commit (b053208, 2026-12-02: no host sync in hgemm_ragged). v1.6.9 adds Inkling 2 Mini
 # (looped MoE, its MTP/DSpark drafter and vision). Our patch is `git diff <commit> rdna4-up169`, our 15 commits rebased
-# (branch rdna4-up169 of parth-thakre/exllamav3); see patches/README.md for how to regenerate it. The previous base is
+# plus 0016 for Inkling's DFlash2 drafter (branch rdna4-up169 of parth-thakre/exllamav3); see patches/README.md for how to regenerate it. The previous base is
 # still available (patches/README.md, "Previous base"):
 #   EXLLAMAV3_COMMIT=0662fac591992c6d5f11d041b1cf2136d62e536d EXLLAMAV3_PATCH=patches/previous/exllamav3-rdna4-0662fac.patch
 EXLLAMAV3_GIT_URL=${EXLLAMAV3_GIT_URL:-https://github.com/turboderp-org/exllamav3}

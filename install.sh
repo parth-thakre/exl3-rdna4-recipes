@@ -4,7 +4,7 @@
 # container/run.sh, which downloads the model once and serves http://127.0.0.1:8096/v1.
 #
 #   curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | bash   Qwen3.8-27B (~14 GB)
-#   curl -fsSL .../install.sh | MODEL=inkling bash   Inkling 2 Mini (~12.7 GB)
+#   curl -fsSL .../install.sh | MODEL=inkling bash   Inkling 2 Mini (~13.3 GB with its draft)
 #   curl -fsSL .../install.sh | CTX=128k bash        environment and arguments go to container/run.sh
 #
 # Rerun it to update the recipe and start the server again. Needs Docker or Podman, curl, and git or tar.

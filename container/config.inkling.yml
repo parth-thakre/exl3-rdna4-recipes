@@ -2,7 +2,7 @@
 # serve/config.inkling.yml, with the models in /models and the network settings of container/config.yml (all interfaces
 # inside the container, no API key: publish the port on 127.0.0.1 only, or put a gateway with a key in front).
 # container/entrypoint.sh starts serve/run_tabby_inkling.sh with this file as --config, merged over container/config.yml
-# (tabbyAPI/config.yml in the image); CTX=<n>k writes a copy with another context size.
+# (tabbyAPI/config.yml in the image); CTX=<n>k, BATCH=<n> and DRAFT=mtp write a copy with those settings.
 network:
   host: 0.0.0.0
   port: 8096
@@ -27,14 +27,14 @@ model:
   # 4-bit keys and values (Q4), as the Qwen profile uses: 1.2 GB less VRAM than 8-bit at 128k, which is what leaves
   # room for three requests. ExLlamaV3's model_diff.py puts the 4-bit cache at KL divergence 0.0043 from an unquantized
   # cache on wiki2 rows of 2,048 tokens (8-bit: 0.0014; the 3.6 bpw weights themselves: 0.0085 from BF16), and a
-  # 124k-token prompt still recalls its code (notes/measurements.md). "8,8" with max_batch_size 1 is the setting the
-  # local-ai registry recipe was measured with (recipe commit b6f0904).
+  # 124k-token prompt still recalls its code (notes/measurements.md). "8,8" with max_batch_size 1 and the MTP head
+  # (DRAFT=mtp) is the setting the local-ai registry recipe was measured with (recipe commit b6f0904).
   # Prefill chunks of 1,024 tokens: with 2,048, a 106k-token prompt ran out of memory at 3.1 bpw.
   cache_mode: Q4
   chunk_size: 1024
   # Up to 3 requests decode together (agent subagents, parallel tool calls); more wait their turn. They share the
-  # cache_size tokens above: one request can use all 128k, or several split it. Coding prompts through the API: about
-  # 62 tok/s for one request, 89 combined for two, 114 for three.
+  # cache_size tokens above: one request can use all 128k, or several split it. Six coding prompts through the API,
+  # greedy: 83 tok/s for one request at a time, 166 combined for three at once (the MTP head: 64 and 122).
   max_batch_size: 3
   gpu_split_auto: true
   autosplit_reserve: [768]
@@ -47,10 +47,19 @@ model:
   tool_format: inkling
 
 draft_model:
-  # The model's own MTP head (the DSpark block drafter), no separate draft model. 2 tokens per step.
-  draft_mode: mtp
+  # inco.ai's DFlash2 drafter for Inkling 2 Mini (incoai/Inkling-2-Mini-DFlash2, Apache-2.0) as EXL3 8.0 bpw
+  # (setup/requant_draft.sh inkling; setup/download_models.sh inkling fetches it). ExLlamaV3 runs it on Inkling's looped
+  # layers with this recipe's patch (patches/features/0016). 0.60 GB on disk, about 330 MiB more VRAM than the MTP head.
+  # MODEL=inkling DRAFT=mtp container/run.sh (or -e DRAFT=mtp) goes back to the MTP head (draft_mode: mtp, 2 tokens, no row ceiling).
+  draft_mode: model
+  draft_model_dir: /models/draft
+  draft_model_name: Inkling-2-Mini-DFlash2-EXL3-8.0bpw
   draft_cache_mode: Q4
-  draft_num_tokens: 2
+  # 7 drafted tokens per step (the drafter's block of 8), but at most 16 rows per step over all requests, so three
+  # requests draft 4 tokens each. Greedy, combined for three: 151 vs 136 tok/s at 4.0 bpw, 164 vs 159 at 6.0 bpw
+  # (notes/measurements.md).
+  draft_num_tokens: 7
+  draft_max_rows: 16
 
 memory:
   # The value config.yml sets for Qwen, pinned here so this profile doesn't move with it.

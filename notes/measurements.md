@@ -153,15 +153,80 @@ tokens).
 
 ### Inkling 2 Mini (2026-12-03)
 
-`serve/run_tabby_inkling.sh` (`serve/config.inkling.yml`): turboderp's `sc_3.60bpw` quant at 91947fc, the MTP/DSpark
-drafter at 2 tokens, vision with the tower in system RAM, a 131,072-token cache (130,816-token requests), prefill chunks
-of 1,024. ExLlamaV3 b053208 + our patch, TabbyAPI 4d49d47, PyTorch 2.13 + ROCm 7.2 wheels, Fedora 45 (kernel 7.3.6).
+`serve/run_tabby_inkling.sh` (`serve/config.inkling.yml`): turboderp's `sc_3.60bpw` quant at 91947fc, inco.ai's
+DFlash2 drafter as EXL3 8.0 bpw (7 tokens, at most 16 rows per step), vision with the tower in system RAM, a
+131,072-token cache (130,816-token requests), prefill chunks of 1,024. ExLlamaV3 b053208 + our patch, TabbyAPI 4d49d47, PyTorch 2.13 + ROCm 7.2 wheels, Fedora 45 (kernel 7.3.6).
 The desktop ran on the iGPU, so the card started at about 57 MiB unless noted.
 
-The profile first shipped with an 8-bit cache and one request at a time (b6f0904, what the local-ai registry recipe
-measures). It now uses a 4-bit cache (`Q4`, as the Qwen profile does) and up to 3 requests at once.
+The profile first shipped with the model's own MTP/DSpark head (2 tokens), an 8-bit cache and one request at a time
+(b6f0904, what the local-ai registry recipe measures). Later on 2026-12-03 it moved to a 4-bit cache (`Q4`, as the Qwen
+profile does) and up to 3 requests at once, and then to the DFlash2 drafter. `DRAFT=mtp` still runs the MTP head.
 
-#### 4-bit cache, up to 3 requests (the profile since 2026-12-03)
+#### DFlash2 drafter (the profile since 2026-12-03)
+
+[incoai/Inkling-2-Mini-DFlash2](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2) at 4f9088e (Apache-2.0, 5
+layers, 0.99 GB in bf16), converted with `setup/requant_draft.sh inkling` (`convert.py -b 8.0 --out_scales always -cb
+mul1`; a second conversion gave the same bytes, SHA-256 `226c38a3…`). Upstream ExLlamaV3 refuses it: its `target_layer_ids` (5, 23, 41, 48) count executions of Inkling's looped layer
+stack, ending at the final norm, as the MTP head's do. Our `0016` maps them the same way the MTP head's are mapped. With
+the taps right but the anchor and mask tokens embedded without Inkling's embedding norm, the drafter accepted 0 of
+7,000 drafted tokens; with the norm, 465 of 945 on a greedy coding prompt. The checkpoint also softcaps the selector's
+score after its correction (`selector_softcap_mode: after_correction`, from inco.ai's SGLang patch); following that
+instead of capping first took a 600-token greedy run from 75.4 to 86.5 tok/s (445 vs 465 tokens accepted).
+
+Six coding prompts one after another, then three at once (1,000 tokens each, greedy; `conc.py seq 6` and `conc.py code
+3` with `TEMP=0`), at `max_batch_size: 3` and a 4-bit cache. Greedy removes sampling noise, but each drafter still
+leads Inkling to slightly different text (batched verification rounds differently; per-prompt speed within one run
+spans 71 to 98 tok/s), so gaps of a few tok/s between rows aren't resolved:
+
+| drafter | one request at a time | three at once, combined | server VRAM when loaded |
+|---|---|---|---|
+| MTP head, 2 tokens (the previous profile) | 64.1 tok/s | 121.9 tok/s | 14,549 MiB |
+| DFlash2 4.0 bpw, 7 tokens | 74.4 | 136.3 | 14,731 |
+| DFlash2 4.0 bpw, `draft_max_rows: 16` | 74.5 | 151.4 | 14,731 |
+| DFlash2 6.0 bpw, 7 tokens | 78.5 | 159.3 | 14,859 |
+| DFlash2 6.0 bpw, `draft_max_rows: 12` | 78.5 | 145.1 | 14,859 |
+| DFlash2 6.0 bpw, `draft_max_rows: 16` | 78.5 | 164.3 | 14,859 |
+| **DFlash2 8.0 bpw, `draft_max_rows: 16`** | **81.6** | **166.9** | 14,881 |
+
+The 8.0 bpw row is from the first version of `0016`, which undid the head's softcap with an inverse tanh; the final
+version asks the head for uncapped logits instead and measured 82.7 and 165.9 tok/s on the same prompts.
+`draft_max_rows` caps the rows one decoding step verifies over all requests: with 16, one request still drafts 7
+tokens, and three draft 4 each. Before switching to greedy runs we tried the same comparisons at temperature 0.6, where
+single-request runs of the 4.0 bpw drafter swung from 60 to 91 tok/s because each run wrote different code; that noise
+hid the differences between settings.
+
+The 8.0 bpw profile through the registry's checks and the concurrency script (temperature 0.6 where not noted; the
+same scripts as the MTP tables below):
+
+| | DFlash2 8.0 bpw, up to 3 requests |
+|---|---|
+| server VRAM when loaded / peak | 14,881 / 16,182 MiB |
+| registry gates | all six pass; decode 43.5 tok/s, prefill 1,563 |
+| code, one request (2,000 tokens) | 88.2 tok/s, 1,564 drafted tokens accepted and 1,488 rejected (MTP: 65.0) |
+| coding prompts started together | 79.0 tok/s alone; 69.1 + 60.8 for two (118.9 combined); 58.6 + 47.5 + 46.8 for three (137.4 combined) |
+| long prompt | 124,000 tokens at 1,667 tok/s, code recalled |
+| needles | three ~40k-token prompts at once and two ~58k-token ones, all recalled |
+| ~59k needle next to a coding prompt | recalled; the coding request decoded at 33.4 tok/s during the prefill (MTP: 22-23) |
+| test images | all right |
+| failed allocations logged by PyTorch (all recovered) | 6 |
+
+The table is from the first version of `0016`. On the published version the gates passed again (decode 42.9 tok/s,
+prefill 1,689), the server peaked at 16,181 MiB, the 123,902-token prompt recalled its code at 1,663 tok/s and the
+test image read right; its 2,000-token code check ran at 74.9 tok/s (sampled, so it moves from run to run).
+
+In the one run of the gates' short-prose speed check (temperature 0.8), DFlash2 matched the MTP head (43.5 vs 43.4
+tok/s; that check swings widely from run to run, 43.4-54.1 across the ten MTP runs below).
+
+Next to a desktop (a process holding 1,000 MiB, as below), the drafter's ~330 MiB costs the settings that used to fit:
+128k with `BATCH=1` and 64k with up to 3 requests both fail to load ("Insufficient VRAM in split"). 64k with one request
+loads at 13,687 MiB and peaks at 14,194 on short prompts. The load, chat, reasoning and tools gates passed (the runner
+then stops at the 92k context gate, before the speed check, and the 124k prompt needs more than 64k); its code check
+ran at 74.7 tok/s and the test image read right. The 4.0 bpw drafter still loads at 128k with
+`BATCH=1` (14,137 MiB, peak 15,066; all six gates, code 83.7 tok/s, 123,902-token prompt recalled, 12 failed
+allocations recovered), but the profile ships one drafter, so for 128k next to a desktop the docs point to
+`DRAFT=mtp BATCH=1`, the MTP setting measured below.
+
+#### 4-bit cache, up to 3 requests, MTP head (the profile earlier on 2026-12-03)
 
 Run on the same install as the registry's runs below (code at b6f0904 plus documentation commits), with the config
 changed to `cache_mode: Q4`, `draft_cache_mode: Q4` and `max_batch_size` 1 or 3. The gates are the registry's
@@ -272,7 +337,8 @@ same chart: 0.0306.
 #### b053208 (since 2026-12-03)
 
 Since 2026-12-03 the recipe builds b053208 (v1.6.9 plus one commit) with the same 15 commits, three of them hand-ported
-([`patches/README.md`](../patches/README.md)), and TabbyAPI `main` 4d49d47. Plain b053208 can't load Qwen3.8 on ROCm (the dense GatedMLP check;
+([`patches/README.md`](../patches/README.md)), plus `0016` for Inkling's DFlash2 drafter (Python only, no kernel
+change), and TabbyAPI `main` 4d49d47. Plain b053208 can't load Qwen3.8 on ROCm (the dense GatedMLP check;
 "Inkling 2 Mini" above), so the "switches off equal plain upstream" check of earlier moves can't run on this base.
 Checks of the port (`wt-up169`, af384c0) with the recipe's settings, 2026-12-03 (`ab-upstream/port169_check.sh`):
 
@@ -867,7 +933,7 @@ setup/     versions.sh (pinned commits and patch files), lib.sh, rocm.sh, gpu_ch
            requant_draft.sh, env.sh, regen_patches.sh
 serve/     run_tabby.sh, run_tabby_inkling.sh, run_tabby_long.sh, run_tabby_xl.sh, stop_tabby.sh,
            config.example.yml, config.inkling.yml, open-webui.md
-patches/   exllamav3-rdna4.patch, features/ (the same as 15 commits), previous/ (0662fac base and PR #423)
+patches/   exllamav3-rdna4.patch, features/ (the same as 16 commits), previous/ (0662fac base and PR #423)
 bench/     speed, context, batching, GPQA and kernel tests (bench/README.md)
 kernels/   standalone HIP experiments: WMMA layout probe, HIP graph repro, hand-written attention
 notes/     measurements.md (this file), research-log.md (the working notes), reviews.md (the code reviews)

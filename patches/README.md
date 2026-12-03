@@ -5,11 +5,11 @@ All current patches target ExLlamaV3 `b053208` (v1.6.9 plus one commit, `dev` on
 | File | Applied by `setup/build_exllamav3.sh` | Contents |
 |---|---|---|
 | `exllamav3-rdna4.patch` | Always | Full combined diff: `git diff b053208 rdna4-up169`. |
-| `features/*.patch` | No | Same changes split into 15 commits for reading and review. |
+| `features/*.patch` | No | Same changes split into 16 commits for reading and review. |
 | `previous/exllamav3-rdna4-0662fac.patch` | Only if you select the previous base (`setup/versions.sh`) | Unchanged patch for the previous base (`0662fac`). |
 | `previous/pr423-dflash2-rejection-sampling-0662fac.patch` | Only with `WITH_PR423=1` on the previous base | Open upstream PR #423 by Rafa ([@rafatxf](https://github.com/rafatxf)), including review fixes. |
 
-`rdna4-up169` is our working branch, published at [parth-thakre/exllamav3](https://github.com/parth-thakre/exllamav3/tree/rdna4-up169). The combined patch is the validated artifact that `setup/build_exllamav3.sh` compiles. It touches only source files, `doc/env_vars.md`, and three tests (`test_gemv32.py`, `test_greedy_equal.py`, `tests/kernels/attention/test_paged_decode_layout.py`). The 15 files in `features/` are `git format-patch` output from `rdna4-up169`; applying them in order with `git am` on `b053208` yields the same tree as `exllamav3-rdna4.patch`.
+`rdna4-up169` is our working branch, published at [parth-thakre/exllamav3](https://github.com/parth-thakre/exllamav3/tree/rdna4-up169). The combined patch is the validated artifact that `setup/build_exllamav3.sh` compiles. It touches only source files, `doc/env_vars.md`, and four tests (`test_gemv32.py`, `test_greedy_equal.py`, `tests/kernels/attention/test_paged_decode_layout.py`, `tests/modules/draft/test_dflash2_looped.py`). The 16 files in `features/` are `git format-patch` output from `rdna4-up169`; applying them in order with `git am` on `b053208` yields the same tree as `exllamav3-rdna4.patch`.
 
 ## Commit breakdown
 
@@ -20,6 +20,7 @@ All current patches target ExLlamaV3 `b053208` (v1.6.9 plus one commit, `dev` on
 5. `0007`: documents `EXL3_BC_MLP_MAX_ROWS`.
 6. `0012`, `0013`: split-decode attention tuning on upstream's dense `(query, head)` row layout (v1.6.0), including `EXL3_DEC_*` overrides, the larger row cap with `EXL3_DEC_GROUP=1`, the Q4W kernel for 4-bit caches, plus tests and docs.
 7. `0014`, `0015`: falls back to one stage when a multi-stage split-decode tile exceeds shared memory (triggered by `EXL3_DEC_STAGES=2` at 16 query heads per KV head, not Qwen3.8), and keys cached launch picks on the single-split variant.
+8. `0016` (2026-12-03): runs [inco.ai's DFlash2 drafter for Inkling 2 Mini](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2). Its `target_layer_ids` count executions of Inkling's looped layers and end at the final norm, as the built-in MTP head's do, so they now map to the same `(layer, pass)` exports; the anchor and mask tokens go through Inkling's embedding norm; and the selector follows the checkpoint's `selector_softcap_mode: after_correction`, with the head handing over uncapped logits (`head_raw_logits`) so they're capped once, by the drafter's rule. Python only, with tests in `tests/modules/draft/test_dflash2_looped.py`. Not ROCm-specific: it is the one commit here that would apply as is to CUDA builds.
 
 The commit messages in `features/` reflect our development history and occasionally mention local checkout names (`wt-tree`, `$W/...`); `0011` removed those from test docstrings, and they do not affect the combined patch. All fixes from the code reviews ([`notes/reviews.md`](../notes/reviews.md)) are folded into these commits.
 

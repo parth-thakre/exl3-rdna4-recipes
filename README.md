@@ -5,25 +5,25 @@ Run quantized EXL3 language models on one AMD RX 9070 XT or RX 9070 (`gfx1201`, 
 It has two model profiles, and both install the same ways (a container one-liner or a host install):
 
 - **Qwen3.8-27B** (`SC_3.00bpw_H4` + 3.0 bpw DFlash2 draft). The faster coder: about 162 tok/s for code, up to 3 requests at once, 96k context next to a desktop (128k on a free card).
-- **Inkling 2 Mini** (`sc_3.60bpw`, 26.4B looped MoE with 5.4B active, built-in MTP/DSpark drafter). Faster prefill on long prompts, 128k context, up to 3 requests at once; it needs the card to itself, or a light desktop with one request or 64k.
+- **Inkling 2 Mini** (`sc_3.60bpw`, 26.4B looped MoE with 5.4B active, inco.ai's DFlash2 drafter). Faster prefill on long prompts, 128k context, up to 3 requests at once; it needs the card to itself, or a light desktop with one request at 64k (or 128k with its built-in MTP head).
 
 ## Profiles at a glance
 
 Speeds are typical for Parth's RX 9070 XT and move with the prompt content and draft acceptance rate.
 
-| | Qwen3.8-27B (DFlash2) | Inkling 2 Mini (MTP/DSpark) |
+| | Qwen3.8-27B (DFlash2) | Inkling 2 Mini (DFlash2) |
 |---|---|---|
 | Container | `container/run.sh` | `MODEL=inkling container/run.sh` |
 | Host install | `serve/run_tabby.sh` | `serve/run_tabby_inkling.sh` |
-| Weights on disk | 13.4 GB main + 0.9 GB draft | 12.7 GB (drafter and vision included) |
-| Speculation | Separate DFlash2 draft, 7 tokens | Built-in MTP/DSpark head, 2 tokens |
+| Weights on disk | 13.4 GB main + 0.9 GB draft | 12.7 GB main (vision included) + 0.6 GB draft |
+| Speculation | Separate DFlash2 draft, 7 tokens | Separate DFlash2 draft, 7 tokens, at most 16 rows per step (`DRAFT=mtp` for the built-in MTP head, 2 tokens) |
 | Context and KV cache | 96k default (`CTX=128k` optional), 4-bit KV | 128k (`CTX` to change), 4-bit KV |
 | Concurrency | Up to 3 requests sharing the context (`BATCH` to change) | Up to 3 requests sharing the context (`BATCH` to change) |
-| Decode, code | ~162 tok/s at short context, ~105 tok/s at 120k; ~195-200 combined for 3 requests | 63-67 tok/s (temp 0.6); 89 combined for 2 requests, 114 for 3 |
-| Decode, prose (sampled) | ~62-67 tok/s (temp 0.7) | 43-54 tok/s (temp 0.8, 28-72% draft acceptance; 8-bit cache runs, 43.4 and 47.8 in the 4-bit runs) |
+| Decode, code | ~162 tok/s at short context, ~105 tok/s at 120k; ~195-200 combined for 3 requests | 79-88 tok/s (temp 0.6, one run); 119 combined for 2 requests, 137 for 3. Greedy (6 prompts), against the MTP head: 83 vs 64 alone, 166 vs 122 for 3 |
+| Decode, prose (sampled) | ~62-67 tok/s (temp 0.7) | 43.5 tok/s in the registry's speed check (temp 0.8; the MTP head: 43.4) |
 | Prefill | ~1,100-1,350 tok/s at 8k-30k, ~900 tok/s at 128k (~2.5 min for a full 128k prompt) | ~1,765 tok/s at 92k, ~1,670 tok/s at 124k |
 | Tool calling and vision | Both work; vision in system RAM, chats with images decode ~10-25% slower | Both work; vision in system RAM (MemAvailable fell 5.8-7.3 GB), minor 1080p OCR quirk below |
-| Desktop on the same GPU | 96k fits next to a desktop (tested with ~1.9 GB used); 128k needs a free card or a light desktop (~1.1 GB passes, ~1.9 GB fails to load) | Needs a free card at the default; next to a light desktop (~1 GB used), `BATCH=1` or `CTX=64k` fits; ~1.9 GB doesn't fit |
+| Desktop on the same GPU | 96k fits next to a desktop (tested with ~1.9 GB used); 128k needs a free card or a light desktop (~1.1 GB passes, ~1.9 GB fails to load) | Needs a free card at the default; next to a light desktop (~1 GB used), `BATCH=1 CTX=64k` or `DRAFT=mtp BATCH=1` fits; ~1.9 GB doesn't fit |
 
 Quality benchmarks on the two quants:
 
@@ -50,14 +50,15 @@ curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/mai
 curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=inkling bash   # Inkling 2 Mini
 ```
 
-This puts the recipe in `~/.local/share/exl3-rdna4-recipe`, downloads the model once into `~/.cache/exl3-rdna4/models` (about 14 GB for Qwen with its draft, 12.7 GB for Inkling), and serves `http://127.0.0.1:8096/v1` with a chat page at `/ui/`. Run it again to update. One model runs at a time; starting the other replaces it. To read the repo first instead of piping to `bash`:
+This puts the recipe in `~/.local/share/exl3-rdna4-recipe`, downloads the model once into `~/.cache/exl3-rdna4/models` (about 14 GB for Qwen with its draft, 13.3 GB for Inkling with its draft), and serves `http://127.0.0.1:8096/v1` with a chat page at `/ui/`. Run it again to update. One model runs at a time; starting the other replaces it. To read the repo first instead of piping to `bash`:
 
 ```bash
 git clone https://github.com/parth-thakre/exl3-rdna4-recipes && cd exl3-rdna4-recipes
 container/run.sh                    # Qwen3.8-27B, 96k context
 CTX=128k container/run.sh           # Qwen at 128k, if the card is free or runs only a light desktop
 MODEL=inkling container/run.sh      # Inkling 2 Mini, 128k context; needs the card to itself
-MODEL=inkling BATCH=1 container/run.sh   # Inkling next to a light desktop (~1 GB), one request at a time
+MODEL=inkling BATCH=1 CTX=64k container/run.sh    # Inkling next to a light desktop (~1 GB): 64k, one request
+MODEL=inkling DRAFT=mtp BATCH=1 container/run.sh  # or 128k with the built-in MTP head
 container/run.sh stop
 ```
 
@@ -77,8 +78,8 @@ Use the host install to change the code, run the benchmarks, or skip containers.
   - Other distros: install the equivalent packages, and use `uv` for Python 3.12 if the distro ships a newer version.
 - **Python 3.12.** The tested version.
 - **Device permissions.** Add your user to the `render` group for `/dev/kfd` and `/dev/dri/renderD*`.
-- **Disk space.** About 15 GB for `.venv/`, plus ~14.3 GB for Qwen3.8-27B and its draft, and ~12.7 GB for Inkling 2 Mini.
-- **Free VRAM.** Qwen at 96k fits alongside a desktop. Qwen at 128k needs a free card or light desktop. Inkling 2 Mini needs the card to itself.
+- **Disk space.** About 15 GB for `.venv/`, plus ~14.3 GB for Qwen3.8-27B and its draft, and ~13.3 GB for Inkling 2 Mini and its draft.
+- **Free VRAM.** Qwen at 96k fits alongside a desktop. Qwen at 128k needs a free card or light desktop. Inkling 2 Mini needs the card to itself at the default, or a light desktop with `BATCH=1 CTX=64k` or `DRAFT=mtp BATCH=1`.
 
 Windows is not tested. ROCm under WSL2 reportedly supports the RX 9070 and 9070 XT, so the Ubuntu 24.04 steps inside WSL2 are the likely path. Native Windows has open `gfx1201` ROCm bugs (silent zero results, failing kernels) and we have not tried it. Reports are welcome.
 
@@ -97,10 +98,10 @@ Then download whichever model you want to serve (or both):
 
 ```bash
 setup/download_models.sh          # Qwen3.8-27B SC 3.0 bpw H4 (13.4 GB) + 3.0 bpw DFlash2 draft (0.9 GB)
-setup/download_models.sh inkling  # Inkling 2 Mini 3.6 bpw (12.7 GB; built-in drafter and vision tower)
+setup/download_models.sh inkling  # Inkling 2 Mini 3.6 bpw (12.7 GB, vision tower included) + 8.0 bpw DFlash2 draft (0.6 GB)
 ```
 
-The Qwen draft is our 3.0 bpw EXL3 quant of inco.ai's DFlash2 draft, published at [parth-thakre/Qwen3.8-27B-DFlash2-EXL3-3.0bpw](https://huggingface.co/parth-thakre/Qwen3.8-27B-DFlash2-EXL3-3.0bpw). To quantize it yourself instead, run `setup/download_models.sh draft-bf16` followed by `setup/requant_draft.sh` (uses the GPU for a few minutes).
+The Qwen draft is our 3.0 bpw EXL3 quant of inco.ai's DFlash2 draft, published at [parth-thakre/Qwen3.8-27B-DFlash2-EXL3-3.0bpw](https://huggingface.co/parth-thakre/Qwen3.8-27B-DFlash2-EXL3-3.0bpw). To quantize it yourself instead, run `setup/download_models.sh draft-bf16` followed by `setup/requant_draft.sh` (uses the GPU for a few minutes). The Inkling draft is our 8.0 bpw EXL3 quant of [inco.ai's Inkling 2 Mini drafter](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2), published at [parth-thakre/Inkling-2-Mini-DFlash2-EXL3-8.0bpw](https://huggingface.co/parth-thakre/Inkling-2-Mini-DFlash2-EXL3-8.0bpw); `setup/download_models.sh inkling-draft-bf16` and `setup/requant_draft.sh inkling` make it yourself.
 
 All setup scripts are safe to rerun. If an existing checkout has local edits they stop and tell you; pass `RESET=1` to discard local changes and start fresh (note that `RESET=1` on `setup/install_tabby.sh` also removes `tabbyAPI/config.yml` and `tabbyAPI/api_tokens.yml`, so back them up first).
 
@@ -121,21 +122,22 @@ For the two built-in MTP profiles (no separate draft model, 1 request at a time,
 ### Inkling 2 Mini
 
 ```bash
-serve/run_tabby_inkling.sh           # http://127.0.0.1:8096/v1, 128k context, 4-bit KV, up to 3 requests
-BATCH=1 serve/run_tabby_inkling.sh   # one request at a time: fits next to a light desktop (~1 GB used)
-CTX=64k serve/run_tabby_inkling.sh   # 64k context, up to 3 requests: also fits next to a light desktop
+serve/run_tabby_inkling.sh                   # http://127.0.0.1:8096/v1, 128k context, 4-bit KV, up to 3 requests
+BATCH=1 CTX=64k serve/run_tabby_inkling.sh   # one request at a time, 64k: fits next to a light desktop (~1 GB used)
+DRAFT=mtp BATCH=1 serve/run_tabby_inkling.sh # the built-in MTP head, one request, 128k: also fits next to one
 serve/stop_tabby.sh
 ```
 
 Things to know before running Inkling 2 Mini:
 
-- **VRAM.** After loading, the server holds about 14,550 MiB (14,000 with `BATCH=1`), and PyTorch's cache grows to nearly the whole card during long prefills. At the default it needs the card to itself: run the desktop on the CPU's iGPU or headless. Next to a light desktop (about 1 GB of VRAM in use), `BATCH=1` and `CTX=64k` both load and pass our checks; with ~1.9 GB in use it doesn't load at any size we tried.
-- **Several requests.** Up to 3 decode together and share the 128k cache. Coding prompts decode at about 63 tok/s alone, 89 tok/s combined for two and 114 for three. A request that arrives during another's long prefill decodes slower until that prefill ends.
-- **4-bit cache.** It costs a little accuracy for the room it makes: ExLlamaV3's own cache-quantization test puts it at KL divergence 0.0043 from an unquantized cache at 2k tokens (8-bit: 0.0014; the 3.6 bpw quant itself is 0.0085 from BF16), and a 124k-token prompt still recalls a code from its end. For the registry recipe's setting, set `cache_mode: "8,8"`, `draft_cache_mode: "8,8"` and `max_batch_size: 1` in the config.
+- **VRAM.** After loading, the server holds about 14,900 MiB, and PyTorch's cache grows to nearly the whole card during long prefills. At the default it needs the card to itself: run the desktop on the CPU's iGPU or headless. Next to a light desktop (about 1 GB of VRAM in use), `BATCH=1 CTX=64k` and `DRAFT=mtp BATCH=1` (128k) load and pass our checks; `BATCH=1` alone with the DFlash2 draft and `CTX=64k` alone no longer load there, and with ~1.9 GB in use nothing we tried loads.
+- **The draft model.** [inco.ai's DFlash2 drafter for Inkling 2 Mini](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2), converted to EXL3 8.0 bpw. Upstream ExLlamaV3 can't run it: the drafter reads hidden states from steps of Inkling's looped layer stack and the model's embedding norm, and our `0016` patch adds that. On six greedy coding prompts it decodes at 83 tok/s against 64 for the built-in MTP head, and three requests together reach 166 tok/s against 122. `DRAFT=mtp` switches back to the MTP head (about 330 MiB less VRAM).
+- **Several requests.** Up to 3 decode together and share the 128k cache. In one sampled run at temperature 0.6, coding prompts decoded at 79-88 tok/s alone, 119 tok/s combined for two and 137 for three. A request that arrives during another's long prefill decodes slower until that prefill ends.
+- **4-bit cache.** It costs a little accuracy for the room it makes: ExLlamaV3's own cache-quantization test puts it at KL divergence 0.0043 from an unquantized cache at 2k tokens (8-bit: 0.0014; the 3.6 bpw quant itself is 0.0085 from BF16), and a 124k-token prompt still recalls a code from its end. For the registry recipe's setting, run with `DRAFT=mtp` and set `cache_mode: "8,8"`, `draft_cache_mode: "8,8"` and `max_batch_size: 1` in the config.
 - **First-run warmup.** The first run after an install or kernel change compiles Triton kernels, so its prefill is slower than the steady-state ~1,670-1,765 tok/s.
 - **Vision and host RAM.** The vision tower stays in system RAM: `MemAvailable` fell by 5.8 GB with one request and 6.9-7.3 GB with up to three (5.0-6.1 GB in the 8-bit runs), so plan on 8 GB of free RAM. With the 8-bit cache it read a 640x360 test card right in all 10 runs; on a 1920x1080 card at temperature 0.6 it read `4729` as `47229` in 3 of 10 runs, and read it right in 10 of 10 at temperature 0 (shapes and colours were always right; the llama.cpp GGUF on the same card reads it right). The 4-bit runs read both cards right each time.
-- **Config overlay.** Settings live in [`serve/config.inkling.yml`](serve/config.inkling.yml). TabbyAPI merges it over `tabbyAPI/config.yml` and ignores command-line flags when given `--config`, so `serve/run_tabby_inkling.sh` refuses extra arguments; `CTX` and `BATCH` write a copy of the config to `logs/`. The file sets every key of `config.example.yml` that this profile uses, omitting four Qwen-only keys (`reasoning_start_token`, `reasoning_end_token`, `draft_model_dir`, `draft_model_name`). Keys added to `tabbyAPI/config.yml` and `TABBY_<SECTION>_<FIELD>` environment variables still apply, but only for keys this file doesn't set.
-- **Why our patch is needed.** Plain upstream ExLlamaV3 v1.6.9 (and `b053208`) fails to load dense `GatedMLP` layers on ROCm (`BC_GatedMLP: guh/gu must be contiguous`), breaking both Inkling's MTP head and Qwen3.8-27B. Our `0004` patch sizes those static buffers for 32 rows so both load.
+- **Config overlay.** Settings live in [`serve/config.inkling.yml`](serve/config.inkling.yml). TabbyAPI merges it over `tabbyAPI/config.yml` and ignores command-line flags when given `--config`, so `serve/run_tabby_inkling.sh` refuses extra arguments; `CTX`, `BATCH` and `DRAFT` write a copy of the config to `logs/`. The file sets every key of `config.example.yml` that this profile uses, omitting two Qwen-only keys (`reasoning_start_token`, `reasoning_end_token`). Keys added to `tabbyAPI/config.yml` and `TABBY_<SECTION>_<FIELD>` environment variables still apply, but only for keys this file doesn't set.
+- **Why our patch is needed.** Plain upstream ExLlamaV3 v1.6.9 (and `b053208`) fails to load dense `GatedMLP` layers on ROCm (`BC_GatedMLP: guh/gu must be contiguous`), breaking both Inkling's MTP head and Qwen3.8-27B. Our `0004` patch sizes those static buffers for 32 rows so both load, and `0016` lets the DFlash2 drafter run on Inkling.
 
 All the numbers, for both cache settings, are in [notes/measurements.md](notes/measurements.md#inkling-2-mini-2026-12-03).
 
@@ -159,6 +161,7 @@ The server listens on `127.0.0.1` only. To reach it from other devices over Tail
 - **GQA decode attention and Q4W 4-bit cache kernel.** Tunes split-decode attention for Qwen's grouped heads and adds a word-sliced 4-bit cache kernel for long-context decode.
 - **DeltaNet scan in registers (now upstream).** Upstream's DeltaNet replay (v1.6.1, ~1 GB less VRAM, which fits 128k next to the draft model) re-read and re-wrote the recurrent state on every drafted token. Keeping the state in registers cut DeltaNet verify time by a fifth (15.0 to 12.1 ms) with bit-identical output. turboderp merged it into `dev` (`0f685aa`, from our issue #505), so it is no longer in our patch.
 - **3.0 bpw DFlash2 draft.** 0.5 GB smaller than the 5.0 bpw quant at the same speed, published on Hugging Face or reproducible with `setup/requant_draft.sh`.
+- **DFlash2 on Inkling 2 Mini (`0016`).** Maps the drafter's taps onto Inkling's looped layers, embeds its input through Inkling's embedding norm, and follows its `after_correction` softcap, so inco.ai's Inkling drafter runs in ExLlamaV3. Our 8.0 bpw quant of it is 0.60 GB (0.99 GB in bf16), also on Hugging Face and reproducible with `setup/requant_draft.sh inkling`.
 - **Reproducible setup scripts.** Pinned commits, missing Fedora headers unpacked without sudo, and one command each to build and serve.
 
 ## Troubleshooting
@@ -185,7 +188,7 @@ When opening an issue, attach `./triage.sh --print` (it records display assignme
 | File | Contents |
 |---|---|
 | [`notes/measurements.md`](notes/measurements.md) | Full benchmark tables, GPQA Diamond methodology, Inkling 2 Mini proof runs, patch details, what didn't work, known limitations |
-| [`patches/README.md`](patches/README.md) | The 15 commits in `patches/exllamav3-rdna4.patch`, porting notes, previous base and optional PR #423 |
+| [`patches/README.md`](patches/README.md) | The 16 commits in `patches/exllamav3-rdna4.patch`, porting notes, previous base and optional PR #423 |
 | [`container/README.md`](container/README.md) | Container options, Omarchy and Podman notes, manual `docker run`/`podman run` commands, building the image |
 | [`serve/open-webui.md`](serve/open-webui.md) | Running Open WebUI in front of TabbyAPI and suggested Qwen reasoning settings |
 | [`bench/README.md`](bench/README.md) | Speed, context, batching, GPQA and kernel test scripts |
@@ -197,7 +200,7 @@ When opening an issue, attach `./triage.sh --print` (it records display assignme
 
 - [ExLlamaV3](https://github.com/turboderp-org/exllamav3) by turboderp (MIT), plus turboderp's EXL3 quants of Qwen3.8-27B and Inkling 2 Mini.
 - [TabbyAPI](https://github.com/theroyallab/tabbyAPI) by theroyallab (AGPL-3.0), used unmodified.
-- DFlash2 by [z-lab](https://github.com/z-lab/dflash) / [inco.ai](https://inco.ai/blog/dflash2/): the draft model [incoai/Qwen3.8-27B-DFlash2](https://huggingface.co/incoai/Qwen3.8-27B-DFlash2) (Apache-2.0).
+- DFlash2 by [z-lab](https://github.com/z-lab/dflash) / [inco.ai](https://inco.ai/blog/dflash2/): the draft models [incoai/Qwen3.8-27B-DFlash2](https://huggingface.co/incoai/Qwen3.8-27B-DFlash2) and [incoai/Inkling-2-Mini-DFlash2](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2) (Apache-2.0), and the SGLang integration patch that showed how the Inkling drafter reads its target.
 - [Mia's AI Lab](https://github.com/MiaAI-Lab), whose [Qwen3.8-27B one-click install for Nvidia GPUs](https://github.com/MiaAI-Lab/Qwen3.8-27B-16gb-NVIDIA-GPUs-one-click-install) started this project, and for the first EXL3 quant of the DFlash2 draft ([Mia-AiLab/Qwen3.8-27B-DFlash2-EXL3-5.0bpw](https://huggingface.co/Mia-AiLab/Qwen3.8-27B-DFlash2-EXL3-5.0bpw)).
 - Rafa ([@rafatxf](https://github.com/rafatxf)) for DFlash2 rejection sampling, exllamav3 PR #423, included as an optional patch for the previous base (off by default; see [`patches/README.md`](patches/README.md)).
 - TensorFold, for the idea behind our earlier DeltaNet replay, and HermiG for the replay upstream now ships (#489).

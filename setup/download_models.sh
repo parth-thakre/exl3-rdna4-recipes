@@ -1,5 +1,5 @@
 #!/bin/bash
-# Download the models into models/ (or MODELS_DIR; the 3.0 bpw draft into DRAFT_DIR, default the same). Uses the `hf`
+# Download the models into models/ (or MODELS_DIR; the DFlash2 drafts into DRAFT_DIR, default the same). Uses the `hf`
 # CLI from huggingface_hub (in the venv).
 #
 #   setup/download_models.sh            main model (3.0 bpw self-calibrated, ~13.4 GB) + the 3.0 bpw DFlash2 draft (0.9 GB)
@@ -10,7 +10,11 @@
 #   setup/download_models.sh draft-mia  ready-made 5.0 bpw DFlash2 draft by Mia-AiLab (1.5 GB, no requant needed,
 #                                       but it leaves less room for context)
 #   setup/download_models.sh 2.5bpw     the 2.5 bpw main model, only for the GPQA/perplexity comparison
-#   setup/download_models.sh inkling    Inkling 2 Mini EXL3 3.6 bpw (12.7 GB; the drafter and vision tower are in it)
+#   setup/download_models.sh inkling    Inkling 2 Mini EXL3 3.6 bpw (12.7 GB, vision tower and MTP head included) + its
+#                                       8.0 bpw DFlash2 drafter (0.6 GB, into DRAFT_DIR)
+#   setup/download_models.sh inkling-draft       the Inkling DFlash2 drafter only (our requant of inco.ai's, on Hugging Face)
+#   setup/download_models.sh inkling-draft-bf16  inco.ai's bf16 drafter, to make the 8.0 bpw one yourself
+#                                                (setup/requant_draft.sh inkling)
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 MODELS_DIR=${MODELS_DIR:-models}
@@ -55,6 +59,16 @@ inkling() {
     # Branch sc_3.60bpw of turboderp's repo: self-calibrated 3.6 bpw, with the MTP head and the vision tower
     fetch turboderp/Inkling-2-Mini-exl3 91947fcbe5fc5a5486ca85f23979d39808a4d58f "$MODELS_DIR/Inkling-2-Mini-EXL3-3.6bpw"
 }
+inkling_draft() {
+    # setup/requant_draft.sh inkling's output for incoai/Inkling-2-Mini-DFlash2 at 4f9088e, byte-identical to what we run
+    fetch parth-thakre/Inkling-2-Mini-DFlash2-EXL3-8.0bpw b98b0818dbe67b03497495567f3bfa543ef4dc61 \
+        "$DRAFT_DIR/Inkling-2-Mini-DFlash2-EXL3-8.0bpw"
+}
+inkling_draft_bf16() {
+    # inco.ai's DFlash2 drafter for Inkling 2 Mini (Apache-2.0), at the revision we converted
+    hf download incoai/Inkling-2-Mini-DFlash2 --revision 4f9088ea66c21f2b99ed657d1941c306b03e84d2 \
+        --local-dir "$MODELS_DIR/Inkling-2-Mini-DFlash2-bf16"
+}
 
 case ${1:-default} in
     default)    main; draft ;;
@@ -64,6 +78,9 @@ case ${1:-default} in
     draft-bf16) draft_bf16 ;;
     draft-mia)  draft_mia ;;
     2.5bpw)     main_25 ;;
-    inkling)    inkling ;;
-    *) echo "usage: $0 [main|draft|3.0bpw-plain|draft-bf16|draft-mia|2.5bpw|inkling]" >&2; exit 2 ;;
+    inkling)    inkling; inkling_draft ;;
+    inkling-draft) inkling_draft ;;
+    inkling-draft-bf16) inkling_draft_bf16 ;;
+    *) echo "usage: $0 [main|draft|3.0bpw-plain|draft-bf16|draft-mia|2.5bpw|inkling|inkling-draft|inkling-draft-bf16]" >&2
+       exit 2 ;;
 esac

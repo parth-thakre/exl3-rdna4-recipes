@@ -4,12 +4,14 @@
 #
 #   container/run.sh                download Qwen3.8-27B on first use (~14 GB), then serve on http://127.0.0.1:8096/v1
 #   CTX=128k container/run.sh       128k context instead of 96k, if nothing else (or only a light desktop) uses the GPU
-#   MODEL=inkling container/run.sh  Inkling 2 Mini instead (~12.7 GB on first use; CTX works the same)
+#   MODEL=inkling container/run.sh  Inkling 2 Mini instead (~13.3 GB on first use; CTX works the same)
 #   container/run.sh logs       follow the server log
 #   container/run.sh stop
 #
 # Environment: MODEL (qwen or inkling, default qwen), CTX (context; default 96k for qwen, the config's for inkling),
-# BATCH (requests decoded together; default 3, BATCH=1 lets Inkling share the card with a light desktop), IMAGE (default below), MODELS (default ~/.cache/exl3-rdna4/models), PORT (default 8096),
+# BATCH (requests decoded together; default 3), DRAFT=mtp (Inkling: its own MTP head instead of the DFlash2 drafter;
+# next to a light desktop, use BATCH=1 CTX=64k or DRAFT=mtp BATCH=1), IMAGE (default below), MODELS (default
+# ~/.cache/exl3-rdna4/models), PORT (default 8096),
 # CT=docker|podman (default: whichever works, Docker first), NO_TRIAGE=1 (don't offer ./triage.sh on failure),
 # ALLOW_NOT_STOCK=1 (don't ask before serving on an undervolted or power-limited card),
 # EXL3_QC_STAGING=0 (~0.2 GB less VRAM at 128k for 17-28% slower long-prompt prefill; notes/measurements.md).
@@ -115,16 +117,21 @@ if [ -d "$MODELS/Qwen3.8-27B-DFlash2-EXL3-3.0bpw" ] && [ ! -e "$MODELS/draft/Qwe
     mkdir -p "$MODELS/draft" && mv "$MODELS/Qwen3.8-27B-DFlash2-EXL3-3.0bpw" "$MODELS/draft/" || die "can't move the draft into $MODELS/draft"
 fi
 if [ "$MODEL" = inkling ]; then
-    # Images published before 2026-12-03 know only Qwen: they'd download and serve Qwen whatever MODEL says. Pull
-    # once if the local image is one of those.
-    has_inkling() { "$CT" run --rm --entrypoint test "$IMAGE" -f /opt/recipe/container/config.inkling.yml >/dev/null 2>&1; }
+    # Images published before 2026-12-03 know only Qwen: they'd download and serve Qwen whatever MODEL says. Those
+    # from 2026-12-03 serve Inkling with its MTP head and don't download the DFlash2 drafter. Pull once if the local
+    # image is either.
+    has_inkling() {
+        "$CT" run --rm --entrypoint grep "$IMAGE" -q Inkling-2-Mini-DFlash2 /opt/recipe/container/config.inkling.yml \
+            >/dev/null 2>&1
+    }
     if ! has_inkling; then
-        echo "the local image predates Inkling support; pulling $IMAGE"
+        echo "the local image predates Inkling's DFlash2 drafter; pulling $IMAGE"
         "$CT" pull "$IMAGE" >/dev/null || die "couldn't pull $IMAGE"
-        has_inkling || die "$IMAGE has no Inkling support (container/config.inkling.yml); set IMAGE to a newer build"
+        has_inkling || die "$IMAGE has no Inkling DFlash2 support (container/config.inkling.yml); set IMAGE to a newer build"
     fi
-    if [ ! -f "$MODELS/Inkling-2-Mini-EXL3-3.6bpw/.download-complete" ]; then
-        echo "downloading Inkling 2 Mini into $MODELS (about 12.7 GB)"
+    if [ ! -f "$MODELS/Inkling-2-Mini-EXL3-3.6bpw/.download-complete" ] ||
+       [ ! -f "$MODELS/draft/Inkling-2-Mini-DFlash2-EXL3-8.0bpw/.download-complete" ]; then
+        echo "downloading Inkling 2 Mini and its drafter into $MODELS (about 13.3 GB)"
         "$CT" run --rm "${user_args[@]}" -v "$MODELS:/models" "$IMAGE" download inkling || die "the model download failed (rerun to resume)"
     fi
 elif [ ! -f "$MODELS/Qwen3.8-27B-EXL3-SC3.0bpw-H4/.download-complete" ] ||
@@ -144,7 +151,7 @@ done < <(compgen -e)
 
 "$CT" rm -f "$NAME" >/dev/null 2>&1 || true
 "$CT" run -d --name "$NAME" "${gpu_args[@]}" "${user_args[@]}" --shm-size 8g \
-    -e MODEL="$MODEL" ${CTX:+-e CTX="$CTX"} ${BATCH:+-e BATCH="$BATCH"} "${env_args[@]}" -p "127.0.0.1:$PORT:8096" -v "$MODELS:/models:ro" "$IMAGE" >/dev/null || die "the container didn't start"
+    -e MODEL="$MODEL" ${CTX:+-e CTX="$CTX"} ${BATCH:+-e BATCH="$BATCH"} ${DRAFT:+-e DRAFT="$DRAFT"} "${env_args[@]}" -p "127.0.0.1:$PORT:8096" -v "$MODELS:/models:ro" "$IMAGE" >/dev/null || die "the container didn't start"
 echo "starting $NAME ($CT, $MODEL, ${CTX:-default} context); loading the model takes a minute or two"
 case $MODEL in inkling) want=Inkling-2-Mini-EXL3-3.6bpw ;; *) want=Qwen3.8-27B-EXL3-SC3.0bpw-H4 ;; esac
 for _ in $(seq 1 120); do
