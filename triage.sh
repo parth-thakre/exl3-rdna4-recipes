@@ -163,7 +163,7 @@ prompt_file=$(mktemp "${TMPDIR:-/tmp}/exl3-rdna4-triage.XXXXXX.md")
 raw=$(mktemp)
 {
 cat <<EOF
-I'm trying to run exl3-rdna4-recipe (Qwen3.8-27B with ExLlamaV3 + TabbyAPI on an AMD RX 9070 / 9070 XT) and something
+I'm trying to run exl3-rdna4-recipes (Qwen3.8-27B or Inkling 2 Mini with ExLlamaV3 + TabbyAPI on an AMD RX 9070 / 9070 XT) and something
 isn't working. You're in the recipe's directory. Please help me get it running.
 
 What went wrong, in my words: ${problem:-"(not given; work it out from the details below)"}
@@ -178,7 +178,7 @@ How to help:
   through its tests one at a time, starting with any NOT STOCK line below (an undervolt or power limit). Diagnostics that need sudo (the full kernel log, firmware versions) are fine to
   suggest: show me the command and what it reads, and I'll run it.
 - Don't post anything online for me. If it looks like a bug in the recipe, write a GitHub issue I can review and file
-  myself at https://github.com/parth-thakre/exl3-rdna4-recipe/issues, with the details that matter.
+  myself at https://github.com/parth-thakre/exl3-rdna4-recipes/issues, with the details that matter.
 
 Details collected by ./triage.sh on $(date -u '+%Y-%m-%d %H:%M UTC'):
 EOF
@@ -191,7 +191,7 @@ if $print_only; then echo "$prompt_file"; exit 0; fi
 
 fallback() {
     echo "The details are in: $prompt_file"
-    echo "Paste that file into any AI assistant, or attach it to an issue at https://github.com/parth-thakre/exl3-rdna4-recipe/issues"
+    echo "Paste that file into any AI assistant, or attach it to an issue at https://github.com/parth-thakre/exl3-rdna4-recipes/issues"
     exit "${1:-0}"
 }
 

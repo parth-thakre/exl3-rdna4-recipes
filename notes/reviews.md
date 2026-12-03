@@ -20,7 +20,7 @@ Where the findings ended up:
   patch, off by default.
 - Port to 9cc3bd1, 2026-10-12: the findings of the rebase review and the three reviews below are fixed in
   `patches/features/` (`0013`, `0015`). The Mamba2 launch fix (`0018` on 9cc3bd1) went upstream with the scan change
-  (0f685aa, the current base); the operand-comment fix (`0017`) didn't, so upstream's comments still describe the
+  (`0f685aa`; the recipe has since moved through v1.6.7 to `b053208`); the operand-comment fix (`0017`) didn't, so upstream's comments still describe the
   per-token round trip.
 
 ## Review of d6a4353 (RDNA4 patches), 2026-10-06
@@ -84,7 +84,7 @@ it and the recipe shipped it off by default.
 Correct: the accept/residual/bonus math, the GDN replay accounting, the RNG handling; greedy decoding unaffected. GPU,
 on that pre-batching rebase: sampled prose 59.3 -> 62.6 tok/s, acceptance 24% -> 26%; greedy output identical.
 
-The patch has since been rebased onto the batching series with one adaptation (see `patches/README.md`).
+The patch has since been rebased onto the batching series with one adaptation (see [`patches/README.md`](../patches/README.md)).
 
 Follow-up, 2026-10-07: Rafa fixed all four in ffd18f5, which applied unchanged on top. A job now stays on
 match-the-sample verification while `min_new_tokens` or a banned-string checkpoint is active; `probs()` follows the
@@ -111,4 +111,4 @@ gfx1201 (including the 64-float array of the 256-wide generic kernel), and the 1
 the same FMA, multiply and add counts before and after. VGPRs go from 64 to 106 (verify) and 74 to 131 (KDA). Two
 findings: P2, pre-existing upstream, the Mamba2 replay launch used a v split with no matching kernel (fixed in `0018`);
 P3, the operand comments still described the per-token round trip (fixed in `0017`). Round 2: clean, with a ranked list
-of suspects for the open NaN in upstream's spec-rewind e2e test (`notes/research-log.md`).
+of suspects for the open NaN in upstream's spec-rewind e2e test ([`notes/research-log.md`](research-log.md)).

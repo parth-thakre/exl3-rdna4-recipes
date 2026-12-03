@@ -1,245 +1,201 @@
-# Qwen3.8-27B on a 16 GB RX 9070 XT: ExLlamaV3 + TabbyAPI
+# EXL3 models on a 16 GB RX 9070 XT
 
-Run Qwen3.8-27B (EXL3, 3.0 bpw: turboderp's self-calibrated `SC_3.00bpw_H4` quant) on an AMD RX 9070 XT or RX 9070
-under Linux as a local OpenAI-compatible server for coding agents and chat. It uses upstream [ExLlamaV3](https://github.com/turboderp-org/exllamav3) and
-[TabbyAPI](https://github.com/theroyallab/tabbyAPI) with our RDNA4 patches on top, and a DFlash2 draft model for
-speculative decoding.
+Run quantized EXL3 language models on one AMD RX 9070 XT or RX 9070 (`gfx1201`, 16 GB) under Linux as a local OpenAI-compatible server for coding agents and chat. The repo wraps upstream [ExLlamaV3](https://github.com/turboderp-org/exllamav3) (`b053208`, v1.6.9 + 1) with our RDNA4 patch and unmodified [TabbyAPI](https://github.com/theroyallab/tabbyAPI) (`4d49d47`).
 
-## What you get
+It has two model profiles:
 
-- **Code, one request:** ~150 tok/s at short context, ~105 tok/s at 120k.
-- **Prose and conversation** (sampled, temperature ~0.8): ~55-65 tok/s; the draft is accepted less often on prose.
-- **96k-token context by default, 128k optional.** 96k leaves room for a desktop on the same card; 128k
-  (`CTX=128k`) needs the card to itself or a light desktop (it passes with ~1.1 GB of VRAM already in use and doesn't
-  load with ~1.9 GB). Prompt processing runs at about 1,100-1,250 tok/s for short prompts and 900 at 128k, so a full 128k
-  prompt takes about 2.5 minutes before the first token.
-- **Accuracy:** GPQA Diamond 88.4% (175/198) at `xhigh` effort (one run), about 81% at `medium` (158-164 of 198
-  over four runs; how in [notes/measurements.md](notes/measurements.md#accuracy-gpqa-diamond)). A third-party run of
-  the BF16 model scored 89.9%, with settings not identical to ours.
-- **Tool calling and image input** work through the OpenAI API. Chats with images decode roughly 10-25% slower.
-- **Several requests:** handles 3 requests at once (e.g. agent subagents or parallel tool calls) instead of queuing
-  them (`max_batch_size` in `tabbyAPI/config.yml`). They share the one context: a single request can use all 96k, or
-  several split it.
-- **Setup:** one line to install and run (a container, any distro, Omarchy included), or a handful of scripts for a
-  host install.
+- **Qwen3.8-27B** (`SC_3.00bpw_H4` + 3.0 bpw DFlash2 draft). Faster code decode, 3 concurrent requests, 96k context alongside a desktop (128k dedicated), available as a container or host install.
+- **Inkling 2 Mini** (`sc_3.60bpw`, 26.4B looped MoE with 5.4B active, built-in MTP/DSpark drafter). Faster long-context prefill at 128k with an 8-bit KV cache, one request at a time, needs the card to itself, host install only.
 
-Speeds are typical for an RX 9070 XT and depend on the content.
+## Profiles at a glance
 
-This is an independent project, not affiliated with or endorsed by ExLlamaV3, TabbyAPI, DFlash2 or Qwen. It has been
-tested on one machine:
+Speeds are typical for Parth's RX 9070 XT and move with the prompt content and draft acceptance rate.
+
+| | Qwen3.8-27B (DFlash2) | Inkling 2 Mini (MTP/DSpark) |
+|---|---|---|
+| Launcher | `serve/run_tabby.sh` or `container/run.sh` | `serve/run_tabby_inkling.sh` |
+| Install path | Container (v1.6.7 image) or host install | Host install only |
+| Weights on disk | 13.4 GB main + 0.9 GB draft | 12.7 GB (drafter and vision included) |
+| Speculation | Separate DFlash2 draft, 7 tokens | Built-in MTP/DSpark head, 2 tokens |
+| Context and KV cache | 96k default (`CTX=128k` optional), 4-bit KV | 128k, 8-bit KV |
+| Concurrency | Up to 3 requests sharing the context | 1 request at a time |
+| Decode, code | ~162 tok/s at short context (~150 on the v1.6.7 container), ~105 tok/s at 120k | 65-69 tok/s (temp 0.6, 68-75% draft acceptance) |
+| Decode, prose (sampled) | ~62-67 tok/s (temp 0.7) | 43-54 tok/s (temp 0.8, 28-72% draft acceptance) |
+| Prefill | ~1,100-1,350 tok/s at 8k-30k, ~900 tok/s at 128k (~2.5 min for a full 128k prompt) | ~1,765 tok/s at 92k, ~1,670 tok/s at 124k |
+| Tool calling and vision | Both work; vision in system RAM, chats with images decode ~10-25% slower | Both work; vision in system RAM (5.0-6.1 GB host RAM), minor 1080p OCR quirk below |
+| Desktop on the same GPU | 96k fits next to a desktop (tested with ~1.9 GB used); 128k needs a dedicated card or light desktop (~1.1 GB passes, ~1.9 GB fails to load) | Needs the card to itself (~15.0-15.2 GB after load, ~16.2 GB peak during long prefills) |
+
+Quality benchmarks on the two quants:
+
+- **Qwen3.8-27B.** GPQA Diamond scored 88.4% (175/198) at `xhigh` effort (one run) and about 81% at `medium` (158-164 of 198 over four runs; details in [notes/measurements.md](notes/measurements.md#accuracy-gpqa-diamond)). A third-party BF16 run scored 89.9% with different settings.
+- **Inkling 2 Mini.** [turboderp's chart](https://huggingface.co/turboderp/Inkling-2-Mini-exl3) puts the 3.6 bpw quant at 0.0085 mean KL divergence from BF16 (versus 0.0141 for 3.1 bpw). It recalled a buried code from the end of a 124k-token prompt in every run.
+
+Two extra Qwen3.8-27B profiles use its built-in MTP head instead of the DFlash2 draft model: `serve/run_tabby_long.sh` (128k, same VRAM limit as `CTX=128k`) and `serve/run_tabby_xl.sh` (160k). Both serve one request at a time and decode slower than DFlash2.
+
+This is an independent project, not affiliated with or endorsed by ExLlamaV3, TabbyAPI, DFlash2, Qwen or Thinking Machines. Everything here was tested on one machine:
 
 | | |
 |---|---|
-| GPU | AMD RX 9070 XT, 16 GB (gfx1201) |
-| OS | Fedora 45, kernel 7.3 (earlier bases: Fedora 44, kernel 7.2; install also tested in Ubuntu 24.04 and Arch containers, see Requirements) |
-| ROCm | system ROCm 7.2 (Fedora 45 packages; 7.1.1 on Fedora 44 for earlier bases) to build; PyTorch 2.13.0 + ROCm 7.2 wheels to run |
-| Upstream | ExLlamaV3 v1.6.9 + 1 (b053208), TabbyAPI `main` 4d49d47 (host install; the container image is still the v1.6.7 build) |
+| GPU | AMD RX 9070 XT, 16 GB (`gfx1201`) |
+| Host | Ryzen 7 9700X, 32 GB RAM, Fedora 45, kernel 7.3 (earlier bases: Fedora 44, kernel 7.2; host install also tested in Ubuntu 24.04 and Arch containers) |
+| ROCm | System ROCm 7.2 (Fedora 45 packages; 7.1.1 on Fedora 44 for earlier bases) to build; PyTorch 2.13.0 + ROCm 7.2 wheels to run |
+| Upstream | ExLlamaV3 `b053208` (v1.6.9 + 1) and TabbyAPI `main` `4d49d47` for host installs; the published container image is still the v1.6.7 build |
 
-## What we added on top of upstream
+## Quick start: container (Qwen3.8-27B only)
 
-- **WMMA GEMV for draft verification (gfx12):** checking 8 drafted tokens costs about 1.16x one normal decode step
-  (was 1.55x), so speculative decoding pays off.
-- **Batched verification up to 32 rows:** the WMMA GEMV and a fused C++ MLP path keep 16- and 32-row verify batches
-  on the fast path.
-- **Attention tuned for Qwen's grouped heads, plus a 4-bit cache kernel:** faster decode at long context.
-- **DeltaNet scan with its state in registers (now upstream):** upstream's DeltaNet replay (v1.6.1, about 1 GB less
-  VRAM, which is what makes 128k fit next to the draft model) re-read and re-wrote the recurrent state for every drafted
-  token; keeping it in registers cuts the DeltaNet layers' time per verify step by a fifth (15.0 to 12.1 ms), with
-  bit-identical output. turboderp merged it into `dev` (0f685aa, from our issue #505), so it's no longer in our patch.
-- **3.0 bpw DFlash2 draft:** 0.5 GB smaller than the 5.0 bpw quant, same speed;
-  [on Hugging Face](https://huggingface.co/parth-thakre/Qwen3.8-27B-DFlash2-EXL3-3.0bpw), or make it with
-  `setup/requant_draft.sh`.
-- **Setup scripts:** pinned versions, missing headers fetched without sudo, one command each to build and serve.
+If you want Qwen3.8-27B with the least setup on any Linux distro (Omarchy included), use the container. It needs Docker or Podman and the in-kernel `amdgpu` driver, with no ROCm or Python on the host.
 
-## Quick start: container (any distro, Omarchy)
-
-With Docker or Podman and the in-kernel amdgpu driver, nothing else to install (no ROCm, no Python):
+The published image (`ghcr.io/parth-thakre/exl3-rdna4:latest`) is still the ExLlamaV3 v1.6.7 build and only serves Qwen3.8-27B. To run Inkling 2 Mini or the current `b053208` build, use the host install below.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipe/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | bash
 ```
 
-That puts the recipe in `~/.local/share/exl3-rdna4-recipe`, downloads the models once (~14 GB) and serves
-http://127.0.0.1:8096/v1 (a chat page at `/ui`). Run it again to update. If you'd rather read the script first, the
-same thing by hand:
+This puts the recipe in `~/.local/share/exl3-rdna4-recipe`, downloads the Qwen3.8-27B weights and draft once (~14 GB into `~/.cache/exl3-rdna4/models`), and serves `http://127.0.0.1:8096/v1` with a built-in chat page at `/ui/`. Run it again to update. To inspect the repo first instead of piping to `bash`:
 
 ```bash
-git clone https://github.com/parth-thakre/exl3-rdna4-recipe && cd exl3-rdna4-recipe
+git clone https://github.com/parth-thakre/exl3-rdna4-recipes && cd exl3-rdna4-recipes
 container/run.sh             # downloads the models once (~14 GB), then serves http://127.0.0.1:8096/v1
+CTX=128k container/run.sh    # 128k context, if the card is free or runs only a light desktop
 ```
 
-On Omarchy, Docker is already there, so that's all (tested so far with Podman on Fedora; the Docker path not yet). [`container/README.md`](container/README.md) has the details, the
-plain `docker run` command and how to build the image. The rest of this README is the host install, which is what the
-measurements were taken on (the container builds the same code with the same scripts).
+On Omarchy, Docker is already installed, so `container/run.sh` is all you need. So far the container has been tested with rootless Podman on Fedora, not Docker. See [`container/README.md`](container/README.md) for container options, manual `docker run` and `podman run` commands, and how to build the image yourself.
 
-## Requirements (host install)
+## Host install (Qwen3.8-27B and Inkling 2 Mini)
 
-- AMD RX 9070 XT or RX 9070 (gfx1201, 16 GB). Only the 9070 XT has been tested.
-- Linux with a ROCm HIP SDK (compiler, HIP headers and the math libraries' headers); ROCm 7.1.1, 7.2.2 and 7.2.4
-  tested. The server runs on Fedora 45 with its own ROCm 7.2 packages (Fedora 44 with ROCm 7.1.1 before 2026-12-03).
-  On an earlier base the install was also tested end to end in Ubuntu 24.04 and Arch containers with ROCm 7.2.4 in
-  `/opt/rocm`, on the same GPU: same greedy output as the Fedora build (`notes/research-log.md`). The scripts find ROCm through `hipconfig` (or set `ROCM_PATH`), and
-  `setup/fetch_deps.sh` checks the headers and prints the missing packages for your distro.
-  - Fedora: `sudo dnf install rocm-hip-devel rocm-runtime-devel hipcc rocm-clang-devel rocm-llvm-devel rocm-comgr-devel
-    rocm-libc++-devel rocblas-devel hipblas-devel hipblas-common-devel rocminfo rocm-smi gcc gcc-c++ python3.12 git curl`
-    (`setup/fetch_deps.sh` fetches the remaining -devel headers without sudo)
-  - Ubuntu 24.04: AMD's ROCm apt repository (Ubuntu's own ROCm packages are too old), then
-    `sudo apt install rocm-hip-sdk rocm-smi-lib gcc g++ python3.12-venv python3.12-dev git curl`
-  - Arch: `sudo pacman -S rocm-hip-sdk rocm-smi-lib hipblaslt hipsparselt gcc git curl uv`, then Python 3.12 from uv:
-    `uv python install 3.12` and `export PYTHON=$(uv python find 3.12)` before `setup/make_venv.sh`
-  - Other distros: the same packages under your distro's names; Python 3.12 from uv if the distro has a newer one.
-- Python 3.12, the version we tested.
-- Your user in the `render` group (access to `/dev/kfd` and `/dev/dri/renderD*`).
-- About 20 GB of disk for the models and 15 GB for the Python environment.
-- Nothing else on the GPU while serving: the server uses almost all of the 16 GB.
+Use the host install for Inkling 2 Mini, the current `b053208` build, or local benchmarking. All measurements in this repo were taken on a host install unless noted otherwise.
 
-## Install
+### Requirements
 
-From the repo root:
+- **GPU.** AMD RX 9070 XT or RX 9070 (`gfx1201`, 16 GB). Only the 9070 XT has been tested.
+- **Linux and ROCm HIP SDK.** Compiler, HIP headers, and math-library headers; ROCm 7.1.1, 7.2.2 and 7.2.4 have been tested. The test machine runs Fedora 45 with Fedora's ROCm 7.2 packages (Fedora 44 with ROCm 7.1.1 before 2026-12-03). On an earlier base the host install also passed end to end in Ubuntu 24.04 and Arch containers with ROCm 7.2.4 in `/opt/rocm` on the same GPU, producing identical greedy output ([`notes/research-log.md`](notes/research-log.md)). The scripts locate ROCm through `hipconfig` (or `ROCM_PATH`), and `setup/fetch_deps.sh` checks headers and prints missing packages for your distro:
+  - Fedora: `sudo dnf install rocm-hip-devel rocm-runtime-devel hipcc rocm-clang-devel rocm-llvm-devel rocm-comgr-devel rocm-libc++-devel rocblas-devel hipblas-devel hipblas-common-devel rocminfo rocm-smi gcc gcc-c++ python3.12 git curl` (`setup/fetch_deps.sh` fetches the remaining `-devel` headers into `deps/` without sudo)
+  - Ubuntu 24.04: add AMD's ROCm apt repository (Ubuntu's own ROCm packages are too old), then `sudo apt install rocm-hip-sdk rocm-smi-lib gcc g++ python3.12-venv python3.12-dev git curl`
+  - Arch: `sudo pacman -S rocm-hip-sdk rocm-smi-lib hipblaslt hipsparselt gcc git curl uv`, then install Python 3.12 with `uv python install 3.12` and run `export PYTHON=$(uv python find 3.12)` before `setup/make_venv.sh`
+  - Other distros: install the equivalent packages, and use `uv` for Python 3.12 if the distro ships a newer version.
+- **Python 3.12.** The tested version.
+- **Device permissions.** Add your user to the `render` group for `/dev/kfd` and `/dev/dri/renderD*`.
+- **Disk space.** About 15 GB for `.venv/`, plus ~14.3 GB for Qwen3.8-27B and its draft, and ~12.7 GB for Inkling 2 Mini.
+- **Free VRAM.** Qwen at 96k fits alongside a desktop. Qwen at 128k needs a free card or light desktop. Inkling 2 Mini needs the card to itself.
+
+Windows is not tested. ROCm under WSL2 reportedly supports the RX 9070 and 9070 XT, so the Ubuntu 24.04 steps inside WSL2 are the likely path. Native Windows has open `gfx1201` ROCm bugs (silent zero results, failing kernels) and we have not tried it. Reports are welcome.
+
+### Build and download
+
+From the repo root, build the environment and server once:
 
 ```bash
-setup/fetch_deps.sh          # check the ROCm and Python headers; on Fedora fetch missing ones into deps/ (no sudo)
-setup/make_venv.sh           # .venv/ with PyTorch 2.13 for ROCm 7.2 and the tested package versions
-setup/build_exllamav3.sh     # clone ExLlamaV3 at the pinned commit, apply our patch, compile for gfx1201
-setup/install_tabby.sh       # clone TabbyAPI at the pinned commit, write tabbyAPI/config.yml
-setup/download_models.sh     # Qwen3.8-27B EXL3 3.0 bpw SC H4 (13.4 GB) + the 3.0 bpw DFlash2 draft (0.9 GB)
+setup/fetch_deps.sh          # check ROCm and Python headers; on Fedora, fetch missing ones into deps/ without sudo
+setup/make_venv.sh           # create .venv/ with PyTorch 2.13 for ROCm 7.2 and tested packages
+setup/build_exllamav3.sh     # clone ExLlamaV3 at b053208, apply our patch, compile for gfx1201
+setup/install_tabby.sh       # clone TabbyAPI at 4d49d47, write tabbyAPI/config.yml
 ```
 
-The draft is our 3.0 bpw EXL3 quant of inco.ai's DFlash2 draft,
-[published on Hugging Face](https://huggingface.co/parth-thakre/Qwen3.8-27B-DFlash2-EXL3-3.0bpw). To make it yourself
-instead: `setup/download_models.sh draft-bf16`, then `setup/requant_draft.sh` (uses the GPU, a few minutes).
-
-The scripts are safe to rerun. If a checkout has local changes they stop and say so; `RESET=1` starts it over.
-
-### Windows
-
-Not tested. ROCm under WSL2 reportedly supports the RX 9070 / 9070 XT, so the Ubuntu 24.04 instructions above inside
-WSL2 are the likely route; native Windows has open gfx1201 bugs in ROCm (silent zero results, failing kernels) and we
-haven't tried it. Reports welcome.
-
-## Run
+Then download whichever model you want to serve (or both):
 
 ```bash
-serve/run_tabby.sh           # http://127.0.0.1:8096/v1, 96k context
-CTX=128k serve/run_tabby.sh  # 128k: nothing else (or only a light desktop, ~1 GB) on the GPU
+setup/download_models.sh          # Qwen3.8-27B SC 3.0 bpw H4 (13.4 GB) + 3.0 bpw DFlash2 draft (0.9 GB)
+setup/download_models.sh inkling  # Inkling 2 Mini 3.6 bpw (12.7 GB; built-in drafter and vision tower)
+```
+
+The Qwen draft is our 3.0 bpw EXL3 quant of inco.ai's DFlash2 draft, published at [parth-thakre/Qwen3.8-27B-DFlash2-EXL3-3.0bpw](https://huggingface.co/parth-thakre/Qwen3.8-27B-DFlash2-EXL3-3.0bpw). To quantize it yourself instead, run `setup/download_models.sh draft-bf16` followed by `setup/requant_draft.sh` (uses the GPU for a few minutes).
+
+All setup scripts are safe to rerun. If an existing checkout has local edits they stop and tell you; pass `RESET=1` to discard local changes and start fresh (note that `RESET=1` on `setup/install_tabby.sh` also removes `tabbyAPI/config.yml` and `tabbyAPI/api_tokens.yml`, so back them up first).
+
+## Running each profile
+
+### Qwen3.8-27B
+
+```bash
+serve/run_tabby.sh           # http://127.0.0.1:8096/v1, 96k context, up to 3 concurrent requests
+CTX=128k serve/run_tabby.sh  # 128k context (dedicated card or light desktop, ~1 GB used)
 serve/stop_tabby.sh
 ```
 
-TabbyAPI writes a random API key to `tabbyAPI/api_tokens.yml` on first start. Send it as
-`Authorization: Bearer <key>`:
+Settings live in `tabbyAPI/config.yml` (copied from [`serve/config.example.yml`](serve/config.example.yml)). Extra flags passed to `serve/run_tabby.sh` override `config.yml`, and any `CTX=<n>k` works. When running multiple requests at once (`max_batch_size: 3`), they share the configured context window.
 
-```bash
-KEY=$(awk '/^api_key:/{print $2}' tabbyAPI/api_tokens.yml)
-curl -s http://127.0.0.1:8096/v1/chat/completions -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
-  -d '{"model": "x", "messages": [{"role": "user", "content": "Write a haiku about VRAM."}], "max_tokens": 400}'
-```
-
-Settings live in `tabbyAPI/config.yml` (copied from `serve/config.example.yml`). The server only listens on
-127.0.0.1; to use it from other devices over Tailscale, set `network.host` to the machine's Tailscale IP.
-TabbyAPI has a simple chat page at http://127.0.0.1:8096/ui/ (the startup log prints a link that logs you in);
-`serve/open-webui.md` sets up a fuller chat UI.
-
-Two other profiles use the model's built-in MTP head instead of the draft model: `serve/run_tabby_long.sh` (128k, no
-draft model needed, same VRAM limit as `CTX=128k`) and `serve/run_tabby_xl.sh` (160k context). Both are slower than the default.
+For the two built-in MTP profiles (no separate draft model, 1 request at a time, slower than DFlash2), run `serve/run_tabby_long.sh` (128k, same VRAM limit as `CTX=128k`) or `serve/run_tabby_xl.sh` (160k).
 
 ### Inkling 2 Mini
 
-`serve/run_tabby_inkling.sh` serves [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (26.4B
-looped MoE, 5.4B active) instead: turboderp's self-calibrated EXL3 3.6 bpw quant, its built-in MTP/DSpark drafter
-(2 tokens), image input, 8-bit KV, 128k context, one request at a time (`serve/config.inkling.yml`).
-
 ```bash
-setup/download_models.sh inkling     # 12.7 GB
-serve/run_tabby_inkling.sh           # http://127.0.0.1:8096/v1, same API key as above
+serve/run_tabby_inkling.sh   # http://127.0.0.1:8096/v1, 128k context, 8-bit KV, 1 request at a time
+serve/stop_tabby.sh
 ```
 
-- **Prompt processing:** about 1,765 tok/s for a 92k-token prompt and about 1,670 for 124k tokens (the server's own
-  count; the first run after an install or a kernel change also compiles kernels). It recalled a code from the end of a
-  124k-token prompt in every run.
-- **Decode:** 43-54 tok/s on the registry's story prompt (it follows how many drafted tokens are
-  accepted: 28-72%) and 65-69 on a coding prompt, where the drafter is accepted about three times in four.
-- **Quality:** [turboderp's chart](https://huggingface.co/turboderp/Inkling-2-Mini-exl3) puts this quant at KL
-  divergence 0.0085 from the BF16 model (the 3.1 bpw quant: 0.0141).
-- **It needs the card to itself.** After loading, the server holds about 15,000-15,200 MiB, and during a long prefill PyTorch's
-  cache grows to nearly the whole card. A desktop on the same card doesn't fit; run the desktop on the CPU's iGPU, or
-  headless.
-- **Images:** it reads a 640x360 test card right, but on a 1920x1080 one, at temperature 0.6, it read the number `4729`
-  as `47229` in 3 of 10 runs (right in all 10 at temperature 0; the shapes and colours were always right). The
-  llama.cpp GGUF build on this card reads it right.
-- The vision tower stays in system RAM: MemAvailable fell by 5.0-6.1 GB while it served.
-- Settings live in `serve/config.inkling.yml`. TabbyAPI merges it over `tabbyAPI/config.yml` and ignores command-line
-  settings when given `--config`. The file sets every key of the installed `config.yml` that this profile uses, so
-  changing one of those there doesn't change it. Four keys it leaves out don't apply to it: `reasoning_start_token`
-  and `reasoning_end_token` (TabbyAPI's Inkling format replaces them) and `draft_model_dir` / `draft_model_name` (MTP
-  loads no draft model). A key added to `config.yml` that this file doesn't set does reach it, and so do TabbyAPI's
-  `TABBY_<SECTION>_<FIELD>` environment variables. (The comment at the top of the config file, at the commit the
-  registry pins, still says every key; this is the exact statement.)
-- Upstream v1.6.9 on ROCm can't load the MTP head's dense MLP (`BC_GatedMLP: guh/gu must be contiguous`, the same for
-  any dense-MLP model). Our patch sizes those buffers for 32 rows (`0004`), which is what makes this profile load.
+Things to know before running Inkling 2 Mini:
 
-Measurements are in [notes/measurements.md](notes/measurements.md#inkling-2-mini-2026-12-03).
+- **Dedicated GPU required.** After loading, the server holds about 15,000-15,200 MiB of VRAM, and PyTorch's cache grows to nearly the whole card during long prefills. A desktop on the same card does not fit. Run the desktop on the CPU's iGPU or headless.
+- **First-run warmup.** The first run after an install or kernel change compiles Triton kernels, so its prefill is slower than the steady-state ~1,670-1,765 tok/s.
+- **Vision and host RAM.** The vision tower stays in system RAM (`MemAvailable` fell by 5.0-6.1 GB while serving). It read a 640x360 test card right in all 10 runs. On a 1920x1080 card at temperature 0.6 it read `4729` as `47229` in 3 of 10 runs, and read it right in 10 of 10 runs at temperature 0 (shapes and colours were always right; llama.cpp GGUF on the same card reads it right).
+- **Config overlay.** Settings live in [`serve/config.inkling.yml`](serve/config.inkling.yml). TabbyAPI merges it over `tabbyAPI/config.yml` and ignores command-line flags when given `--config`, so `serve/run_tabby_inkling.sh` refuses extra arguments. The file sets every key of `config.example.yml` that this profile uses, omitting four Qwen-only keys (`reasoning_start_token`, `reasoning_end_token`, `draft_model_dir`, `draft_model_name`). Extra keys added to `tabbyAPI/config.yml` and `TABBY_<SECTION>_<FIELD>` environment variables still apply.
+- **Why our patch is needed.** Plain upstream ExLlamaV3 v1.6.9 (and `b053208`) fails to load dense `GatedMLP` layers on ROCm (`BC_GatedMLP: guh/gu must be contiguous`), breaking both Inkling's MTP head and Qwen3.8-27B. Our `0004` patch sizes those static buffers for 32 rows so both load.
 
-## If something doesn't work
+Full proof-run numbers are in [notes/measurements.md](notes/measurements.md#inkling-2-mini-2026-12-03).
 
-`./triage.sh` collects what's needed to debug it (distro, kernel, GPU access, container runtime, recipe version, the
-last server and build logs, with anything that looks like an API key removed) and opens Claude Code, Codex or
-OpenCode, whichever you have, with it. `./triage.sh "what you saw"` adds your own description; `./triage.sh --print`
-just writes the file for you to paste anywhere. `container/run.sh` offers it when it fails.
+### Calling the API and chat UI
+
+On a host install, TabbyAPI writes a random API key to `tabbyAPI/api_tokens.yml` on first start. Send it as `Authorization: Bearer <key>` (the container disables auth on localhost):
+
+```bash
+KEY=$(awk '/^api_key:/{print $2}' tabbyAPI/api_tokens.yml)
+curl -s http://127.0.0.1:8096/v1/chat/completions \
+  -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"model": "x", "messages": [{"role": "user", "content": "Write a haiku about VRAM."}], "max_tokens": 400}'
+```
+
+The server listens on `127.0.0.1` only. To reach it from other devices over Tailscale, set `network.host` in `tabbyAPI/config.yml` (or `serve/config.inkling.yml`) to the machine's Tailscale IP (`tailscale ip -4`). TabbyAPI includes a simple chat page at `http://127.0.0.1:8096/ui/` (the startup log prints a login link), and [`serve/open-webui.md`](serve/open-webui.md) covers running Open WebUI in front of it.
+
+## What our patch adds on top of upstream
+
+- **WMMA GEMV for draft verification (`gfx12`).** Checking 8 drafted tokens costs about 1.16x a single-row decode (down from 1.55x), making speculative decoding pay off.
+- **Batched verification up to 32 rows.** Extends the WMMA GEMV and fused C++ `GatedMLP` path to 16 and 32 rows. On `b053208`, sizing the `GatedMLP` buffers for 32 rows (`0004`) is also what lets dense-MLP models and Inkling's MTP head load on ROCm.
+- **GQA decode attention and Q4W 4-bit cache kernel.** Tunes split-decode attention for Qwen's grouped heads and adds a word-sliced 4-bit cache kernel for long-context decode.
+- **DeltaNet scan in registers (now upstream).** Upstream's DeltaNet replay (v1.6.1, ~1 GB less VRAM, which fits 128k next to the draft model) re-read and re-wrote the recurrent state on every drafted token. Keeping the state in registers cut DeltaNet verify time by a fifth (15.0 to 12.1 ms) with bit-identical output. turboderp merged it into `dev` (`0f685aa`, from our issue #505), so it is no longer in our patch.
+- **3.0 bpw DFlash2 draft.** 0.5 GB smaller than the 5.0 bpw quant at the same speed, published on Hugging Face or reproducible with `setup/requant_draft.sh`.
+- **Reproducible setup scripts.** Pinned commits, missing Fedora headers unpacked without sudo, and one command each to build and serve.
+
+## Troubleshooting
+
+Run `./triage.sh` to collect system info, GPU access, clocks, driver parameters, kernel errors, container settings, and recent server and build logs (with API keys and tokens redacted). It opens Claude Code, Codex or OpenCode with the report. Pass your own note with `./triage.sh "what you saw"`, or use `./triage.sh --print` to write the file without launching an agent. `container/run.sh` offers to run it when something fails.
 
 ### GPU hangs and wrong output
 
-A GPU hang resets the card: the server log shows `HW Exception ... GPU Hang`, the kernel log `amdgpu ... reset`, and a
-desktop on the same card restarts. Wrong output usually looks like a run of `!` (what greedy decoding picks when the
-logits are NaN) with none of the draft accepted. Neither has happened on the test machine at stock settings. In the one
-report so far ([#2](https://github.com/parth-thakre/exl3-rdna4-recipe/issues/2)), both came from an undervolt (-60 mV,
-power cap 275 W of 304 W) that games had run fine on for months. Its signs: hangs only during prefill, at prompt sizes
-that change from run to run, and wrong output before the first hang. If either happens to you, these tests narrow it
-down. Hangs come and go, so give each test a few tries, and change one thing at a time:
+A GPU hang resets the card. The server log shows `HW Exception ... GPU Hang`, the kernel log shows `amdgpu ... reset`, and a desktop sharing the card restarts. Wrong output usually shows up as a run of `!` (what greedy decoding picks when logits turn NaN) with 0% draft acceptance.
 
-1. **Stock clocks and voltage:** undo any undervolt, overclock or power limit (LACT, CoreCtrl), and check it's still
-   undone after a reboot, since a LACT profile applies at boot. A long prefill keeps the card at full load for minutes
-   and can fail at settings games pass. When the card has a voltage or clock offset or a lowered power cap,
-   `container/run.sh` and `serve/run_tabby.sh` warn at start and, in a terminal, ask whether to continue
-   (`ALLOW_NOT_STOCK=1` skips the question). `./triage.sh --print` shows them too.
-2. **The patch's kernels at upstream's defaults:** `EXL3_TUNING=0 container/run.sh` (or `EXL3_TUNING=0
-   serve/run_tabby.sh`). Decode is slower, and greedy output is the same as plain upstream's, token for token. If the
-   problem stops, it's in our code.
-3. **Nothing else on the card:** plug the monitor into the motherboard (most Ryzen 7000 and 9000 CPUs have an
-   integrated GPU), or log out of the desktop and send requests over SSH.
-4. **Which kernel hangs:** `AMD_SERIALIZE_KERNEL=3 AMD_LOG_LEVEL=3 AMD_LOG_MASK=2097152 container/run.sh` runs one GPU
-   kernel at a time and logs each one's name (`ShaderName`), so the last name in `container/run.sh logs` before the hang
-   is the kernel that hung. The mask must be decimal. It's slow and the log grows fast, so use it for one reproduction.
+Neither has happened on the test machine at stock settings. In the one report so far ([#2](https://github.com/parth-thakre/exl3-rdna4-recipes/issues/2)), both came from an undervolt (-60 mV, 275 W cap of 304 W) that games had passed for months. Its telltale signs are hangs only during prefill, failing prompt sizes that change from run to run, and garbled output before the first hang.
 
-For an issue, attach `./triage.sh --print` (it records which GPU runs the display, the clocks and overdrive table, the
-amdgpu settings and loaded firmware versions, recent amdgpu kernel errors and the container's settings) and the
-request that triggered it (prompt size, settings, whether it happens again). If the hang ended in a reboot and
-`triage.sh` couldn't read the previous boot's kernel log, add `sudo journalctl -k -b -1 | grep -iE 'amdgpu|kfd'`:
-the lines before the reset say which queue timed out.
+If either happens, narrow it down one step at a time and give each test a few tries, because hangs can be intermittent:
 
-## Details and measurements
+1. **Stock clocks and voltage.** Undo any undervolt, overclock or power limit (LACT, CoreCtrl), and check that it stays undone after a reboot since LACT reapplies profiles at boot. Long prefills hold the card at full load for minutes and fail at settings games survive. When a card has a clock or voltage offset or lowered power cap, `container/run.sh` and `serve/run_tabby.sh` warn at startup and prompt in a terminal (`ALLOW_NOT_STOCK=1` skips the prompt). `./triage.sh --print` lists these settings too.
+2. **Patch kernels at upstream defaults.** Run `EXL3_TUNING=0 container/run.sh` (or `EXL3_TUNING=0 serve/run_tabby.sh`). Decode slows down, and greedy output matches plain upstream token for token. If the problem stops, the bug is in our kernels.
+3. **Nothing else on the card.** Plug the monitor into the motherboard (most Ryzen 7000 and 9000 CPUs have an iGPU), or log out of the desktop and send requests over SSH.
+4. **Find the hanging kernel.** Run `AMD_SERIALIZE_KERNEL=3 AMD_LOG_LEVEL=3 AMD_LOG_MASK=2097152 container/run.sh` (or with `serve/run_tabby.sh`). This executes one GPU kernel at a time and logs each `ShaderName`, so the last name in `container/run.sh logs` (or the server log) before the hang identifies the kernel. The mask must be decimal. It is slow and produces large logs, so use it for a single reproduction.
 
-Full benchmark tables and methodology, what each patch does, what didn't work and the known limitations are in
-[notes/measurements.md](notes/measurements.md). The patches are described in [patches/README.md](patches/README.md),
-the benchmark scripts in [bench/README.md](bench/README.md), and the code reviews in
-[notes/reviews.md](notes/reviews.md).
+When opening an issue, attach `./triage.sh --print` (it records display assignment, clocks, overdrive table, `amdgpu` parameters, loaded firmware versions, recent kernel errors, and container settings) along with the request that triggered the failure (prompt size, settings, repeatability). If the hang forced a reboot and `triage.sh` could not read the previous boot's kernel log, add `sudo journalctl -k -b -1 | grep -iE 'amdgpu|kfd'`. The lines before the reset name the queue that timed out.
+
+## Documentation
+
+| File | Contents |
+|---|---|
+| [`notes/measurements.md`](notes/measurements.md) | Full benchmark tables, GPQA Diamond methodology, Inkling 2 Mini proof runs, patch details, what didn't work, known limitations |
+| [`patches/README.md`](patches/README.md) | The 15 commits in `patches/exllamav3-rdna4.patch`, porting notes, previous base and optional PR #423 |
+| [`container/README.md`](container/README.md) | Container options, Omarchy and Podman notes, manual `docker run`/`podman run` commands, building the image |
+| [`serve/open-webui.md`](serve/open-webui.md) | Running Open WebUI in front of TabbyAPI and suggested Qwen reasoning settings |
+| [`bench/README.md`](bench/README.md) | Speed, context, batching, GPQA and kernel test scripts |
+| [`kernels/README.md`](kernels/README.md) | Standalone HIP probes and experiments behind the patches |
+| [`notes/research-log.md`](notes/research-log.md) | Chronological development notes through v1.6.7 |
+| [`notes/reviews.md`](notes/reviews.md) | Static code reviews of the patches |
 
 ## Credits and licences
 
-- [ExLlamaV3](https://github.com/turboderp-org/exllamav3) by turboderp (MIT), and turboderp's EXL3 quants of
-  Qwen3.8-27B.
+- [ExLlamaV3](https://github.com/turboderp-org/exllamav3) by turboderp (MIT), plus turboderp's EXL3 quants of Qwen3.8-27B and Inkling 2 Mini.
 - [TabbyAPI](https://github.com/theroyallab/tabbyAPI) by theroyallab (AGPL-3.0), used unmodified.
-- DFlash2 by [z-lab](https://github.com/z-lab/dflash) / [inco.ai](https://inco.ai/blog/dflash2/): the draft model
-  [incoai/Qwen3.8-27B-DFlash2](https://huggingface.co/incoai/Qwen3.8-27B-DFlash2) (Apache-2.0).
-- [Mia's AI Lab](https://github.com/MiaAI-Lab), whose
-  [Qwen3.8-27B one-click install for Nvidia GPUs](https://github.com/MiaAI-Lab/Qwen3.8-27B-16gb-NVIDIA-GPUs-one-click-install)
-  started this project, and for the first EXL3 quant of the DFlash2 draft
-  ([Mia-AiLab/Qwen3.8-27B-DFlash2-EXL3-5.0bpw](https://huggingface.co/Mia-AiLab/Qwen3.8-27B-DFlash2-EXL3-5.0bpw)).
-- Rafa ([@rafatxf](https://github.com/rafatxf)) for DFlash2 rejection sampling, exllamav3 PR #423, included as an
-  optional patch for the previous base (off by default; see `patches/README.md`).
+- DFlash2 by [z-lab](https://github.com/z-lab/dflash) / [inco.ai](https://inco.ai/blog/dflash2/): the draft model [incoai/Qwen3.8-27B-DFlash2](https://huggingface.co/incoai/Qwen3.8-27B-DFlash2) (Apache-2.0).
+- [Mia's AI Lab](https://github.com/MiaAI-Lab), whose [Qwen3.8-27B one-click install for Nvidia GPUs](https://github.com/MiaAI-Lab/Qwen3.8-27B-16gb-NVIDIA-GPUs-one-click-install) started this project, and for the first EXL3 quant of the DFlash2 draft ([Mia-AiLab/Qwen3.8-27B-DFlash2-EXL3-5.0bpw](https://huggingface.co/Mia-AiLab/Qwen3.8-27B-DFlash2-EXL3-5.0bpw)).
+- Rafa ([@rafatxf](https://github.com/rafatxf)) for DFlash2 rejection sampling, exllamav3 PR #423, included as an optional patch for the previous base (off by default; see [`patches/README.md`](patches/README.md)).
 - TensorFold, for the idea behind our earlier DeltaNet replay, and HermiG for the replay upstream now ships (#489).
 - The Qwen team, for Qwen3.8-27B.
+- Thinking Machines, for [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini).
 
-Our scripts, configs and docs are MIT (`LICENSE`). The patches modify ExLlamaV3 and are under its MIT license. Models
-keep their own licences. Every change here was written by Claude Opus 5.5 and reviewed by GPT-6.1 Sol, except the
-optional PR #423 patch by Rafa (and, in the previous base's patch, turboderp's graphs-off commit 96838c9, kept
-unchanged under his name).
+Our scripts, configs and docs are MIT ([`LICENSE`](LICENSE)). The patches modify ExLlamaV3 and are under its MIT license. Models keep their own licences. Every change here was written by Claude Opus 5.5 and reviewed by GPT-6.1 Sol, except the optional PR #423 patch by Rafa (and, in the previous base's patch, turboderp's graphs-off commit `96838c9`, kept unchanged under his name). Gemini 4 Neon drafted the 2026-12-03 rewrite of these docs, and Claude Opus 5.5 checked it against the code.

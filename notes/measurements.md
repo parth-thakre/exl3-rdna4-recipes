@@ -1,16 +1,38 @@
 # Measurements and details
 
-The detail behind the main README: how each profile and patch performs, how it was measured, what didn't work, and
-the known limitations. The scripts are in `bench/` (see `bench/README.md`); the working notes are in
-`notes/research-log.md` and the code reviews in `notes/reviews.md`. Context sizes like "80k" mean the server's
-`max_seq_len`/`cache_size` (80k = 81,920 tokens).
+The detail behind the main [`README.md`](../README.md): how each profile and patch performs, how it was measured, what didn't work, and the known limitations. The scripts are in `bench/` (see [`bench/README.md`](../bench/README.md)); the working notes are in [`notes/research-log.md`](research-log.md) and the code reviews in [`notes/reviews.md`](reviews.md). Context sizes like "80k" mean the server's `max_seq_len`/`cache_size` (80k = 81,920 tokens).
+
+## Contents
+
+- [Profiles](#profiles)
+  - [Context and other VRAM use (the default is 96k)](#context-and-other-vram-use-the-default-is-96k)
+  - [What 128k needs, and what lowers it (2026-10-14)](#what-128k-needs-and-what-lowers-it-2026-10-14)
+- [Recommended request settings](#recommended-request-settings)
+- [Results](#results)
+  - [Inkling 2 Mini (2026-12-03)](#inkling-2-mini-2026-12-03)
+  - [Current base (since 2026-10-12)](#current-base-since-2026-10-12)
+  - [Decode speed by prompt length](#decode-speed-by-prompt-length)
+  - [Batching (new base)](#batching-new-base)
+  - [Decode speed through the API](#decode-speed-through-the-api)
+  - [Decode speed of the generator alone](#decode-speed-of-the-generator-alone)
+  - [Prefill](#prefill)
+  - [Accuracy: GPQA Diamond](#accuracy-gpqa-diamond)
+  - [Self-calibrated 3.0 bpw (the default since 2026-10-09)](#self-calibrated-30-bpw-the-default-since-2026-10-09)
+  - [3.0 vs 2.5 bpw](#30-vs-25-bpw)
+  - [Perplexity](#perplexity)
+  - [Vision](#vision)
+- [What the patches do](#what-the-patches-do)
+- [Where the memory and time go](#where-the-memory-and-time-go)
+- [What didn't work](#what-didnt-work)
+- [Known limitations](#known-limitations)
+- [Repository layout](#repository-layout)
 
 ## Profiles
 
 Decode speed is greedy code through the API (`bench/context_bench.py`), one request at a time, at the prompt
-length shown. Rows marked "current base" were measured on 9cc3bd1 with our DeltaNet scan patch, which has the same
-kernels as the 0f685aa build the recipe uses now (see "Current base"); the previous base is 0662fac and the old base
-f1cf869.
+length shown. Rows marked "current base" in this table were measured on `9cc3bd1` with our DeltaNet scan patch (same
+kernels as `0f685aa`; the recipe has since moved through v1.6.5-v1.6.7 to `b053208`, see [Current base](#current-base-since-2026-10-12)
+and [Inkling 2 Mini](#inkling-2-mini-2026-12-03)); the previous base is `0662fac` and the old base `f1cf869`.
 
 | Script | Draft | Context | DeltaNet replay | Peak VRAM | Decode |
 |---|---|---|---|---|---|
@@ -120,11 +142,12 @@ Diamond questions it scored 88.4% against 82.8% for `medium` on the same build, 
 
 ## Results
 
-All numbers are from the one RX 9070 XT, measured on 5-13 October 2026 with the scripts in `bench/`. The main model
+All numbers are from the one RX 9070 XT, measured on 5-13 October 2026 with the scripts in `bench/` (plus later port
+checks and the 2026-12-03 Inkling 2 Mini runs below). The main model
 is turboderp's plain 3.0 bpw quant except in "Current base" and "Self-calibrated 3.0 bpw" below and the rows marked SC H4 (the current
 default, about 3% slower on greedy code; that section). The batching section, the self-calibrated comparison and rows
 marked "new base" are on exllamav3 0662fac + our patches (the previous base) and TabbyAPI 2fd6cc7; "Current base"
-is on 9cc3bd1 (the recipe now builds v1.6.7, with the same kernels; checks in that section); the rest are on the old base (exllamav3 f1cf869 + the single-request
+tracks each move from 9cc3bd1 through v1.6.5, v1.6.6 and v1.6.7 to the current base `b053208` (v1.6.9 + 1); the rest are on the old base (exllamav3 f1cf869 + the single-request
 patches, TabbyAPI f07131c). Context sizes like "80k" mean the server's `max_seq_len`/`cache_size` (80k = 81,920
 tokens).
 
@@ -136,8 +159,7 @@ slot, prefill chunks of 1,024. ExLlamaV3 b053208 + our patch, TabbyAPI 4d49d47, 
 45 (kernel 7.3.6). The desktop ran on the iGPU, so the card started at 57 MiB.
 
 The registry's proof runs for this profile, with their logs, are in local-ai-registry under
-`data/sources/inkling2-mini-rx9070xt-exl3/`. Ten runs at b6f0904 (code and config the same as this commit, which only
-corrects documentation), from one clean install (`RESET=1`, every setup script) that the registry's runner checks
+`data/sources/inkling2-mini-rx9070xt-exl3/`. Ten runs at b6f0904 (same code and config as `HEAD`), from one clean install (`RESET=1`, every setup script) that the registry's runner checks
 before each run: exllamav3 at b053208 with exactly `patches/exllamav3-rdna4.patch`, TabbyAPI at 4d49d47 unchanged.
 
 | | ten runs |
@@ -189,8 +211,10 @@ same chart: 0.0306.
 
 ### Current base (since 2026-10-12)
 
+#### b053208 (since 2026-12-03)
+
 Since 2026-12-03 the recipe builds b053208 (v1.6.9 plus one commit) with the same 15 commits, three of them hand-ported
-(patches/README.md), and TabbyAPI `main` 4d49d47. Plain b053208 can't load Qwen3.8 on ROCm (the dense GatedMLP check;
+([`patches/README.md`](../patches/README.md)), and TabbyAPI `main` 4d49d47. Plain b053208 can't load Qwen3.8 on ROCm (the dense GatedMLP check;
 "Inkling 2 Mini" above), so the "switches off equal plain upstream" check of earlier moves can't run on this base.
 Checks of the port (`wt-up169`, af384c0) with the recipe's settings, 2026-12-03 (`ab-upstream/port169_check.sh`):
 
@@ -213,6 +237,8 @@ Checks of the port (`wt-up169`, af384c0) with the recipe's settings, 2026-12-03 
   Raw output, in order: {"name": "fix-qwen-64k-r1", "code_greedy": {"decode_tps": 162.6}, "prose_sampled":
   {"decode_tps": 62.7}, "prefill_8k": {"prompt_tokens": 7741, "prefill_tps": 1316}, "prefill_30k": {"prompt_tokens":
   29351, "prefill_tps": 1351}}; r2: 161.9 / 63.7 / 1316 / 1350; 96k: 162.3 / 66.7 / 1215 / 1133.
+
+#### v1.6.7 (2026-11-17 to 2026-12-03)
 
 From 2026-11-17 to 2026-12-03 the recipe built the v1.6.7 release (8c593e4) with the same 15 commits, unchanged, and
 TabbyAPI `main` 4728158 (was a3fed43). Checks of the v1.6.7 port (`wt-up167`) against the v1.6.6 port (`wt-up166`), 2026-11-17, same
@@ -240,6 +266,8 @@ model, draft and settings (`ab-upstream/port167_check.sh`):
   (`scripts/depthwise_conv1d_repro.py` in the work tree). Flash-Next uses kernel size 4, dilation 3, so it isn't
   affected.
 
+#### v1.6.6 (2026-11-02)
+
 From 2026-11-02 the recipe built the v1.6.6 release (bd1f519) with the same 15 commits, unchanged. Checks of the
 v1.6.6 port (`wt-up166`) against the v1.6.5 port (`wt-up165`), 2026-11-01/02, same model, draft and settings as below
 (`ab-upstream/port166_check.sh`):
@@ -260,6 +288,8 @@ v1.6.6 port (`wt-up166`) against the v1.6.5 port (`wt-up165`), 2026-11-01/02, sa
   else") instead of the code. It's the prompt, not the version.
 - TabbyAPI a3fed43 (the recipe's pin) with the port: loads, code 151.6 tok/s, prose 59.7, prefill 1,272 / 1,291 tok/s
   at 8k / 30k, no server errors.
+
+#### v1.6.5 (2026-10-27)
 
 From 2026-10-27 the recipe built the v1.6.5 release (cdc785d) with the same 15 commits (one hand edit, see
 `patches/README.md`). Checks of the port against the 0f685aa build (`wt-up1013`, which the numbers in the rest of this
@@ -282,6 +312,8 @@ file were measured on), 2026-10-27, SC H4 model, DFlash2 3.0 bpw draft, 7 draft 
 - TabbyAPI a3fed43 (the recipe's pin) with the port: loads, code 153.4 tok/s, prose 66.3, prefill 1,236 / 1,260 tok/s
   at 8k / 30k, no server errors.
 
+#### 0f685aa (2026-10-13)
+
 Since 2026-10-13 the recipe built `dev` 0f685aa. turboderp merged our DeltaNet scan change and the Mamba2 replay fix
 there (#505, #506), with the same kernel code as our `0016` and `0018`, so our patch is down to the other 15 commits;
 the rest of what came in after 9cc3bd1 is the disk cache tier, tensor parallelism, a DSA top-k workspace fix and
@@ -291,6 +323,8 @@ it (2026-10-13): greedy output token-identical (4 x 400 tokens with DFlash2), PP
 attention kernel tests pass (884 and 204, including upstream's new Mamba2 replay test), and a 3-round API A/B came out
 even (code 152.4 vs 152.6 tok/s, prose 60.7 vs 60.0; the long-context runs that night spread too widely to compare,
 96-124 tok/s at 64k for the same build).
+
+#### 9cc3bd1 (2026-10-12)
 
 The 2026-10-12 port was to exllamav3 `dev` 9cc3bd1 (v1.6.1 plus the next day's commits), with our patches ported onto it
 (`patches/README.md`). Rows elsewhere in this file marked "new base", the batching section and the self-calibrated comparison
@@ -582,8 +616,8 @@ it in VRAM doesn't fit at 128k. Images lower the DFlash2 draft's acceptance rate
 
 ## What the patches do
 
-`patches/exllamav3-rdna4.patch` is the combined patch the build applies; `patches/features/` has the same work as 18
-commits for reading, and `patches/README.md` explains both. The runtime switches are set in `setup/env.sh`. Some of the
+`patches/exllamav3-rdna4.patch` is the combined patch the build applies; `patches/features/` has the same work as 15
+commits for reading, and [`patches/README.md`](../patches/README.md) explains both. The runtime switches are set in `setup/env.sh`. Some of the
 work below was only in the previous base's patch (`patches/previous/`), because upstream has since shipped its own
 version; each such item says so.
 
@@ -728,8 +762,10 @@ projections at ~25%. A token takes ~1,250-1,450 kernel launches.
 ## Known limitations
 
 - Most single-request tables were measured on the old base (exllamav3 f1cf869, TabbyAPI f07131c); the batching results
-  and the "new base" rows are on the previous base (0662fac). Only "Current base", the profile rows and GPQA rows marked
-  current base were measured on the current one (9cc3bd1 with our scan patch, or 0f685aa where it says so).
+  and the "new base" rows are on the previous base (0662fac). The older profile and GPQA rows marked "current base"
+  were measured on 9cc3bd1 with our scan patch (or 0f685aa where noted); newer port checks through v1.6.7 and `b053208`
+  (plus the Inkling 2 Mini runs) are in [Current base](#current-base-since-2026-10-12) and
+  [Inkling 2 Mini](#inkling-2-mini-2026-12-03).
 - Speculative decoding isn't bit-identical to plain greedy decoding. Every speculative mode, plain DFlash2 included,
   diverged from non-speculative greedy output at the same token (375 of 400) in our test. That comes from the
   multi-row verify's accumulation order, not from the replay code.
@@ -765,9 +801,14 @@ projections at ~25%. A token takes ~1,250-1,450 kernel launches.
 ## Repository layout
 
 ```
-setup/     versions.sh (pinned commits and patch files), lib.sh, fetch_deps.sh, make_venv.sh, requirements*.txt,
-           build_exllamav3.sh, install_tabby.sh, download_models.sh, requant_draft.sh, env.sh, regen_patches.sh
-serve/     run_tabby.sh, run_tabby_long.sh, run_tabby_xl.sh, stop_tabby.sh, config.example.yml, open-webui.md
+install.sh, triage.sh
+           one-line container installer; diagnostic collector for troubleshooting
+container/ Dockerfile, entrypoint.sh, run.sh, config.yml, README.md (Qwen3.8-27B container path)
+setup/     versions.sh (pinned commits and patch files), lib.sh, rocm.sh, gpu_check.sh, fetch_deps.sh,
+           make_venv.sh, requirements*.txt, build_exllamav3.sh, install_tabby.sh, download_models.sh,
+           requant_draft.sh, env.sh, regen_patches.sh
+serve/     run_tabby.sh, run_tabby_inkling.sh, run_tabby_long.sh, run_tabby_xl.sh, stop_tabby.sh,
+           config.example.yml, config.inkling.yml, open-webui.md
 patches/   exllamav3-rdna4.patch, features/ (the same as 15 commits), previous/ (0662fac base and PR #423)
 bench/     speed, context, batching, GPQA and kernel tests (bench/README.md)
 kernels/   standalone HIP experiments: WMMA layout probe, HIP graph repro, hand-written attention

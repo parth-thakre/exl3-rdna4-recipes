@@ -7,15 +7,33 @@ superseded TabbyAPI patch); the work was then ported to exllamav3 0662fac (`patc
 re-instantiation, GQA decode attention with Q4W, the review fixes, the DeltaNet replay and the batching series), and
 on 2026-10-12 to 9cc3bd1, where upstream's own replay and graphs-off default replace ours, and on 2026-10-13 to
 0f685aa, which has our DeltaNet scan change, on 2026-10-27 to the v1.6.5 release, on 2026-11-02 to v1.6.6
-and on 2026-11-17 to v1.6.7 (`patches/exllamav3-rdna4.patch` and `patches/features/`); the last six sections cover those ports. The 16-row GEMV
+and on 2026-11-17 to v1.6.7; the last six sections cover those ports. The subsequent move on 2026-12-03 to
+`b053208` (v1.6.9 + 1) and TabbyAPI `4d49d47`, plus the Inkling 2 Mini profile, is recorded in
+[`notes/measurements.md`](measurements.md) and [`patches/README.md`](../patches/README.md). The 16-row GEMV
 below later grew into the batching series (16- and 32-row GEMV); see `notes/measurements.md`. The adaptive draft
 length, tree fallback and Q4P experiments are not in this repo. The notes between the 16-row GEMV and the ports skip
 the batching work, which is written up in `notes/measurements.md`.
 
 Some configuration labels in these notes are loose (for example, the "before/after attention patch" rows mix 64k and
-80k servers, and the MTP row mixes 128k, 144k and 160k servers). The tables in `notes/measurements.md` were rechecked against
+80k servers, and the MTP row mixes 128k, 144k and 160k servers). The tables in [`notes/measurements.md`](measurements.md) were rechecked against
 the raw benchmark logs and give the exact configuration and prompt length of every number; where the two disagree,
-`notes/measurements.md` is right.
+[`notes/measurements.md`](measurements.md) is right.
+
+## Contents
+
+- [Recommended request settings](#recommended-request-settings)
+- [Measured on this card (2026-10-05)](#measured-on-this-card-2026-10-05)
+- [Long context (2026-10-06)](#long-context-2026-10-06)
+- [Patches (as they were against upstream f1cf869)](#patches-as-they-were-against-upstream-f1cf869-now-ported-see-patchesreadmemd)
+- [Where the time goes (8-token verify forward)](#where-the-time-goes-8-token-verify-forward)
+- [Next steps (not started)](#next-steps-not-started)
+- [Upstream dev of 2026-10-10 (tested, not adopted)](#upstream-dev-of-2026-10-10-tested-not-adopted)
+- [Upstream dev of 2026-10-12 (adopted; the base until 0f685aa)](#upstream-dev-of-2026-10-12-adopted-the-base-until-0f685aa)
+- [Upstream dev of 2026-10-13 (adopted; the base until v1.6.5)](#upstream-dev-of-2026-10-13-adopted-the-base-until-v165)
+- [TabbyAPI main of 2026-10-12 (adopted)](#tabbyapi-main-of-2026-10-12-adopted)
+- [Upstream v1.6.5 (adopted 2026-10-27; the base until v1.6.6)](#upstream-v165-adopted-2026-10-27-the-base-until-v166)
+- [Upstream v1.6.6 (adopted 2026-11-02; the base until v1.6.7)](#upstream-v166-adopted-2026-11-02-the-base-until-v167)
+- [Upstream v1.6.7 and TabbyAPI main of 2026-11-14 (adopted 2026-11-17; base until b053208)](#upstream-v167-and-tabbyapi-main-of-2026-11-14-adopted-2026-11-17-base-until-b053208)
 
 ## Recommended request settings
 
@@ -324,7 +342,7 @@ v1.6.6 now reads that as "use the new detector with its default settings". All 1
 - Not run on this base: GPQA, which can't differ when greedy output and PPL are unchanged, and the 96k / 3-slot
   stress run.
 
-## Upstream v1.6.7 and TabbyAPI main of 2026-11-14 (adopted 2026-11-17: the current base)
+## Upstream v1.6.7 and TabbyAPI main of 2026-11-14 (adopted 2026-11-17; base until b053208)
 
 v1.6.7 (2026-11-13) is 36 commits past v1.6.6. What reaches this setup: pipelined prefill, rolling checkpoints for
 recurrent models, a fix for a prefill shared-memory overrun on chunked prompts and a tokenizer fix (#599). Its GEMV

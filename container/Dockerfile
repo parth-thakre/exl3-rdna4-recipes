@@ -13,7 +13,7 @@
 #       (committed state only: the build clones it)
 # Base images are pinned by digest: rocm/dev-ubuntu-24.04:7.2.4 and ubuntu:24.04.
 FROM docker.io/rocm/dev-ubuntu-24.04@sha256:bdc8e61026cbb844ede93d44d2c50055f51ebb2041906b60182bf3bee3139054 AS build
-ARG RECIPE_URL=https://github.com/parth-thakre/exl3-rdna4-recipe
+ARG RECIPE_URL=https://github.com/parth-thakre/exl3-rdna4-recipes
 ARG RECIPE_COMMIT=main
 ARG MAX_JOBS=4
 ENV DEBIAN_FRONTEND=noninteractive

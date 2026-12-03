@@ -1,8 +1,9 @@
 #!/bin/bash
-# One-line install: puts this recipe in ~/.local/share/exl3-rdna4-recipe (EXL3_RECIPE_DIR to change it) and starts
+# One-line install: puts this recipe in ~/.local/share/exl3-rdna4-recipe (EXL3_RECIPE_DIR to change it; the folder keeps
+# the name from before the repo was renamed to exl3-rdna4-recipes, so existing installs update in place) and starts
 # container/run.sh, which downloads the models once (~14 GB) and serves http://127.0.0.1:8096/v1.
 #
-#   curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipe/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | bash
 #   curl -fsSL .../install.sh | CTX=128k bash        environment and arguments go to container/run.sh
 #
 # Rerun it to update the recipe and start the server again. Needs Docker or Podman, curl, and git or tar.
@@ -11,7 +12,7 @@ set -euo pipefail
 # Everything runs from main, called on the last line, so a download cut short runs nothing
 main() {
     local dir=${EXL3_RECIPE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/exl3-rdna4-recipe}
-    local url=https://github.com/parth-thakre/exl3-rdna4-recipe
+    local url=https://github.com/parth-thakre/exl3-rdna4-recipes
     if [ -d "$dir/.git" ]; then
         git -C "$dir" pull -q --ff-only || echo "install.sh: couldn't update $dir (local changes?); using it as it is" >&2
     elif command -v git >/dev/null; then
