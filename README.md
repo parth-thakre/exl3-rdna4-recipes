@@ -153,21 +153,27 @@ setup/download_models.sh inkling     # 12.7 GB
 serve/run_tabby_inkling.sh           # http://127.0.0.1:8096/v1, same API key as above
 ```
 
-- **Prompt processing:** about 1,765 tok/s for a 92k-token prompt and 1,600-1,675 for 121-126k tokens (the server's own
+- **Prompt processing:** about 1,765 tok/s for a 92k-token prompt and about 1,670 for 124k tokens (the server's own
   count; the first run after an install or a kernel change also compiles kernels). It recalled a code from the end of a
-  126k-token prompt.
-- **Decode:** about 45-49 tok/s on the registry's story prompt and 66-69 on a coding prompt, where the drafter is
-  accepted about three times in four.
+  124k-token prompt in every run.
+- **Decode:** 43-54 tok/s on the registry's story prompt (it follows how many drafted tokens are
+  accepted: 28-72%) and 65-69 on a coding prompt, where the drafter is accepted about three times in four.
 - **Quality:** [turboderp's chart](https://huggingface.co/turboderp/Inkling-2-Mini-exl3) puts this quant at KL
   divergence 0.0085 from the BF16 model (the 3.1 bpw quant: 0.0141).
 - **It needs the card to itself.** After loading, the server holds about 15,000-15,200 MiB, and during a long prefill PyTorch's
   cache grows to nearly the whole card. A desktop on the same card doesn't fit; run the desktop on the CPU's iGPU, or
   headless.
-- **Images:** it reads a 640x360 test card right, but on a 1920x1080 one it read the number `4729` as `47229` about half
-  the time (the shapes and colours were always right). The llama.cpp GGUF build on this card reads it right.
-- The vision tower stays in system RAM: MemAvailable falls by about 5.5-6 GB while it serves.
+- **Images:** it reads a 640x360 test card right, but on a 1920x1080 one, at temperature 0.6, it read the number `4729`
+  as `47229` in 3 of 10 runs (right in all 10 at temperature 0; the shapes and colours were always right). The
+  llama.cpp GGUF build on this card reads it right.
+- The vision tower stays in system RAM: MemAvailable fell by 5.0-6.1 GB while it served.
 - Settings live in `serve/config.inkling.yml`. TabbyAPI merges it over `tabbyAPI/config.yml` and ignores command-line
-  settings when given `--config`, so the file sets everything this profile depends on.
+  settings when given `--config`. The file sets every key of the installed `config.yml` that this profile uses, so
+  changing one of those there doesn't change it. Four keys it leaves out don't apply to it: `reasoning_start_token`
+  and `reasoning_end_token` (TabbyAPI's Inkling format replaces them) and `draft_model_dir` / `draft_model_name` (MTP
+  loads no draft model). A key added to `config.yml` that this file doesn't set does reach it, and so do TabbyAPI's
+  `TABBY_<SECTION>_<FIELD>` environment variables. (The comment at the top of the config file, at the commit the
+  registry pins, still says every key; this is the exact statement.)
 - Upstream v1.6.9 on ROCm can't load the MTP head's dense MLP (`BC_GatedMLP: guh/gu must be contiguous`, the same for
   any dense-MLP model). Our patch sizes those buffers for 32 rows (`0004`), which is what makes this profile load.
 

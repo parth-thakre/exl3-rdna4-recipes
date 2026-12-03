@@ -136,18 +136,23 @@ slot, prefill chunks of 1,024. ExLlamaV3 b053208 + our patch, TabbyAPI 4d49d47, 
 45 (kernel 7.3.6). The desktop ran on the iGPU, so the card started at 57 MiB.
 
 The registry's proof runs for this profile, with their logs, are in local-ai-registry under
-`data/sources/inkling2-mini-rx9070xt-exl3/`. Five runs at d3f839a, the same code and settings as this commit (this
-commit only corrects documentation), from a clean install:
+`data/sources/inkling2-mini-rx9070xt-exl3/`. Ten runs at b6f0904 (code and config the same as this commit, which only
+corrects documentation), from one clean install (`RESET=1`, every setup script) that the registry's runner checks
+before each run: exllamav3 at b053208 with exactly `patches/exllamav3-rdna4.patch`, TabbyAPI at 4d49d47 unchanged.
 
-| | five runs |
+| | ten runs |
 |---|---|
-| speed gate (story prompt) | 45.4-49.0 tok/s |
-| coding prompt, 2,000 tokens at temperature 0.6 | 66.1-68.8 tok/s, 71-76% of drafted tokens accepted (the story prompt: 45-64%) |
-| context gate, 91,890 tokens | 1,764-1,766 tok/s by the server's count (the first run, which compiled the changed kernels: 1,486) |
-| long prompt, 121,050-125,930 tokens | 1,599-1,674 tok/s; the code at its end recalled in every run |
-| server VRAM (amdgpu fdinfo) | 15,026-15,241 MiB when the first request arrived; up to 16,209 MiB during the long prefills, with 10-11 failed allocations logged per run, all recovered |
-| host RAM | MemAvailable fell 5.4-5.8 GB (decimal) |
-| test images | 640x360 right in every run; 1920x1080 right in 1 of 5 (the rest read `4729` as `47229`), and 8 of 12 in twelve requests to one server: 9 of 17 overall |
+| speed gate (story prompt, temperature 0.8) | 43.4-54.1 tok/s; it moves with the drafter, which TabbyAPI logged at 28-72% accepted |
+| coding prompt, 2,000 tokens at temperature 0.6 | 65.1-68.6 tok/s, 68-75% of drafted tokens accepted |
+| context gate, 91,890 tokens | 1,764-1,778 tok/s by the server's count |
+| long prompt, 123,817-124,114 tokens (a fresh random code at the end) | 1,664-1,675 tok/s; the code recalled in every run |
+| server VRAM (amdgpu fdinfo) | 15,177-15,204 MiB when the first request arrived; up to 16,147-16,189 MiB during the long prefills, with 11 failed allocations logged per run, all recovered |
+| host RAM | MemAvailable fell 5.0-6.1 GB (decimal) |
+| test images | 640x360 right in every run; 1920x1080 at temperature 0.6 right in 7 of 10 (the rest read `4729` as `47229`), at temperature 0 right in 10 of 10 |
+
+Five runs before those, at d3f839a, used an install whose exllamav3 tree was brought to the fixed patch by hand (the
+fixes are in code Inkling doesn't run). They passed the same gates, with the 1920x1080 card right in 1 of 5 at 0.6; 8 of
+12 right in twelve requests to one server. Their logs are in the registry's evidence too (`earlier-runs-d3f839a`).
 
 Six earlier runs (their logs weren't published) from a clean install of a first version of this port
 (same Inkling code path: the later fixes touch only the 4-bit cache kernel and the plain decode path, while Inkling
@@ -161,7 +166,7 @@ uses an 8-bit cache and the per-query kernels) all passed the registry's six lab
 | host RAM | MemAvailable fell 3.7-5.1 GB (decimal) |
 | test images | 11 of 12 answers right; one run read the 1920x1080 card's number as `47229` |
 
-The first run after the install compiles Triton kernels; its prefill was 1,482 tok/s.
+The first run after an install compiles Triton kernels, so its prefill is lower.
 
 Settings tried on the work tree (`rdna4-up169`) that aren't in the profile, with a replay of the lab's context prompt
 (its length varies with the random salt in the filler):
