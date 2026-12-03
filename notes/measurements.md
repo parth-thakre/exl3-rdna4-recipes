@@ -136,7 +136,20 @@ slot, prefill chunks of 1,024. ExLlamaV3 b053208 + our patch, TabbyAPI 4d49d47, 
 45 (kernel 7.3.6). The desktop ran on the iGPU, so the card started at 57 MiB.
 
 The registry's proof runs for this profile, with their logs, are in local-ai-registry under
-`data/sources/inkling2-mini-rx9070xt-exl3/`. Six earlier runs from a clean install of a first version of this port
+`data/sources/inkling2-mini-rx9070xt-exl3/`. Five runs at d3f839a, the same code and settings as this commit (this
+commit only corrects documentation), from a clean install:
+
+| | five runs |
+|---|---|
+| speed gate (story prompt) | 45.4-49.0 tok/s |
+| coding prompt, 2,000 tokens at temperature 0.6 | 66.1-68.8 tok/s, 71-76% of drafted tokens accepted (the story prompt: 45-64%) |
+| context gate, 91,890 tokens | 1,764-1,766 tok/s by the server's count (the first run, which compiled the changed kernels: 1,486) |
+| long prompt, 121,050-125,930 tokens | 1,599-1,674 tok/s; the code at its end recalled in every run |
+| server VRAM (amdgpu fdinfo) | 15,026-15,241 MiB when the first request arrived; up to 16,209 MiB during the long prefills, with 10-11 failed allocations logged per run, all recovered |
+| host RAM | MemAvailable fell 5.4-5.8 GB (decimal) |
+| test images | 640x360 right in every run; 1920x1080 right in 1 of 5 (the rest read `4729` as `47229`), and 8 of 12 in twelve requests to one server: 9 of 17 overall |
+
+Six earlier runs (their logs weren't published) from a clean install of a first version of this port
 (same Inkling code path: the later fixes touch only the 4-bit cache kernel and the plain decode path, while Inkling
 uses an 8-bit cache and the per-query kernels) all passed the registry's six lab gates:
 
@@ -173,15 +186,16 @@ same chart: 0.0306.
 
 Since 2026-12-03 the recipe builds b053208 (v1.6.9 plus one commit) with the same 15 commits, three of them hand-ported
 (patches/README.md), and TabbyAPI `main` 4d49d47. Plain b053208 can't load Qwen3.8 on ROCm (the dense GatedMLP check;
-"Inkling 2 Mini" below), so the "switches off equal plain upstream" check of earlier moves can't run on this base.
+"Inkling 2 Mini" above), so the "switches off equal plain upstream" check of earlier moves can't run on this base.
 Checks of the port (`wt-up169`, af384c0) with the recipe's settings, 2026-12-03 (`ab-upstream/port169_check.sh`):
 
 - Kernel tests, port against stock b053208: attention 531 passed (stock 528; the 3 extra are the patch's layout and
   fallback tests), recurrent 974 and 974, gemm 280 and 280; no failures. `test_gemv32.py`: PASS.
-- Greedy DFlash2 output, 4 prompts of 400 tokens: the port with its switches off differs from the v1.6.7 port with
-  its switches off on 2 prompts (tokens 183 and 229), and with the recipe's settings on 3 (tokens 49, 398 and 20).
-  Upstream changed its numerics between the two bases (f49e6143 moved decode attention to `exp2`); within the port,
-  switches off and on differ at near-ties on 2 prompts (tokens 49 and 398), as on earlier bases.
+- Greedy DFlash2 output, 4 prompts of 400 tokens, by token ids. With `EXL3_GEMV_WMMA=0 EXL3_DEC_GROUP=0 EXL3_DEC_Q4W=0`
+  (the split-decode launch settings `EXL3_DEC_WARPS=4 EXL3_DEC_STAGES=2 EXL3_DEC_BLOCK_N=16` stay as `setup/env.sh` sets
+  them), the port first differs from the v1.6.7 port, run the same way, on 2 prompts (at tokens 183 and 229); with the
+  recipe's settings on 3 (tokens 49, 398 and 20). Upstream changed its decode numerics between the two bases (f49e6143
+  moved decode attention to `exp2`). Within the port, the two settings differ on 2 prompts (tokens 49 and 398).
 - PPL, first 580 chunks: 7.0487 (10.5374 with the BOS overwrite), against 7.0579 on the v1.6.7 port.
 - From a clean install of the recipe, same model, draft and settings as the v1.6.7 checks below, `bench/bench_api.py`:
   - 64k / 1 slot, two rounds: code 162.6 / 161.9 tok/s (v1.6.7 port: 150.6-151.6), prose (sampled) 62.7 / 63.7

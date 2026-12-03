@@ -1,10 +1,11 @@
 # TabbyAPI config: Inkling 2 Mini (26.4B looped MoE, 5.4B active) EXL3 3.6 bpw + its built-in MTP/DSpark drafter, vision,
 # 128k context, on a 16 GB RX 9070 XT (gfx1201). serve/run_tabby_inkling.sh starts TabbyAPI with --config pointing here.
 #
-# How TabbyAPI reads it: tabbyAPI/config.yml (the Qwen profile, written by setup/install_tabby.sh) is loaded first and
-# this file is merged over it, key by key. So every setting that matters for Inkling is set here, including the ones
-# whose value matches config.yml, and a change to config.yml for Qwen doesn't change this profile. With --config,
-# TabbyAPI ignores other command-line settings: edit this file instead of passing arguments.
+# How TabbyAPI reads it: tabbyAPI/config.yml (the Qwen profile, written by setup/install_tabby.sh from
+# serve/config.example.yml) is loaded first and this file is merged over it, key by key. Every setting that file has is
+# also set here, so editing one of those in config.yml doesn't change this profile; a key you add to config.yml that
+# this file doesn't set (a sampling preset, CPU MoE offload, ...) does reach it. With --config, TabbyAPI ignores other
+# command-line settings: edit this file instead of passing arguments.
 #
 # It needs the card to itself: after loading, the server holds about 15,000-15,200 MiB, and during a long prefill PyTorch's
 # cache grows to nearly the whole card. A desktop on the same card doesn't fit. Run it on the CPU's iGPU, or headless.
