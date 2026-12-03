@@ -1,16 +1,41 @@
 #!/bin/bash
 # Container entrypoint: check the models are mounted, then start TabbyAPI through serve/run_tabby.sh (same environment
-# as a host install). Arguments go to TabbyAPI, e.g. --config /path/to/config.yml or --max-batch-size 2. CTX=128k
-# (docker run -e CTX=128k) serves 128k context instead of the default 96k.
-# Defaults (container/config.yml): models in /models, port 8096, no API key (the container is meant to sit behind a
-# gateway or a port published on 127.0.0.1 only).
-#   entrypoint.sh download   download both models into /models instead (mount it writable; container/run.sh does this)
+# as a host install). MODEL picks the model (docker run -e MODEL=inkling):
+#   qwen (default)   Qwen3.8-27B with the DFlash2 draft (container/config.yml); arguments go to TabbyAPI, e.g.
+#                    --config /path/to/config.yml or --max-batch-size 2; CTX=128k serves 128k instead of 96k
+#   inkling          Inkling 2 Mini with its MTP drafter (container/config.inkling.yml over config.yml, through
+#                    serve/run_tabby_inkling.sh); CTX=<n>k changes the context, and TabbyAPI arguments are refused
+# Defaults: models in /models, port 8096, no API key (the container is meant to sit behind a gateway or a port
+# published on 127.0.0.1 only).
+#   entrypoint.sh download [inkling]   download the model(s) into /models instead (mount it writable; container/run.sh
+#                                      does this)
 set -euo pipefail
 cd /opt/recipe
 M=${EXL3_MODELS:-/models}
+MODEL=${MODEL:-qwen}
+case $MODEL in qwen|inkling) ;; *) echo "entrypoint: MODEL should be qwen or inkling, not $MODEL" >&2; exit 2 ;; esac
 if [ "${1:-}" = download ]; then
     export PATH="/opt/recipe/.venv/bin:$PATH"
-    exec env MODELS_DIR="$M" DRAFT_DIR="$M/draft" setup/download_models.sh
+    case ${2:-$MODEL} in
+        inkling) exec env MODELS_DIR="$M" setup/download_models.sh inkling ;;
+        qwen) exec env MODELS_DIR="$M" DRAFT_DIR="$M/draft" setup/download_models.sh ;;
+        *) echo "entrypoint: download qwen or download inkling, not download $2" >&2; exit 2 ;;
+    esac
+fi
+if [ "$MODEL" = inkling ]; then
+    [ -f "$M/Inkling-2-Mini-EXL3-3.6bpw/config.json" ] || {
+        echo "entrypoint: missing in $M: Inkling-2-Mini-EXL3-3.6bpw" >&2
+        echo "  Mount a directory with the model at $M (container/README.md has the download commands)." >&2
+        exit 1
+    }
+    cfg=/opt/recipe/container/config.inkling.yml
+    if [ "$M" != /models ]; then
+        # The config loads from /models; point it at EXL3_MODELS instead (logs/ is writable for any uid)
+        cfg_m=$(mktemp /opt/recipe/logs/config.inkling.models.XXXXXX.yml)
+        sed "s|^  model_dir: /models$|  model_dir: $M|" "$cfg" > "$cfg_m"
+        cfg=$cfg_m
+    fi
+    exec env INKLING_CONFIG="$cfg" serve/run_tabby_inkling.sh "$@"
 fi
 config=tabbyAPI/config.yml
 args=("$@")

@@ -2,10 +2,10 @@
 
 Run quantized EXL3 language models on one AMD RX 9070 XT or RX 9070 (`gfx1201`, 16 GB) under Linux as a local OpenAI-compatible server for coding agents and chat. The repo wraps upstream [ExLlamaV3](https://github.com/turboderp-org/exllamav3) (`b053208`, v1.6.9 + 1) with our RDNA4 patch and unmodified [TabbyAPI](https://github.com/theroyallab/tabbyAPI) (`4d49d47`).
 
-It has two model profiles:
+It has two model profiles, and both install the same ways (a container one-liner or a host install):
 
-- **Qwen3.8-27B** (`SC_3.00bpw_H4` + 3.0 bpw DFlash2 draft). Faster code decode, 3 concurrent requests, 96k context alongside a desktop (128k dedicated), available as a container or host install.
-- **Inkling 2 Mini** (`sc_3.60bpw`, 26.4B looped MoE with 5.4B active, built-in MTP/DSpark drafter). Faster long-context prefill at 128k with an 8-bit KV cache, one request at a time, needs the card to itself, host install only.
+- **Qwen3.8-27B** (`SC_3.00bpw_H4` + 3.0 bpw DFlash2 draft). The faster coder: about 162 tok/s for code, up to 3 requests at once, 96k context next to a desktop (128k on a free card).
+- **Inkling 2 Mini** (`sc_3.60bpw`, 26.4B looped MoE with 5.4B active, built-in MTP/DSpark drafter). Faster prefill on long prompts, 128k context, up to 3 requests at once; it needs the card to itself, or a light desktop with one request or 64k.
 
 ## Profiles at a glance
 
@@ -13,17 +13,17 @@ Speeds are typical for Parth's RX 9070 XT and move with the prompt content and d
 
 | | Qwen3.8-27B (DFlash2) | Inkling 2 Mini (MTP/DSpark) |
 |---|---|---|
-| Launcher | `serve/run_tabby.sh` or `container/run.sh` | `serve/run_tabby_inkling.sh` |
-| Install path | Container (v1.6.7 image) or host install | Host install only |
+| Container | `container/run.sh` | `MODEL=inkling container/run.sh` |
+| Host install | `serve/run_tabby.sh` | `serve/run_tabby_inkling.sh` |
 | Weights on disk | 13.4 GB main + 0.9 GB draft | 12.7 GB (drafter and vision included) |
 | Speculation | Separate DFlash2 draft, 7 tokens | Built-in MTP/DSpark head, 2 tokens |
-| Context and KV cache | 96k default (`CTX=128k` optional), 4-bit KV | 128k, 8-bit KV |
-| Concurrency | Up to 3 requests sharing the context | 1 request at a time |
-| Decode, code | ~162 tok/s at short context (~150 on the v1.6.7 container), ~105 tok/s at 120k | 65-69 tok/s (temp 0.6, 68-75% draft acceptance) |
-| Decode, prose (sampled) | ~62-67 tok/s (temp 0.7) | 43-54 tok/s (temp 0.8, 28-72% draft acceptance) |
+| Context and KV cache | 96k default (`CTX=128k` optional), 4-bit KV | 128k (`CTX` to change), 4-bit KV |
+| Concurrency | Up to 3 requests sharing the context (`BATCH` to change) | Up to 3 requests sharing the context (`BATCH` to change) |
+| Decode, code | ~162 tok/s at short context, ~105 tok/s at 120k; ~195-200 combined for 3 requests | 63-67 tok/s (temp 0.6); 89 combined for 2 requests, 114 for 3 |
+| Decode, prose (sampled) | ~62-67 tok/s (temp 0.7) | 43-54 tok/s (temp 0.8, 28-72% draft acceptance; 8-bit cache runs, 43.4 and 47.8 in the 4-bit runs) |
 | Prefill | ~1,100-1,350 tok/s at 8k-30k, ~900 tok/s at 128k (~2.5 min for a full 128k prompt) | ~1,765 tok/s at 92k, ~1,670 tok/s at 124k |
-| Tool calling and vision | Both work; vision in system RAM, chats with images decode ~10-25% slower | Both work; vision in system RAM (5.0-6.1 GB host RAM), minor 1080p OCR quirk below |
-| Desktop on the same GPU | 96k fits next to a desktop (tested with ~1.9 GB used); 128k needs a dedicated card or light desktop (~1.1 GB passes, ~1.9 GB fails to load) | Needs the card to itself (~15.0-15.2 GB after load, ~16.2 GB peak during long prefills) |
+| Tool calling and vision | Both work; vision in system RAM, chats with images decode ~10-25% slower | Both work; vision in system RAM (MemAvailable fell 5.8-7.3 GB), minor 1080p OCR quirk below |
+| Desktop on the same GPU | 96k fits next to a desktop (tested with ~1.9 GB used); 128k needs a free card or a light desktop (~1.1 GB passes, ~1.9 GB fails to load) | Needs a free card at the default; next to a light desktop (~1 GB used), `BATCH=1` or `CTX=64k` fits; ~1.9 GB doesn't fit |
 
 Quality benchmarks on the two quants:
 
@@ -39,31 +39,33 @@ This is an independent project, not affiliated with or endorsed by ExLlamaV3, Ta
 | GPU | AMD RX 9070 XT, 16 GB (`gfx1201`) |
 | Host | Ryzen 7 9700X, 32 GB RAM, Fedora 45, kernel 7.3 (earlier bases: Fedora 44, kernel 7.2; host install also tested in Ubuntu 24.04 and Arch containers) |
 | ROCm | System ROCm 7.2 (Fedora 45 packages; 7.1.1 on Fedora 44 for earlier bases) to build; PyTorch 2.13.0 + ROCm 7.2 wheels to run |
-| Upstream | ExLlamaV3 `b053208` (v1.6.9 + 1) and TabbyAPI `main` `4d49d47` for host installs; the published container image is still the v1.6.7 build |
+| Upstream | ExLlamaV3 `b053208` (v1.6.9 + 1) and TabbyAPI `main` `4d49d47` |
 
-## Quick start: container (Qwen3.8-27B only)
+## Quick start: container (any distro)
 
-If you want Qwen3.8-27B with the least setup on any Linux distro (Omarchy included), use the container. It needs Docker or Podman and the in-kernel `amdgpu` driver, with no ROCm or Python on the host.
-
-The published image (`ghcr.io/parth-thakre/exl3-rdna4:latest`) is still the ExLlamaV3 v1.6.7 build and only serves Qwen3.8-27B. To run Inkling 2 Mini or the current `b053208` build, use the host install below.
+The container is the least setup on any Linux distro (Omarchy included). It needs Docker or Podman and the in-kernel `amdgpu` driver, with no ROCm or Python on the host.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | bash                 # Qwen3.8-27B
+curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=inkling bash   # Inkling 2 Mini
 ```
 
-This puts the recipe in `~/.local/share/exl3-rdna4-recipe`, downloads the Qwen3.8-27B weights and draft once (~14 GB into `~/.cache/exl3-rdna4/models`), and serves `http://127.0.0.1:8096/v1` with a built-in chat page at `/ui/`. Run it again to update. To inspect the repo first instead of piping to `bash`:
+This puts the recipe in `~/.local/share/exl3-rdna4-recipe`, downloads the model once into `~/.cache/exl3-rdna4/models` (about 14 GB for Qwen with its draft, 12.7 GB for Inkling), and serves `http://127.0.0.1:8096/v1` with a chat page at `/ui/`. Run it again to update. One model runs at a time; starting the other replaces it. To read the repo first instead of piping to `bash`:
 
 ```bash
 git clone https://github.com/parth-thakre/exl3-rdna4-recipes && cd exl3-rdna4-recipes
-container/run.sh             # downloads the models once (~14 GB), then serves http://127.0.0.1:8096/v1
-CTX=128k container/run.sh    # 128k context, if the card is free or runs only a light desktop
+container/run.sh                    # Qwen3.8-27B, 96k context
+CTX=128k container/run.sh           # Qwen at 128k, if the card is free or runs only a light desktop
+MODEL=inkling container/run.sh      # Inkling 2 Mini, 128k context; needs the card to itself
+MODEL=inkling BATCH=1 container/run.sh   # Inkling next to a light desktop (~1 GB), one request at a time
+container/run.sh stop
 ```
 
 On Omarchy, Docker is already installed, so `container/run.sh` is all you need. So far the container has been tested with rootless Podman on Fedora, not Docker. See [`container/README.md`](container/README.md) for container options, manual `docker run` and `podman run` commands, and how to build the image yourself.
 
 ## Host install (Qwen3.8-27B and Inkling 2 Mini)
 
-Use the host install for Inkling 2 Mini, the current `b053208` build, or local benchmarking. All measurements in this repo were taken on a host install unless noted otherwise.
+Use the host install to change the code, run the benchmarks, or skip containers. All measurements in this repo were taken on a host install unless noted otherwise.
 
 ### Requirements
 
@@ -112,26 +114,30 @@ CTX=128k serve/run_tabby.sh  # 128k context (dedicated card or light desktop, ~1
 serve/stop_tabby.sh
 ```
 
-Settings live in `tabbyAPI/config.yml` (copied from [`serve/config.example.yml`](serve/config.example.yml)). Extra flags passed to `serve/run_tabby.sh` override `config.yml`, and any `CTX=<n>k` works. When running multiple requests at once (`max_batch_size: 3`), they share the configured context window.
+Settings live in `tabbyAPI/config.yml` (copied from [`serve/config.example.yml`](serve/config.example.yml)). Extra flags passed to `serve/run_tabby.sh` override `config.yml`; `CTX=<n>k` sets the context and `BATCH=<n>` the number of requests decoded together. Requests running at once (`max_batch_size: 3`) share the configured context window.
 
 For the two built-in MTP profiles (no separate draft model, 1 request at a time, slower than DFlash2), run `serve/run_tabby_long.sh` (128k, same VRAM limit as `CTX=128k`) or `serve/run_tabby_xl.sh` (160k).
 
 ### Inkling 2 Mini
 
 ```bash
-serve/run_tabby_inkling.sh   # http://127.0.0.1:8096/v1, 128k context, 8-bit KV, 1 request at a time
+serve/run_tabby_inkling.sh           # http://127.0.0.1:8096/v1, 128k context, 4-bit KV, up to 3 requests
+BATCH=1 serve/run_tabby_inkling.sh   # one request at a time: fits next to a light desktop (~1 GB used)
+CTX=64k serve/run_tabby_inkling.sh   # 64k context, up to 3 requests: also fits next to a light desktop
 serve/stop_tabby.sh
 ```
 
 Things to know before running Inkling 2 Mini:
 
-- **Dedicated GPU required.** After loading, the server holds about 15,000-15,200 MiB of VRAM, and PyTorch's cache grows to nearly the whole card during long prefills. A desktop on the same card does not fit. Run the desktop on the CPU's iGPU or headless.
+- **VRAM.** After loading, the server holds about 14,550 MiB (14,000 with `BATCH=1`), and PyTorch's cache grows to nearly the whole card during long prefills. At the default it needs the card to itself: run the desktop on the CPU's iGPU or headless. Next to a light desktop (about 1 GB of VRAM in use), `BATCH=1` and `CTX=64k` both load and pass our checks; with ~1.9 GB in use it doesn't load at any size we tried.
+- **Several requests.** Up to 3 decode together and share the 128k cache. Coding prompts decode at about 63 tok/s alone, 89 tok/s combined for two and 114 for three. A request that arrives during another's long prefill decodes slower until that prefill ends.
+- **4-bit cache.** It costs a little accuracy for the room it makes: ExLlamaV3's own cache-quantization test puts it at KL divergence 0.0043 from an unquantized cache at 2k tokens (8-bit: 0.0014; the 3.6 bpw quant itself is 0.0085 from BF16), and a 124k-token prompt still recalls a code from its end. For the registry recipe's setting, set `cache_mode: "8,8"`, `draft_cache_mode: "8,8"` and `max_batch_size: 1` in the config.
 - **First-run warmup.** The first run after an install or kernel change compiles Triton kernels, so its prefill is slower than the steady-state ~1,670-1,765 tok/s.
-- **Vision and host RAM.** The vision tower stays in system RAM (`MemAvailable` fell by 5.0-6.1 GB while serving). It read a 640x360 test card right in all 10 runs. On a 1920x1080 card at temperature 0.6 it read `4729` as `47229` in 3 of 10 runs, and read it right in 10 of 10 runs at temperature 0 (shapes and colours were always right; llama.cpp GGUF on the same card reads it right).
-- **Config overlay.** Settings live in [`serve/config.inkling.yml`](serve/config.inkling.yml). TabbyAPI merges it over `tabbyAPI/config.yml` and ignores command-line flags when given `--config`, so `serve/run_tabby_inkling.sh` refuses extra arguments. The file sets every key of `config.example.yml` that this profile uses, omitting four Qwen-only keys (`reasoning_start_token`, `reasoning_end_token`, `draft_model_dir`, `draft_model_name`). Extra keys added to `tabbyAPI/config.yml` and `TABBY_<SECTION>_<FIELD>` environment variables still apply.
+- **Vision and host RAM.** The vision tower stays in system RAM: `MemAvailable` fell by 5.8 GB with one request and 6.9-7.3 GB with up to three (5.0-6.1 GB in the 8-bit runs), so plan on 8 GB of free RAM. With the 8-bit cache it read a 640x360 test card right in all 10 runs; on a 1920x1080 card at temperature 0.6 it read `4729` as `47229` in 3 of 10 runs, and read it right in 10 of 10 at temperature 0 (shapes and colours were always right; the llama.cpp GGUF on the same card reads it right). The 4-bit runs read both cards right each time.
+- **Config overlay.** Settings live in [`serve/config.inkling.yml`](serve/config.inkling.yml). TabbyAPI merges it over `tabbyAPI/config.yml` and ignores command-line flags when given `--config`, so `serve/run_tabby_inkling.sh` refuses extra arguments; `CTX` and `BATCH` write a copy of the config to `logs/`. The file sets every key of `config.example.yml` that this profile uses, omitting four Qwen-only keys (`reasoning_start_token`, `reasoning_end_token`, `draft_model_dir`, `draft_model_name`). Keys added to `tabbyAPI/config.yml` and `TABBY_<SECTION>_<FIELD>` environment variables still apply, but only for keys this file doesn't set.
 - **Why our patch is needed.** Plain upstream ExLlamaV3 v1.6.9 (and `b053208`) fails to load dense `GatedMLP` layers on ROCm (`BC_GatedMLP: guh/gu must be contiguous`), breaking both Inkling's MTP head and Qwen3.8-27B. Our `0004` patch sizes those static buffers for 32 rows so both load.
 
-Full proof-run numbers are in [notes/measurements.md](notes/measurements.md#inkling-2-mini-2026-12-03).
+All the numbers, for both cache settings, are in [notes/measurements.md](notes/measurements.md#inkling-2-mini-2026-12-03).
 
 ### Calling the API and chat UI
 
@@ -198,4 +204,4 @@ When opening an issue, attach `./triage.sh --print` (it records display assignme
 - The Qwen team, for Qwen3.8-27B.
 - Thinking Machines, for [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini).
 
-Our scripts, configs and docs are MIT ([`LICENSE`](LICENSE)). The patches modify ExLlamaV3 and are under its MIT license. Models keep their own licences. Every change here was written by Claude Opus 5.5 and reviewed by GPT-6.1 Sol, except the optional PR #423 patch by Rafa (and, in the previous base's patch, turboderp's graphs-off commit `96838c9`, kept unchanged under his name). Gemini 4 Neon drafted the 2026-12-03 rewrite of these docs, and Claude Opus 5.5 checked it against the code.
+Our scripts, configs and docs are MIT ([`LICENSE`](LICENSE)). The patches modify ExLlamaV3 and are under its MIT license. Models keep their own licences. Every change here was written by Claude Opus 5.5 and reviewed by a GPT Sol model (GPT-6.1 Sol until 2026-12-03, GPT-6.2 Sol since), except the optional PR #423 patch by Rafa (and, in the previous base's patch, turboderp's graphs-off commit `96838c9`, kept unchanged under his name). Gemini 4 Neon drafted the 2026-12-03 rewrite of these docs, and Claude Opus 5.5 checked it against the code.

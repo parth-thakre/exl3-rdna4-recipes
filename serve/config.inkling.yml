@@ -1,5 +1,5 @@
 # TabbyAPI config: Inkling 2 Mini (26.4B looped MoE, 5.4B active) EXL3 3.6 bpw + its built-in MTP/DSpark drafter, vision,
-# 128k context, on a 16 GB RX 9070 XT (gfx1201). serve/run_tabby_inkling.sh starts TabbyAPI with --config pointing here.
+# 128k context, 4-bit cache, up to 3 requests at once, on a 16 GB RX 9070 XT (gfx1201). serve/run_tabby_inkling.sh starts TabbyAPI with --config pointing here.
 #
 # How TabbyAPI reads it: tabbyAPI/config.yml (the Qwen profile, written by setup/install_tabby.sh from
 # serve/config.example.yml) is loaded first and this file is merged over it, key by key. This file sets every key of
@@ -10,8 +10,10 @@
 # TABBY_<SECTION>_<FIELD> environment variable still apply. With --config, TabbyAPI ignores other command-line
 # settings: edit this file instead of passing arguments.
 #
-# It needs the card to itself: after loading, the server holds about 15,000-15,200 MiB, and during a long prefill PyTorch's
-# cache grows to nearly the whole card. A desktop on the same card doesn't fit. Run it on the CPU's iGPU, or headless.
+# It needs the card to itself: after loading, the server holds about 14,550 MiB, and during a long prefill PyTorch's
+# cache grows to nearly the whole card. Next to a light desktop (about 1 GB of VRAM in use), run one request at a time
+# (BATCH=1 serve/run_tabby_inkling.sh) or a 64k context (CTX=64k); with ~1.9 GB in use it doesn't load at any size we
+# tried. Otherwise run the desktop on the CPU's iGPU, or headless.
 network:
   # Local only; see config.example.yml for reaching it over Tailscale.
   host: 127.0.0.1
@@ -35,10 +37,18 @@ model:
   # says why).
   max_seq_len: 130816
   cache_size: 131072
-  # 8-bit keys and values. Prefill chunks of 1,024 tokens: with 2,048, a 106k-token prompt ran out of memory at 3.1 bpw.
-  cache_mode: "8,8"
+  # 4-bit keys and values (Q4), as the Qwen profile uses: 1.2 GB less VRAM than 8-bit at 128k, which is what leaves
+  # room for three requests. ExLlamaV3's model_diff.py puts the 4-bit cache at KL divergence 0.0043 from an unquantized
+  # cache on wiki2 rows of 2,048 tokens (8-bit: 0.0014; the 3.6 bpw weights themselves: 0.0085 from BF16), and a
+  # 124k-token prompt still recalls its code (notes/measurements.md). "8,8" with max_batch_size 1 is the setting the
+  # local-ai registry recipe was measured with (recipe commit b6f0904).
+  # Prefill chunks of 1,024 tokens: with 2,048, a 106k-token prompt ran out of memory at 3.1 bpw.
+  cache_mode: Q4
   chunk_size: 1024
-  max_batch_size: 1
+  # Up to 3 requests decode together (agent subagents, parallel tool calls); more wait their turn. They share the
+  # cache_size tokens above: one request can use all 128k, or several split it. Coding prompts through the API: about
+  # 62 tok/s for one request, 89 combined for two, 114 for three.
+  max_batch_size: 3
   gpu_split_auto: true
   autosplit_reserve: [768]
   # The vision tower stays in system RAM and runs from there.
@@ -52,7 +62,7 @@ model:
 draft_model:
   # The model's own MTP head (the DSpark block drafter), no separate draft model. 2 tokens per step.
   draft_mode: mtp
-  draft_cache_mode: "8,8"
+  draft_cache_mode: Q4
   draft_num_tokens: 2
 
 memory:

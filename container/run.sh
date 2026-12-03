@@ -1,13 +1,15 @@
 #!/bin/bash
-# Serve Qwen3.8-27B with this recipe's container on any Linux with an RX 9070 / 9070 XT. Needs Docker or Podman and the
-# amdgpu kernel driver (in every current distro kernel), not ROCm or Python.
+# Serve Qwen3.8-27B or Inkling 2 Mini with this recipe's container on any Linux with an RX 9070 / 9070 XT. Needs Docker
+# or Podman and the amdgpu kernel driver (in every current distro kernel), not ROCm or Python.
 #
-#   container/run.sh            download the models on first use (~14 GB), then serve on http://127.0.0.1:8096/v1
-#   CTX=128k container/run.sh   128k context instead of 96k, if nothing else (or only a light desktop) uses the GPU
+#   container/run.sh                download Qwen3.8-27B on first use (~14 GB), then serve on http://127.0.0.1:8096/v1
+#   CTX=128k container/run.sh       128k context instead of 96k, if nothing else (or only a light desktop) uses the GPU
+#   MODEL=inkling container/run.sh  Inkling 2 Mini instead (~12.7 GB on first use; CTX works the same)
 #   container/run.sh logs       follow the server log
 #   container/run.sh stop
 #
-# Environment: CTX (context, default 96k), IMAGE (default below), MODELS (default ~/.cache/exl3-rdna4/models), PORT (default 8096),
+# Environment: MODEL (qwen or inkling, default qwen), CTX (context; default 96k for qwen, the config's for inkling),
+# BATCH (requests decoded together; default 3, BATCH=1 lets Inkling share the card with a light desktop), IMAGE (default below), MODELS (default ~/.cache/exl3-rdna4/models), PORT (default 8096),
 # CT=docker|podman (default: whichever works, Docker first), NO_TRIAGE=1 (don't offer ./triage.sh on failure),
 # ALLOW_NOT_STOCK=1 (don't ask before serving on an undervolted or power-limited card),
 # EXL3_QC_STAGING=0 (~0.2 GB less VRAM at 128k for 17-28% slower long-prompt prefill; notes/measurements.md).
@@ -18,7 +20,12 @@ set -euo pipefail
 IMAGE=${IMAGE:-ghcr.io/parth-thakre/exl3-rdna4:latest}
 MODELS=${MODELS:-${XDG_CACHE_HOME:-$HOME/.cache}/exl3-rdna4/models}
 PORT=${PORT:-8096}
-CTX=${CTX:-96k}
+MODEL=${MODEL:-qwen}
+case $MODEL in
+    qwen) CTX=${CTX:-96k} ;;
+    inkling) CTX=${CTX:-} ;;
+    *) echo "run.sh: MODEL should be qwen or inkling, not $MODEL" >&2; exit 2 ;;
+esac
 NAME=exl3-rdna4
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
@@ -107,8 +114,21 @@ mkdir -p "$MODELS" || die "can't create $MODELS"
 if [ -d "$MODELS/Qwen3.8-27B-DFlash2-EXL3-3.0bpw" ] && [ ! -e "$MODELS/draft/Qwen3.8-27B-DFlash2-EXL3-3.0bpw" ]; then
     mkdir -p "$MODELS/draft" && mv "$MODELS/Qwen3.8-27B-DFlash2-EXL3-3.0bpw" "$MODELS/draft/" || die "can't move the draft into $MODELS/draft"
 fi
-if [ ! -f "$MODELS/Qwen3.8-27B-EXL3-SC3.0bpw-H4/.download-complete" ] ||
-   [ ! -f "$MODELS/draft/Qwen3.8-27B-DFlash2-EXL3-3.0bpw/.download-complete" ]; then
+if [ "$MODEL" = inkling ]; then
+    # Images published before 2026-12-03 know only Qwen: they'd download and serve Qwen whatever MODEL says. Pull
+    # once if the local image is one of those.
+    has_inkling() { "$CT" run --rm --entrypoint test "$IMAGE" -f /opt/recipe/container/config.inkling.yml >/dev/null 2>&1; }
+    if ! has_inkling; then
+        echo "the local image predates Inkling support; pulling $IMAGE"
+        "$CT" pull "$IMAGE" >/dev/null || die "couldn't pull $IMAGE"
+        has_inkling || die "$IMAGE has no Inkling support (container/config.inkling.yml); set IMAGE to a newer build"
+    fi
+    if [ ! -f "$MODELS/Inkling-2-Mini-EXL3-3.6bpw/.download-complete" ]; then
+        echo "downloading Inkling 2 Mini into $MODELS (about 12.7 GB)"
+        "$CT" run --rm "${user_args[@]}" -v "$MODELS:/models" "$IMAGE" download inkling || die "the model download failed (rerun to resume)"
+    fi
+elif [ ! -f "$MODELS/Qwen3.8-27B-EXL3-SC3.0bpw-H4/.download-complete" ] ||
+     [ ! -f "$MODELS/draft/Qwen3.8-27B-DFlash2-EXL3-3.0bpw/.download-complete" ]; then
     echo "downloading the models into $MODELS (about 14 GB)"
     "$CT" run --rm "${user_args[@]}" -v "$MODELS:/models" "$IMAGE" download || die "the model download failed (rerun to resume)"
 fi
@@ -124,11 +144,15 @@ done < <(compgen -e)
 
 "$CT" rm -f "$NAME" >/dev/null 2>&1 || true
 "$CT" run -d --name "$NAME" "${gpu_args[@]}" "${user_args[@]}" --shm-size 8g \
-    -e CTX="$CTX" "${env_args[@]}" -p "127.0.0.1:$PORT:8096" -v "$MODELS:/models:ro" "$IMAGE" >/dev/null || die "the container didn't start"
-echo "starting $NAME ($CT, $CTX context); loading the model takes a minute or two"
+    -e MODEL="$MODEL" ${CTX:+-e CTX="$CTX"} ${BATCH:+-e BATCH="$BATCH"} "${env_args[@]}" -p "127.0.0.1:$PORT:8096" -v "$MODELS:/models:ro" "$IMAGE" >/dev/null || die "the container didn't start"
+echo "starting $NAME ($CT, $MODEL, ${CTX:-default} context); loading the model takes a minute or two"
+case $MODEL in inkling) want=Inkling-2-Mini-EXL3-3.6bpw ;; *) want=Qwen3.8-27B-EXL3-SC3.0bpw-H4 ;; esac
 for _ in $(seq 1 120); do
     if curl -sf -m 2 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
-        echo "ready: http://127.0.0.1:$PORT/v1 (OpenAI-compatible, no API key; local only)"
+        # The model TabbyAPI actually loaded, so a mismatched image or config can't pass as the one asked for
+        loaded=$(curl -sf -m 5 "http://127.0.0.1:$PORT/v1/model" | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+        [ "$loaded" = "$want" ] || die "the server loaded '${loaded:-nothing}', not $want; see: $0 logs"
+        echo "ready: $want on http://127.0.0.1:$PORT/v1 (OpenAI-compatible, no API key; local only)"
         exit 0
     fi
     "$CT" ps -q -f name="^$NAME\$" | grep -q . || { "$CT" logs --tail 30 "$NAME" >&2 || true; die "the server exited"; }

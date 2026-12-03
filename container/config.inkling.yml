@@ -1,0 +1,57 @@
+# TabbyAPI config for the container's Inkling 2 Mini profile (MODEL=inkling): the same settings as
+# serve/config.inkling.yml, with the models in /models and the network settings of container/config.yml (all interfaces
+# inside the container, no API key: publish the port on 127.0.0.1 only, or put a gateway with a key in front).
+# container/entrypoint.sh starts serve/run_tabby_inkling.sh with this file as --config, merged over container/config.yml
+# (tabbyAPI/config.yml in the image); CTX=<n>k writes a copy with another context size.
+network:
+  host: 0.0.0.0
+  port: 8096
+  disable_auth: true
+  allowed_origins: []
+  disable_fetch_requests: true
+  api_servers: ["OAI"]
+
+logging:
+  log_prompt: false
+  log_generation_params: false
+  log_requests: false
+
+model:
+  model_dir: /models
+  model_name: Inkling-2-Mini-EXL3-3.6bpw
+  backend: exllamav3
+  # The cache holds 131,072 tokens; one request can use 130,816 of them (a 256-token page less: config.example.yml
+  # says why).
+  max_seq_len: 130816
+  cache_size: 131072
+  # 4-bit keys and values (Q4), as the Qwen profile uses: 1.2 GB less VRAM than 8-bit at 128k, which is what leaves
+  # room for three requests. ExLlamaV3's model_diff.py puts the 4-bit cache at KL divergence 0.0043 from an unquantized
+  # cache on wiki2 rows of 2,048 tokens (8-bit: 0.0014; the 3.6 bpw weights themselves: 0.0085 from BF16), and a
+  # 124k-token prompt still recalls its code (notes/measurements.md). "8,8" with max_batch_size 1 is the setting the
+  # local-ai registry recipe was measured with (recipe commit b6f0904).
+  # Prefill chunks of 1,024 tokens: with 2,048, a 106k-token prompt ran out of memory at 3.1 bpw.
+  cache_mode: Q4
+  chunk_size: 1024
+  # Up to 3 requests decode together (agent subagents, parallel tool calls); more wait their turn. They share the
+  # cache_size tokens above: one request can use all 128k, or several split it. Coding prompts through the API: about
+  # 62 tok/s for one request, 89 combined for two, 114 for three.
+  max_batch_size: 3
+  gpu_split_auto: true
+  autosplit_reserve: [768]
+  # The vision tower stays in system RAM and runs from there.
+  vision: true
+  vision_offload: true
+  # TabbyAPI recognizes Inkling 2 and parses its own message format for reasoning and tool calls; these two only say
+  # that this profile wants both.
+  reasoning: true
+  tool_format: inkling
+
+draft_model:
+  # The model's own MTP head (the DSpark block drafter), no separate draft model. 2 tokens per step.
+  draft_mode: mtp
+  draft_cache_mode: Q4
+  draft_num_tokens: 2
+
+memory:
+  # The value config.yml sets for Qwen, pinned here so this profile doesn't move with it.
+  sysmem_recurrent_cache: 4096

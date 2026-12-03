@@ -154,13 +154,70 @@ tokens).
 ### Inkling 2 Mini (2026-12-03)
 
 `serve/run_tabby_inkling.sh` (`serve/config.inkling.yml`): turboderp's `sc_3.60bpw` quant at 91947fc, the MTP/DSpark
-drafter at 2 tokens, vision with the tower in system RAM, 8-bit KV, 131,072-token cache (130,816-token requests), one
-slot, prefill chunks of 1,024. ExLlamaV3 b053208 + our patch, TabbyAPI 4d49d47, PyTorch 2.13 + ROCm 7.2 wheels, Fedora
-45 (kernel 7.3.6). The desktop ran on the iGPU, so the card started at 57 MiB.
+drafter at 2 tokens, vision with the tower in system RAM, a 131,072-token cache (130,816-token requests), prefill chunks
+of 1,024. ExLlamaV3 b053208 + our patch, TabbyAPI 4d49d47, PyTorch 2.13 + ROCm 7.2 wheels, Fedora 45 (kernel 7.3.6).
+The desktop ran on the iGPU, so the card started at about 57 MiB unless noted.
 
-The registry's proof runs for this profile, with their logs, are in local-ai-registry under
-`data/sources/inkling2-mini-rx9070xt-exl3/`. Ten runs at b6f0904 (same code and config as `HEAD`), from one clean install (`RESET=1`, every setup script) that the registry's runner checks
-before each run: exllamav3 at b053208 with exactly `patches/exllamav3-rdna4.patch`, TabbyAPI at 4d49d47 unchanged.
+The profile first shipped with an 8-bit cache and one request at a time (b6f0904, what the local-ai registry recipe
+measures). It now uses a 4-bit cache (`Q4`, as the Qwen profile does) and up to 3 requests at once.
+
+#### 4-bit cache, up to 3 requests (the profile since 2026-12-03)
+
+Run on the same install as the registry's runs below (code at b6f0904 plus documentation commits), with the config
+changed to `cache_mode: Q4`, `draft_cache_mode: Q4` and `max_batch_size` 1 or 3. The gates are the registry's
+`lab.py try … --on endpoint`; "code" is `extra-checks.py`'s coding prompt (2,000 tokens at temperature 0.6); "long" is
+its ~124k-token prompt with a fresh random code at the end; the concurrent requests come from a script that starts them
+together (coding prompts: 1,000 tokens at temperature 0.6; needle prompts: the same filler at ~20-60k tokens, each with
+its own code, 2,000-token budget).
+
+| | 1 request (`max_batch_size: 1`) | up to 3 (`max_batch_size: 3`) |
+|---|---|---|
+| server VRAM when loaded (amdgpu fdinfo) | 14,004 MiB (8-bit: 15,204) | 14,549 MiB |
+| registry gates | all six pass; decode 47.8 tok/s, prefill 1,542 | all six pass; decode 43.4 tok/s, prefill 1,506 |
+| code, one request | 67.2 tok/s | 65.0 tok/s |
+| long prompt | 123,817 tokens at 1,668 tok/s, code recalled | 124,000 tokens at 1,676 tok/s, code recalled |
+| test images (640x360 and 1920x1080 at 0.6, 1920x1080 at 0) | all right | all right |
+| failed allocations logged by PyTorch (all recovered) | 3 (8-bit: 11 per run) | 4-5 |
+| host RAM, MemAvailable fall (decimal GB, whole machine) | 5.8 | 6.9-7.3 |
+
+With up to 3 requests, coding prompts started together decode at 63.4 tok/s alone, 45.1 and 46.1 for two (89.1
+combined) and 38.5-42.0 for three (113.7 combined). Three ~40k-token needle prompts at once and two ~59k-token ones
+(118k of the 128k cache together) all recalled their own code. A ~59k-token needle prompt started next to a coding
+prompt recalled its code too; the coding request decoded at 22-23 tok/s while the long prefill shared the card. The
+first try of the three-needle and needle-plus-code runs gave each needle only 200 output tokens: one needle in each
+came back with an empty answer after spending all 200 on reasoning (the other two needles answered in 145 and 159). With
+2,000, every needle answered right.
+
+Next to a desktop, simulated with a process holding 1,000 or 1,900 MiB of VRAM before the server starts (the card read
+1,257 and 2,157 MiB used); a real desktop's use moves around, so leave some margin:
+
+| | 128k, up to 3 | 128k, 1 request (`BATCH=1`) | 64k, up to 3 (`CTX=64k`) | 64k, 1 request |
+|---|---|---|---|---|
+| 1,000 MiB in use | doesn't load ("Insufficient VRAM in split") | loads at 14,003 MiB, peaks at 15,094; all six gates (decode 45.2, prefill 1,598), code 66.9 tok/s, 123,902-token prompt recalled | loads at 13,865 MiB, peaks at 15,100; three coding prompts at 118.7 tok/s combined, a ~59k needle and two ~30k needles recalled | not run |
+| 1,900 MiB in use | doesn't load | not run | doesn't load | doesn't load |
+
+So the default needs the card to itself; a light desktop (about 1 GB) fits with `BATCH=1` or `CTX=64k`, and a heavier
+one doesn't fit at any size tried.
+
+What the 4-bit cache costs, from ExLlamaV3's `eval/model_diff.py` with its simulated cache quantization (A: quantized
+cache, B: unquantized, the same 3.6 bpw weights; 30 wiki2 rows of 2,048 tokens):
+
+| keys, values | KL divergence (A, B) | top-1 agreement | perplexity (unquantized: 7.1331) |
+|---|---|---|---|
+| 8, 8 | 0.00135 | 98.5% | 7.1316 |
+| 6, 6 | 0.00203 | 98.1% | 7.1349 |
+| 4, 8 | 0.00380 | 97.2% | 7.1355 |
+| 4, 4 | 0.00434 | 97.0% | 7.1375 |
+
+For scale, turboderp's chart puts the 3.6 bpw weights at 0.0085 from BF16 (below). Rows of 2,048 tokens only measure
+short context; the long-prompt recall above is the check at 124k.
+
+#### 8-bit cache, one request (b6f0904, the registry's recipe)
+
+The registry's proof runs for this setting, with their logs, are in local-ai-registry under
+`data/sources/inkling2-mini-rx9070xt-exl3/`. Ten runs at b6f0904, from one clean install (`RESET=1`, every setup
+script) that the registry's runner checks before each run: exllamav3 at b053208 with exactly
+`patches/exllamav3-rdna4.patch`, TabbyAPI at 4d49d47 unchanged.
 
 | | ten runs |
 |---|---|
@@ -174,11 +231,12 @@ before each run: exllamav3 at b053208 with exactly `patches/exllamav3-rdna4.patc
 
 Five runs before those, at d3f839a, used an install whose exllamav3 tree was brought to the fixed patch by hand (the
 fixes are in code Inkling doesn't run). They passed the same gates, with the 1920x1080 card right in 1 of 5 at 0.6; 8 of
-12 right in twelve requests to one server. Their logs are in the registry's evidence too (`earlier-runs-d3f839a`).
+12 right in twelve requests to one server. Their logs aren't in the registry's evidence; its `image-sampling.txt` keeps
+the twelve-request sample.
 
 Six earlier runs (their logs weren't published) from a clean install of a first version of this port
 (same Inkling code path: the later fixes touch only the 4-bit cache kernel and the plain decode path, while Inkling
-uses an 8-bit cache and the per-query kernels) all passed the registry's six lab gates:
+used an 8-bit cache and the per-query kernels) all passed the registry's six lab gates:
 
 | | six runs |
 |---|---|
@@ -803,7 +861,7 @@ projections at ~25%. A token takes ~1,250-1,450 kernel launches.
 ```
 install.sh, triage.sh
            one-line container installer; diagnostic collector for troubleshooting
-container/ Dockerfile, entrypoint.sh, run.sh, config.yml, README.md (Qwen3.8-27B container path)
+container/ Dockerfile, entrypoint.sh, run.sh, config.yml, config.inkling.yml, README.md (both models)
 setup/     versions.sh (pinned commits and patch files), lib.sh, rocm.sh, gpu_check.sh, fetch_deps.sh,
            make_venv.sh, requirements*.txt, build_exllamav3.sh, install_tabby.sh, download_models.sh,
            requant_draft.sh, env.sh, regen_patches.sh

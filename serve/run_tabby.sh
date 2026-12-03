@@ -45,8 +45,13 @@ export EXL3_GDN_REPLAY=${EXL3_GDN_REPLAY:-1}
 ctx_args=()
 if [ -n "${CTX:-}" ]; then
     k=${CTX%[kK]}
-    [[ $k =~ ^[0-9]+$ ]] && [ "$k" -ge 4 ] || { echo "run_tabby.sh: CTX should look like 96k or 128k, not $CTX" >&2; exit 1; }
+    [[ $k =~ ^[1-9][0-9]*$ ]] && [ "$k" -ge 4 ] || { echo "run_tabby.sh: CTX should look like 96k or 128k, not $CTX" >&2; exit 1; }
     ctx_args=(--max-seq-len $((k * 1024 - 256)) --cache-size $((k * 1024)))
+fi
+# BATCH=<n>: how many requests decode together (max_batch_size), e.g. BATCH=1 for one at a time
+if [ -n "${BATCH:-}" ]; then
+    [[ $BATCH =~ ^[1-9][0-9]*$ ]] || { echo "run_tabby.sh: BATCH should be a number of requests, like 1 or 3, not $BATCH" >&2; exit 1; }
+    ctx_args+=(--max-batch-size "$BATCH")
 fi
 
 mkdir -p "$(dirname "$PIDFILE")"
