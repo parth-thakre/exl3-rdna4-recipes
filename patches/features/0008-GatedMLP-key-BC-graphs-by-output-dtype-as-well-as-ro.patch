@@ -1,4 +1,4 @@
-From 49e767616c9750ac1660f60906c5df076a8ff8fd Mon Sep 17 00:00:00 2001
+From b56b0f6812df6353dd33c5f88fe38fc4f5993ebb Mon Sep 17 00:00:00 2001
 From: local <local@localhost>
 Date: Tue, 6 Oct 2026 14:25:08 +0530
 Subject: [PATCH 08/15] GatedMLP: key BC graphs by output dtype as well as row
@@ -24,6 +24,7 @@ reachable only by direct callers that pass out_dtype.
 
 Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
 (cherry picked from commit a784aacb6bf7c073408a01a67ad6f54f6f174f7c)
+(cherry picked from commit 73da4e2e9a66616704d015f8a36f935b5b400179)
 ---
  exllamav3/exllamav3_ext/libtorch/mlp.cpp | 8 +++++++-
  exllamav3/exllamav3_ext/libtorch/mlp.h   | 9 ++++++---
@@ -54,7 +55,7 @@ index f64a2f48..f5818762 100644
      if (g.disabled || (!g.ready && !g.ready_to_record))
      {
 diff --git a/exllamav3/exllamav3_ext/libtorch/mlp.h b/exllamav3/exllamav3_ext/libtorch/mlp.h
-index 016c1c6c..fe125eab 100644
+index 9f514957..50bfde8a 100644
 --- a/exllamav3/exllamav3_ext/libtorch/mlp.h
 +++ b/exllamav3/exllamav3_ext/libtorch/mlp.h
 @@ -42,9 +42,12 @@ struct BC_GatedMLP

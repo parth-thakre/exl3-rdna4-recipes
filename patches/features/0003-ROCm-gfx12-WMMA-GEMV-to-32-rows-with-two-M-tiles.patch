@@ -1,4 +1,4 @@
-From ab36aab3b1c30bbcdabb6a5b9c37eea57483774a Mon Sep 17 00:00:00 2001
+From cfdf5728b069ddaa6bc88a09707da7b3ebb2b46c Mon Sep 17 00:00:00 2001
 From: local <local@localhost>
 Date: Tue, 6 Oct 2026 13:18:11 +0530
 Subject: [PATCH 03/15] ROCm: gfx12 WMMA GEMV to 32 rows with two M tiles
@@ -23,6 +23,7 @@ WMMA count and the A loads double. Accumulation stays fp32.
 
 Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
 (cherry picked from commit 0fcb253d719bf7869ec9df2a7a53bdede1c32772)
+(cherry picked from commit cfc4951a185548bdab5f811b2a0743c003ed5a5a)
 ---
  doc/env_vars.md                               |  11 +-
  exllamav3/exllamav3_ext/quant/exl3_gemm.cu    |   4 +-
@@ -31,10 +32,10 @@ Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
  4 files changed, 127 insertions(+), 37 deletions(-)
 
 diff --git a/doc/env_vars.md b/doc/env_vars.md
-index 463fc938..44e30dc2 100644
+index 369aba77..aa2b75ea 100644
 --- a/doc/env_vars.md
 +++ b/doc/env_vars.md
-@@ -276,20 +276,21 @@ forces shuffle extraction, `1` forces shared-memory staging. Testing only.
+@@ -303,20 +303,21 @@ forces shuffle extraction, `1` forces shared-memory staging. Testing only.
  
  ### `EXL3_GEMV_WMMA` (ROCm gfx1200 / gfx1201; default: `0`)
  
@@ -62,10 +63,10 @@ index 463fc938..44e30dc2 100644
  ### `EXL3_GEMV_WMMA_U` (default: `4`)
  
 diff --git a/exllamav3/exllamav3_ext/quant/exl3_gemm.cu b/exllamav3/exllamav3_ext/quant/exl3_gemm.cu
-index 24b79fa3..6f60714b 100644
+index 0b696c68..7ef5c5b2 100644
 --- a/exllamav3/exllamav3_ext/quant/exl3_gemm.cu
 +++ b/exllamav3/exllamav3_ext/quant/exl3_gemm.cu
-@@ -200,7 +200,7 @@ int exl3_gemm_gr
+@@ -203,7 +203,7 @@ int exl3_gemm_gr
      }
  
  #if defined(USE_ROCM)
@@ -74,7 +75,7 @@ index 24b79fa3..6f60714b 100644
      // capture, ahead of every other path. Half-integer rates go as the pseudo width EXL3_HALF_BITS(K)
      if (force_shape_idx <= 0 && force_num_sms <= 0 && size_m >= 1 && size_m <= exl3_gemv_max_m()
          && (!half_k || exl3_rocm_half_gemv_enabled()))
-@@ -670,7 +670,7 @@ int exl3_mgemm_gr
+@@ -707,7 +707,7 @@ int exl3_mgemm_gr
  
  #if defined(USE_ROCM)
      // RDNA: the plain-launch multi-matrix GEMVs (rocm/quant/exl3_mgemv_rdna.cu, exl3_gemv_multirow_rdna.cu)

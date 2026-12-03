@@ -1,4 +1,4 @@
-From 83ce3239154f643bca03e3927d710de0e893c8d7 Mon Sep 17 00:00:00 2001
+From ba559def49dac24abee7b517fa638f574a4bab5e Mon Sep 17 00:00:00 2001
 From: local <local@localhost>
 Date: Tue, 6 Oct 2026 14:25:08 +0530
 Subject: [PATCH 09/15] MLP: route adapters and per-projection controls around
@@ -26,15 +26,16 @@ Inference without adapters or controls takes the same paths as before.
 
 Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
 (cherry picked from commit 35047cbc8887b4fd8ed688371245e22368a5947b)
+(cherry picked from commit ad413c7f58edaee3c9ced372545617fb1e7a87fc)
 ---
  exllamav3/modules/mlp.py | 47 +++++++++++++++++++++++++++++++++++++---
  1 file changed, 44 insertions(+), 3 deletions(-)
 
 diff --git a/exllamav3/modules/mlp.py b/exllamav3/modules/mlp.py
-index 331c5727..de6fff58 100644
+index 3bee2414..7193c7fc 100644
 --- a/exllamav3/modules/mlp.py
 +++ b/exllamav3/modules/mlp.py
-@@ -22,6 +22,35 @@ MAX_BSZN = 8  # must match MAX_BSZN in exllamav3_ext/libtorch/mlp.h and block_sp
+@@ -23,6 +23,35 @@ MAX_BSZN = DECODE_MAX_BSZ  # must match MAX_BSZN in exllamav3_ext/libtorch/mlp.h
  MLP_MAX_ROWS = 32
  _bc_mlp_max_rows = max(1, min(int(os.environ.get("EXL3_BC_MLP_MAX_ROWS", MLP_MAX_ROWS)), MLP_MAX_ROWS))
  
@@ -68,9 +69,9 @@ index 331c5727..de6fff58 100644
 +    return True
 +
  
- def gated_act_slopes(activation_fn: str, g: torch.Tensor, u: torch.Tensor, act_limit: float):
+ def gated_act_slopes(activation_fn: str, g: torch.Tensor, u: torch.Tensor, act_limit: float, act_limit2: float = 0.0):
      """
-@@ -402,9 +431,12 @@ class MLP(Module):
+@@ -412,9 +441,12 @@ class MLP(Module):
          # Fused C++ path for single-token decode, replayed through an internal CUDA graph from
          # the third invocation on
          bsz, q_len, _ = x.shape
@@ -84,7 +85,7 @@ index 331c5727..de6fff58 100644
          ):
              d = torch.empty((bsz, q_len, self.out_size), dtype = out_dtype or self.out_dtype, device = x.device)
              self.bc.run_bsz1(x, d)
-@@ -873,12 +905,21 @@ class GatedMLP(Module):
+@@ -883,12 +915,21 @@ class GatedMLP(Module):
  
              for s in r:
  

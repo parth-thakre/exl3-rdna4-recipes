@@ -1,4 +1,4 @@
-From 1cf633cbeeeef6c7d9196fb2084ea19ac1b3d4af Mon Sep 17 00:00:00 2001
+From bebda6f6566116956cae3c289536a7fbc2c96cb1 Mon Sep 17 00:00:00 2001
 From: local <local@localhost>
 Date: Tue, 6 Oct 2026 14:26:49 +0530
 Subject: [PATCH 10/15] Tests: import the PYTHONPATH checkout; stricter compare
@@ -21,6 +21,7 @@ Subject: [PATCH 10/15] Tests: import the PYTHONPATH checkout; stricter compare
 
 Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
 (cherry picked from commit 11bce813bac191bc33dcdc23ace9c7b55b45d390)
+(cherry picked from commit 548ecff9397127f4623754c12b1c93e27cdd049a)
 ---
  test_gemv32.py       | 75 +++++++++++++++++++++++++++++++++++---------
  test_greedy_equal.py | 51 ++++++++++++++++++++++++++----

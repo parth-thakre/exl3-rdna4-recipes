@@ -31,9 +31,9 @@ tested on one machine:
 | | |
 |---|---|
 | GPU | AMD RX 9070 XT, 16 GB (gfx1201) |
-| OS | Fedora 44, kernel 7.2 (install also tested in Ubuntu 24.04 and Arch containers, see Requirements) |
-| ROCm | system ROCm 7.1.1 (Fedora packages) to build; PyTorch 2.13.0 + ROCm 7.2 wheels to run |
-| Upstream | ExLlamaV3 v1.6.7 (8c593e4), TabbyAPI `main` 4728158 |
+| OS | Fedora 45, kernel 7.3 (earlier bases: Fedora 44, kernel 7.2; install also tested in Ubuntu 24.04 and Arch containers, see Requirements) |
+| ROCm | system ROCm 7.2 (Fedora 45 packages; 7.1.1 on Fedora 44 for earlier bases) to build; PyTorch 2.13.0 + ROCm 7.2 wheels to run |
+| Upstream | ExLlamaV3 v1.6.9 + 1 (b053208), TabbyAPI `main` 4d49d47 (host install; the container image is still the v1.6.7 build) |
 
 ## What we added on top of upstream
 
@@ -75,10 +75,10 @@ measurements were taken on (the container builds the same code with the same scr
 ## Requirements (host install)
 
 - AMD RX 9070 XT or RX 9070 (gfx1201, 16 GB). Only the 9070 XT has been tested.
-- Linux with a ROCm HIP SDK (compiler, HIP headers and the math libraries' headers); ROCm 7.1.1 and 7.2.4 tested. The
-  server runs on Fedora 44 with its own ROCm 7.1.1 packages. The install was also tested end to end in Ubuntu 24.04 and
-  Arch containers with ROCm 7.2.4 in `/opt/rocm`, on the same GPU: same greedy output as the Fedora build
-  (`notes/research-log.md`). The scripts find ROCm through `hipconfig` (or set `ROCM_PATH`), and
+- Linux with a ROCm HIP SDK (compiler, HIP headers and the math libraries' headers); ROCm 7.1.1, 7.2.2 and 7.2.4
+  tested. The server runs on Fedora 45 with its own ROCm 7.2 packages (Fedora 44 with ROCm 7.1.1 before 2026-12-03).
+  On an earlier base the install was also tested end to end in Ubuntu 24.04 and Arch containers with ROCm 7.2.4 in
+  `/opt/rocm`, on the same GPU: same greedy output as the Fedora build (`notes/research-log.md`). The scripts find ROCm through `hipconfig` (or set `ROCM_PATH`), and
   `setup/fetch_deps.sh` checks the headers and prints the missing packages for your distro.
   - Fedora: `sudo dnf install rocm-hip-devel rocm-runtime-devel hipcc rocm-clang-devel rocm-llvm-devel rocm-comgr-devel
     rocm-libc++-devel rocblas-devel hipblas-devel hipblas-common-devel rocminfo rocm-smi gcc gcc-c++ python3.12 git curl`
@@ -141,6 +141,33 @@ TabbyAPI has a simple chat page at http://127.0.0.1:8096/ui/ (the startup log pr
 
 Two other profiles use the model's built-in MTP head instead of the draft model: `serve/run_tabby_long.sh` (128k, no
 draft model needed, same VRAM limit as `CTX=128k`) and `serve/run_tabby_xl.sh` (160k context). Both are slower than the default.
+
+### Inkling 2 Mini
+
+`serve/run_tabby_inkling.sh` serves [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (26.4B
+looped MoE, 5.4B active) instead: turboderp's self-calibrated EXL3 3.6 bpw quant, its built-in MTP/DSpark drafter
+(2 tokens), image input, 8-bit KV, 128k context, one request at a time (`serve/config.inkling.yml`).
+
+```bash
+setup/download_models.sh inkling     # 12.7 GB
+serve/run_tabby_inkling.sh           # http://127.0.0.1:8096/v1, same API key as above
+```
+
+- **Prompt processing:** about 1,765 tok/s for a 92k-token prompt (the server's own count; the first run after an
+  install also compiles kernels).
+- **Decode:** about 44-50 tok/s on the registry's story prompt. The drafter is accepted far more often on code.
+- **Quality:** [turboderp's chart](https://huggingface.co/turboderp/Inkling-2-Mini-exl3) puts this quant at KL
+  divergence 0.0085 from the BF16 model (the 3.1 bpw quant: 0.0141).
+- **It needs the card to itself.** After loading, the server holds about 15,000-15,200 MiB, and during a long prefill PyTorch's
+  cache grows to nearly the whole card. A desktop on the same card doesn't fit; run the desktop on the CPU's iGPU, or
+  headless.
+- The vision tower stays in system RAM: MemAvailable falls by about 4-5 GB while it serves.
+- Settings live in `serve/config.inkling.yml`. TabbyAPI merges it over `tabbyAPI/config.yml` and ignores command-line
+  settings when given `--config`, so the file sets everything this profile depends on.
+- Upstream v1.6.9 on ROCm can't load the MTP head's dense MLP (`BC_GatedMLP: guh/gu must be contiguous`, the same for
+  any dense-MLP model). Our patch sizes those buffers for 32 rows (`0004`), which is what makes this profile load.
+
+Measurements are in [notes/measurements.md](notes/measurements.md#inkling-2-mini-2026-12-03).
 
 ## If something doesn't work
 

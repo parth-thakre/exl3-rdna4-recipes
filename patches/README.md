@@ -1,22 +1,22 @@
 # Patches
 
-All against ExLlamaV3 v1.6.7 (8c593e4, released 2026-11-13). Before 2026-11-17 the base was v1.6.6 (bd1f519), before
-2026-11-02 v1.6.5 (cdc785d), and before 2026-10-27 `dev` 0f685aa (v1.6.1 plus two days of commits); those patches are in
-this repository's history. TabbyAPI needs no patch: it accepts ROCm GPUs natively since 2fd6cc7 (the recipe uses
-4728158).
+All against ExLlamaV3 v1.6.9 plus one commit (b053208, `dev` on 2026-12-02). Before 2026-12-03 the base was v1.6.7
+(8c593e4), before 2026-11-17 v1.6.6 (bd1f519), before 2026-11-02 v1.6.5 (cdc785d), and before 2026-10-27 `dev` 0f685aa
+(v1.6.1 plus two days of commits); those patches are in this repository's history. TabbyAPI needs no patch: it accepts
+ROCm GPUs natively since 2fd6cc7 (the recipe uses 4d49d47).
 
 | File | Applied by `setup/build_exllamav3.sh` | What |
 |---|---|---|
-| `exllamav3-rdna4.patch` | always | Everything of ours: `git diff v1.6.7 live-167`. |
+| `exllamav3-rdna4.patch` | always | Everything of ours: `git diff b053208 rdna4-up169`. |
 | `features/*.patch` | no | The same as its 15 commits, for reading and review. |
 | `previous/exllamav3-rdna4-0662fac.patch` | only if you select the previous base (`setup/versions.sh`) | The patch for the previous base, 0662fac, unchanged. |
 | `previous/pr423-dflash2-rejection-sampling-0662fac.patch` | only with `WITH_PR423=1`, on the previous base | Open upstream PR #423 by Rafa (@rafatxf), with its review fixes. |
 
-`live-167` is our local work branch; it isn't published, and these patch files are its published form. The combined
+`rdna4-up169` is our work branch, published at [parth-thakre/exllamav3](https://github.com/parth-thakre/exllamav3/tree/rdna4-up169). The combined
 patch is the one that's guaranteed: it's what we compile and validate, and it touches only source, docs and three tests
 (`test_gemv32.py`, `test_greedy_equal.py`, `tests/kernels/attention/test_paged_decode_layout.py`). The files in
-`features/` are the commits of `live-167` as `git format-patch` output. Applied in order with `git am` on v1.6.7 they
-give the same tree as the combined patch (checked 2026-11-17).
+`features/` are the commits of `rdna4-up169` as `git format-patch` output. Applied in order with `git am` on b053208
+they give the same tree as the combined patch.
 
 1. `0001` to `0003`, `0006`: gfx12 WMMA GEMV for 2-8 rows (draft verification), then 16 and 32 rows (two M tiles), with
    the 32-row accumulator kept in registers (`EXL3_GEMV_WMMA`).
@@ -36,6 +36,16 @@ gate/up buffers of `BC_GatedMLP` with views of the shared statics (`slot_pair_vi
 kept his version and raised its limit from `MAX_BSZN` (8) to `MLP_MAX_ROWS` (32), with our stricter scratch-size check
 in the constructor. `0004`'s commit message still describes the views as its own change. The other 14 commits applied
 unchanged. The moves to v1.6.6 (2026-11-02) and v1.6.7 (2026-11-17) applied all 15 commits unchanged.
+
+The move to b053208 (2026-12-03) needed hand edits in `0012`, `0014` and `0015`. Upstream added per-query decode kernels
+for Inkling 2's relative-bias attention (`_paged_attn_decode_split_kernel_pq` and its combine kernel) next to the plain
+split-decode kernel those commits tune. We kept upstream's kernels for the per-query path; only the plain path picks our
+kernel by cache bits (the Q4W kernel for 4-bit caches), and the single-stage fallback (`0014`) wraps whichever split
+kernel the path chose. Upstream also moved split decode and its combine kernel to base-2 logarithms (f49e6143, `exp2`
+with the scale times log2(e)), so `0012`'s Q4W kernel now does the same: its partial maxima go to upstream's combine
+kernel. A first version of this port missed that, and picked the split kernel before the cache bits were known; review
+caught both, and the kernel tests now pass with the recipe's settings (notes/measurements.md, "Current base"). The launch pick (`0015`) is keyed on the chosen kernel's name as well, plus the per-query extents
+when the path is per-query, so the two paths never share a cached pick. The other 12 commits applied unchanged.
 
 Upstream since 0f685aa: our DeltaNet scan change (each thread keeps its slice of the recurrent state in registers across
 the tokens of a pass, which made the 8-token verify's DeltaNet layers a fifth faster here) and the Mamba2 replay launch

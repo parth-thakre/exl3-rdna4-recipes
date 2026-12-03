@@ -1,4 +1,4 @@
-From 3d14d211a3560681bbea57b3e29a6e6904124ec5 Mon Sep 17 00:00:00 2001
+From 2e02978a6cd44f688287a537e4d95606dbfffea0 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Sat, 10 Oct 2026 20:34:11 +0530
 Subject: [PATCH 12/15] Split-decode attention: EXL3_DEC_* tuning and the Q4W
@@ -18,14 +18,15 @@ gfx1201, synthetic Q4 cache at 60k, one layer: q_len 8 499 us (default 1553), q_
 360.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+(cherry picked from commit 45fb813875e4bf147f8cf6d1c77d66ceaaee6962)
 ---
  doc/env_vars.md                               |  27 ++
  exllamav3/modules/attention_fn/bc_attn.py     |  15 +-
- .../modules/attention_fn/triton_paged.py      | 254 +++++++++++++++++-
- 3 files changed, 284 insertions(+), 12 deletions(-)
+ .../modules/attention_fn/triton_paged.py      | 253 +++++++++++++++++-
+ 3 files changed, 284 insertions(+), 11 deletions(-)
 
 diff --git a/doc/env_vars.md b/doc/env_vars.md
-index d959eb0a..002a938a 100644
+index 4fdaa04b..9bb6539f 100644
 --- a/doc/env_vars.md
 +++ b/doc/env_vars.md
 @@ -49,6 +49,33 @@ span-heads head norms, non-EXL3 projections, compander-enabled quant cache, ...)
@@ -63,11 +64,11 @@ index d959eb0a..002a938a 100644
  
  Print one line per attention module/cache-layer pair when the graph-captured decode path is
 diff --git a/exllamav3/modules/attention_fn/bc_attn.py b/exllamav3/modules/attention_fn/bc_attn.py
-index a9049c82..1c2b027f 100644
+index 489a9a0b..089ab257 100644
 --- a/exllamav3/modules/attention_fn/bc_attn.py
 +++ b/exllamav3/modules/attention_fn/bc_attn.py
-@@ -308,7 +308,9 @@ class BCAttn:
-         from .triton_paged import (
+@@ -371,7 +371,9 @@ class BCAttn:
+             _HAS_GATHER,
              combine_subtiles,
              decode_row_layout,
 -            _paged_attn_decode_split_kernel,
@@ -75,9 +76,9 @@ index a9049c82..1c2b027f 100644
 +            decode_split_target,
 +            decode_split_kernel_for,
              _paged_attn_decode_combine_kernel,
-             _paged_kv_update_kernel,
-             _normalize_window,
-@@ -320,13 +322,19 @@ class BCAttn:
+             _paged_attn_decode_split_kernel_pq,
+             _paged_attn_decode_combine_kernel_pq,
+@@ -385,13 +387,19 @@ class BCAttn:
          qh, kvh = self.num_q_heads, self.num_kv_heads
          group_size = qh // kvh
  
@@ -98,21 +99,21 @@ index a9049c82..1c2b027f 100644
          splits_cap = max(1, min(target // programs, 128))
          window_left, window_right = _normalize_window(self.window_size)
  
-@@ -353,7 +361,8 @@ class BCAttn:
+@@ -418,7 +426,8 @@ class BCAttn:
              SOFTCAP = float(self.softcap or 0.0), FINAL = False, HAS_SINKS = False,
              BLOCK_ROWS = block_rows, BLOCK_N = block_n,
          )
--        k_split = _compile_kernel(dev, _paged_attn_decode_split_kernel, sig, consts, split_warps, split_stages,
-+        split_fn = decode_split_kernel_for(self.k_bits if self.quant else 0, self.v_bits if self.quant else 0, hd, hd_pad)
-+        k_split = _compile_kernel(dev, split_fn, sig, consts, split_warps, split_stages,
-                                   pointer_range_32 = self._pointer_range_32())
- 
-         sig_c = {
+-        split_kernel, combine_kernel = _paged_attn_decode_split_kernel, _paged_attn_decode_combine_kernel
++        split_kernel = decode_split_kernel_for(self.k_bits if self.quant else 0, self.v_bits if self.quant else 0, hd, hd_pad)
++        combine_kernel = _paged_attn_decode_combine_kernel
+         if self.per_query:
+             # Per-query forms: factored relative states + flipped fp16 bank, sinks per (row, head) in the combine
+             rb = self.module.rel_bias
 diff --git a/exllamav3/modules/attention_fn/triton_paged.py b/exllamav3/modules/attention_fn/triton_paged.py
-index 8feb30de..262e2480 100644
+index bb1c3b21..9796061e 100644
 --- a/exllamav3/modules/attention_fn/triton_paged.py
 +++ b/exllamav3/modules/attention_fn/triton_paged.py
-@@ -1056,6 +1056,203 @@ def _paged_attn_decode_split_kernel(
+@@ -1371,6 +1371,205 @@ def _decode_split_body(
              tl.store(partial_ml + ml_base + rows * 2 + 1, l)
  
  
@@ -153,6 +154,7 @@ index 8feb30de..262e2480 100644
 +    if split >= num_splits:
 +        return
 +    WPH: tl.constexpr = head_dim // 8           # 4-bit words per head per token
++    qk_scale_log2e = scale * 1.4426950408889634
 +    G: tl.constexpr = head_dim // 32
 +    GPT: tl.constexpr = n_kv_heads * head_dim // 32
 +
@@ -226,10 +228,11 @@ index 8feb30de..262e2480 100644
 +        scores += tl.dot(q5, _q4w_slice(kw, ks8, 5))
 +        scores += tl.dot(q6, _q4w_slice(kw, ks8, 6))
 +        scores += tl.dot(q7, _q4w_slice(kw, ks8, 7))
-+        scores = scores * scale
++        # log2 domain, as in _decode_split_body: the combine kernel reads the partial maxima as log2 values
 +        if SOFTCAP > 0.0:
-+            scores_scaled = scores / SOFTCAP
-+            scores = (2.0 / (1.0 + tl.exp(-2.0 * scores_scaled)) - 1.0) * SOFTCAP
++            scores = (2.0 / (1.0 + tl.exp2(scores * (-2.0 * qk_scale_log2e / SOFTCAP))) - 1.0) * (SOFTCAP * 1.4426950408889634)
++        else:
++            scores = scores * qk_scale_log2e
 +
 +        valid = valid_row[:, None] & mask_n[None, :]
 +        if CAUSAL:
@@ -242,9 +245,9 @@ index 8feb30de..262e2480 100644
 +
 +        m_new = tl.maximum(m, tl.max(scores, axis=1))
 +        m_exp = tl.where(m_new == -float("inf"), 0.0, m_new)
-+        p = tl.exp(scores - m_exp[:, None])
++        p = tl.exp2(scores - m_exp[:, None])
 +        p = tl.where(valid, p, 0.0)
-+        alpha = tl.where(m == -float("inf"), 0.0, tl.exp(m - m_exp))
++        alpha = tl.where(m == -float("inf"), 0.0, tl.exp2(m - m_exp))
 +        l = l * alpha + tl.sum(p, axis=1)
 +        p16 = p.to(tl.float16)
 +
@@ -262,10 +265,10 @@ index 8feb30de..262e2480 100644
 +
 +    if FINAL:
 +        if HAS_SINKS:
-+            sink = tl.load(sinks + q_head, mask=valid_row, other=0.0).to(tl.float32)
++            sink = tl.load(sinks + q_head, mask=valid_row, other=0.0).to(tl.float32) * 1.4426950408889634
 +            m_top = tl.maximum(m, sink)
-+            alpha_s = tl.where(m == -float("inf"), 0.0, tl.exp(m - m_top))
-+            l = l * alpha_s + tl.exp(sink - m_top)
++            alpha_s = tl.where(m == -float("inf"), 0.0, tl.exp2(m - m_top))
++            l = l * alpha_s + tl.exp2(sink - m_top)
 +            acc0 = acc0 * alpha_s[:, None]
 +            acc1 = acc1 * alpha_s[:, None]
 +            acc2 = acc2 * alpha_s[:, None]
@@ -313,10 +316,10 @@ index 8feb30de..262e2480 100644
 +
 +
 +
+ # The decode kernels as the graph paths launch them (bc_attn, bc_shared_kv: compiled from an explicit signature,
+ # arguments by position, sinks last), and the per-query variants taking a relative bias table and per-query sinks
  @triton.jit
- def _paged_attn_decode_combine_kernel(
-     partial_o,
-@@ -1158,7 +1355,10 @@ def decode_row_layout(q_len: int, group_size: int, hd_pad: int) -> tuple[int, in
+@@ -1631,7 +1830,10 @@ def decode_row_layout(q_len: int, group_size: int, hd_pad: int) -> tuple[int, in
      32 rows pays off at every head_dim up to 256 on Ampere, Blackwell and RDNA3 alike, the fp32
      accumulator notwithstanding, since the tile loads dominate; at least 16 rows, the dots' minimum."""
      rows = q_len * group_size
@@ -328,7 +331,7 @@ index 8feb30de..262e2480 100644
      return block_rows, triton.cdiv(rows, block_rows)
  
  
-@@ -1176,6 +1376,39 @@ def combine_subtiles(block_rows: int, hd_pad: int) -> tuple[int, int]:
+@@ -1649,6 +1851,39 @@ def combine_subtiles(block_rows: int, hd_pad: int) -> tuple[int, int]:
  
  _decode_sm_count = {}
  
@@ -368,7 +371,7 @@ index 8feb30de..262e2480 100644
  def paged_attn_triton_decode(
      q: torch.Tensor,
      k: torch.Tensor | None,
-@@ -1196,8 +1429,8 @@ def paged_attn_triton_decode(
+@@ -1669,8 +1904,8 @@ def paged_attn_triton_decode(
      qc: tuple | None = None,            # (k_scales, v_scales, k_bits, v_bits): caches are packed int32
      pre_appended_len: int = 0,          # new tokens already written to the cache; count but don't append
      n_kv_heads_override: int | None = None,
@@ -376,12 +379,22 @@ index 8feb30de..262e2480 100644
 -    num_stages: int | None = None,
 +    num_warps: int | None = None,       # None: EXL3_DEC_WARPS, else the backend default
 +    num_stages: int | None = None,      # None: EXL3_DEC_STAGES, else the backend default
+     rel_bias: torch.Tensor | None = None,   # (bsz, q_len, q_heads, extent), see AttnArgs.rel_bias; sinks may
+                                             # then also be per query, (bsz, q_len, q_heads)
  ) -> torch.Tensor:
-     """Flash-decoding paged attention for short queries: the kv sequence is split across
-     programs (sized from the block table, so no host sync on cache_seqlens) and reduced in a
-@@ -1257,13 +1490,15 @@ def paged_attn_triton_decode(
+@@ -1729,7 +1964,6 @@ def paged_attn_triton_decode(
+     )
+     per_query = sink_rows or rel_extent > 0
+     d_rel_pad = max(16, triton.next_power_of_2(d_rel)) if d_rel > 0 else 16
+-    split_kernel = _paged_attn_decode_split_kernel_pq if per_query else _paged_attn_decode_split_kernel
+ 
+     if qc is not None:
+         k_scales, v_scales, qck, qcv = qc
+@@ -1737,9 +1971,11 @@ def paged_attn_triton_decode(
+     else:
          k_scales, v_scales, qck, qcv = q, q, 0, 0
          h32 = q
++    split_kernel = _paged_attn_decode_split_kernel_pq if per_query else decode_split_kernel_for(qck, qcv, head_dim, hd_pad)
  
 -    # K + V tiles in smem across num_stages; on small-smem devices the ladder halves the kv tile. Tile and
 -    # launch shape per backend / architecture (util/backend.py) unless the caller sets them
@@ -389,7 +402,9 @@ index 8feb30de..262e2480 100644
 +    # per backend / architecture defaults (util/backend.py)
 +    num_warps, num_stages, block_n = decode_launch_overrides(num_warps, num_stages, block_n)
      cfg_block_n, cfg_warps, cfg_stages = attn_decode_config(q.device, hd_pad)
-     if num_warps is None:
+     if d_rel > 0 and q_len > 1 and not ROCM:
+         # Multi-query factored bias gathers a (BLOCK_ROWS, T_W) fp16 slab: 8 warps / 1 stage avoids spills
+@@ -1748,6 +1984,7 @@ def paged_attn_triton_decode(
          num_warps = cfg_warps
      if num_stages is None:
          num_stages = cfg_stages
@@ -397,7 +412,7 @@ index 8feb30de..262e2480 100644
      candidates = halving_ladder(cfg_block_n) if block_n is None else [block_n]
  
      group_size = n_q_heads // n_kv_heads
-@@ -1281,7 +1516,7 @@ def paged_attn_triton_decode(
+@@ -1765,7 +2002,7 @@ def paged_attn_triton_decode(
      dev = q.device.index
      if dev not in _decode_sm_count:
          _decode_sm_count[dev] = torch.cuda.get_device_properties(q.device).multi_processor_count
@@ -406,28 +421,12 @@ index 8feb30de..262e2480 100644
  
      def prepare(block_n):
          """Split count, partial buffers and the split kernel's argument list for one kv tile."""
-@@ -1306,12 +1541,13 @@ def paged_attn_triton_decode(
-         )
-         return args, splits, partial_o, partial_ml
+@@ -1794,7 +2031,7 @@ def paged_attn_triton_decode(
  
-+    split_kernel = decode_split_kernel_for(qck, qcv, head_dim, hd_pad)
      with torch.cuda.device(q.device):
          pick_key = (head_dim, hd_pad, qck, qcv, q_len, block_rows, h_blocks, bool(causal), window_left >= 0,
--                    window_right >= 0, has_sinks, num_warps, num_stages, candidates[0])
-+                    window_right >= 0, has_sinks, num_warps, num_stages, tuple(candidates), split_kernel.__name__)
+-                    window_right >= 0, has_sinks, num_warps, num_stages, candidates[0]) + \
++                    window_right >= 0, has_sinks, num_warps, num_stages, tuple(candidates), split_kernel.__name__) + \
+                    ((sink_rows, rel_extent, d_rel, d_rel_pad) if per_query else ())
          block_n = pick_config(
              q.device, "paged_attn_decode", pick_key, candidates,
--            lambda bn: shared_bytes(_paged_attn_decode_split_kernel, prepare(bn)[0],
-+            lambda bn: shared_bytes(split_kernel, prepare(bn)[0],
-                                     num_warps = num_warps, num_stages = num_stages))
-         args, num_splits, partial_o, partial_ml = prepare(block_n)
- 
-@@ -1319,7 +1555,7 @@ def paged_attn_triton_decode(
-             _paged_kv_update(k, v, k_cache, v_cache, block_table, cache_seqlens, num_pages_per_seq, bsz, kv_append_len,
-                              n_kv_heads, page_size, head_dim)
- 
--        _paged_attn_decode_split_kernel[(programs, num_splits)](
-+        split_kernel[(programs, num_splits)](
-             *args, num_warps = num_warps, num_stages = num_stages,
-         )
- 

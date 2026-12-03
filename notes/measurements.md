@@ -128,10 +128,75 @@ is on 9cc3bd1 (the recipe now builds v1.6.7, with the same kernels; checks in th
 patches, TabbyAPI f07131c). Context sizes like "80k" mean the server's `max_seq_len`/`cache_size` (80k = 81,920
 tokens).
 
+### Inkling 2 Mini (2026-12-03)
+
+`serve/run_tabby_inkling.sh` (`serve/config.inkling.yml`): turboderp's `sc_3.60bpw` quant at 91947fc, the MTP/DSpark
+drafter at 2 tokens, vision with the tower in system RAM, 8-bit KV, 131,072-token cache (130,816-token requests), one
+slot, prefill chunks of 1,024. ExLlamaV3 b053208 + our patch, TabbyAPI 4d49d47, PyTorch 2.13 + ROCm 7.2 wheels, Fedora
+45 (kernel 7.3.6). The desktop ran on the iGPU, so the card started at 57 MiB.
+
+The registry's proof runs for this profile, with their logs, are in local-ai-registry under
+`data/sources/inkling2-mini-rx9070xt-exl3/`. Six earlier runs from a clean install of a first version of this port
+(same Inkling code path: the later fixes touch only the 4-bit cache kernel and the plain decode path, while Inkling
+uses an 8-bit cache and the per-query kernels) all passed the registry's six lab gates:
+
+| | six runs |
+|---|---|
+| speed gate (story prompt) | 44.4-49.5 tok/s |
+| context gate, 91,890 tokens | 1,761-1,771 tok/s by the server's count (51.9-52.2 s) |
+| server VRAM (amdgpu fdinfo) | 15,026-15,190 MiB when the first request arrived; up to 16,187 MiB during the 92k prefill, where PyTorch logged 11 failed allocations each run and carried on |
+| host RAM | MemAvailable fell 3.7-5.1 GB (decimal) |
+| test images | 11 of 12 answers right; one run read the 1920x1080 card's number as `47229` |
+
+The first run after the install compiles Triton kernels; its prefill was 1,482 tok/s.
+
+Settings tried on the work tree (`rdna4-up169`) that aren't in the profile, with a replay of the lab's context prompt
+(its length varies with the random salt in the filler):
+
+- Prefill chunks of 2,048 ran out of memory on a 106,175-token prompt (3.1 bpw). Chunks of 512 worked but prefilled a
+  110,460-token prompt at 1,345 tok/s, against 1,722 for 106,175 tokens with chunks of 1,024 (3.6 bpw).
+- `cpu_moe_split_experts: 8` with the pinned arena, to free VRAM, didn't load ("Insufficient VRAM in split for model
+  and cache"); not pursued.
+- Without the drafter (3.1 bpw), the port prefilled 106,175 tokens at 1,730 tok/s and stock b053208 110,460 tokens at
+  1,425. The prompts differ in length, so this isn't a matched comparison. Decode was 50.2 tok/s for both.
+
+Stock b053208 (and the v1.6.9 release) can't load the MTP head: `BC_GatedMLP: guh/gu must be contiguous (2, MAX_BSZN,
+width) statics`. acd7a91 raised `MAX_BSZN` in `mlp.h` to 32, while `DECODE_MAX_BSZ` stays 8 on ROCm and sizes the MLP's
+static buffers, so every dense GatedMLP fails the check; Qwen3.8-27B fails the same way. `0004` sizes those buffers by
+`MLP_MAX_ROWS` (32), which is why they load here.
+
+Quality, from [turboderp's chart](https://huggingface.co/turboderp/Inkling-2-Mini-exl3) (mean KL divergence from BF16
+on a self-generated trace): 3.1 bpw 0.0141, 3.6 bpw 0.0085, 4.1 bpw 0.0056. ISTA-DASLab's GSQ-RCO IQ3_XXS GGUF on the
+same chart: 0.0306.
+
 ### Current base (since 2026-10-12)
 
-Since 2026-11-17 the recipe builds the v1.6.7 release (8c593e4) with the same 15 commits, unchanged, and TabbyAPI `main`
-4728158 (was a3fed43). Checks of the v1.6.7 port (`wt-up167`) against the v1.6.6 port (`wt-up166`), 2026-11-17, same
+Since 2026-12-03 the recipe builds b053208 (v1.6.9 plus one commit) with the same 15 commits, three of them hand-ported
+(patches/README.md), and TabbyAPI `main` 4d49d47. Plain b053208 can't load Qwen3.8 on ROCm (the dense GatedMLP check;
+"Inkling 2 Mini" below), so the "switches off equal plain upstream" check of earlier moves can't run on this base.
+Checks of the port (`wt-up169`, af384c0) with the recipe's settings, 2026-12-03 (`ab-upstream/port169_check.sh`):
+
+- Kernel tests, port against stock b053208: attention 531 passed (stock 528; the 3 extra are the patch's layout and
+  fallback tests), recurrent 974 and 974, gemm 280 and 280; no failures. `test_gemv32.py`: PASS.
+- Greedy DFlash2 output, 4 prompts of 400 tokens: the port with its switches off differs from the v1.6.7 port with
+  its switches off on 2 prompts (tokens 183 and 229), and with the recipe's settings on 3 (tokens 49, 398 and 20).
+  Upstream changed its numerics between the two bases (f49e6143 moved decode attention to `exp2`); within the port,
+  switches off and on differ at near-ties on 2 prompts (tokens 49 and 398), as on earlier bases.
+- PPL, first 580 chunks: 7.0487 (10.5374 with the BOS overwrite), against 7.0579 on the v1.6.7 port.
+- From a clean install of the recipe, same model, draft and settings as the v1.6.7 checks below, `bench/bench_api.py`:
+  - 64k / 1 slot, two rounds: code 162.6 / 161.9 tok/s (v1.6.7 port: 150.6-151.6), prose (sampled) 62.7 / 63.7
+    (62.2-66.5), prefill 1,316 / 1,316 at 8k and 1,351 / 1,350 at 30k (1,310-1,350). Card VRAM 12,776 MiB after
+    loading, peak 13,647 (v1.6.7: 13,758).
+  - 96k / 3 slots (the default): code 162.3, prose 66.7, prefill 1,215 / 1,133 at 8k / 30k; `bench/needle_test.py`
+    found the code. Card VRAM 13,942 MiB after loading, peak 14,722.
+  - `CTX=128k`: `bench/needle_test.py` found the code. Card VRAM 14,464 MiB after loading, peak 15,098.
+  - The card idled at 57 MiB (desktop on the iGPU); sampled every 0.5 s from amdgpu sysfs.
+  Raw output, in order: {"name": "fix-qwen-64k-r1", "code_greedy": {"decode_tps": 162.6}, "prose_sampled":
+  {"decode_tps": 62.7}, "prefill_8k": {"prompt_tokens": 7741, "prefill_tps": 1316}, "prefill_30k": {"prompt_tokens":
+  29351, "prefill_tps": 1351}}; r2: 161.9 / 63.7 / 1316 / 1350; 96k: 162.3 / 66.7 / 1215 / 1133.
+
+From 2026-11-17 to 2026-12-03 the recipe built the v1.6.7 release (8c593e4) with the same 15 commits, unchanged, and
+TabbyAPI `main` 4728158 (was a3fed43). Checks of the v1.6.7 port (`wt-up167`) against the v1.6.6 port (`wt-up166`), 2026-11-17, same
 model, draft and settings (`ab-upstream/port167_check.sh`):
 
 - Kernel tests: attention 382 passed (64 skipped), recurrent 923 passed (22 skipped), gemm 228 passed (44 skipped);

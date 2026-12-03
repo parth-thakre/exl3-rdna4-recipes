@@ -1,4 +1,4 @@
-From 4a2da489687a9e29908166fd9b5813738f852137 Mon Sep 17 00:00:00 2001
+From 79673827be0bbaae4e817fb8f271fee747f2f51a Mon Sep 17 00:00:00 2001
 From: local <local@localhost>
 Date: Tue, 6 Oct 2026 15:30:10 +0530
 Subject: [PATCH 11/15] Tests: generic paths and wording in docstrings,
@@ -12,6 +12,7 @@ no logic changes.
 
 Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
 (cherry picked from commit 18299d26216f0d6d13083cdd7193fd9a088fbee8)
+(cherry picked from commit 4b2c32282d099fded80eb7c33841aca4ff1cd0ef)
 ---
  test_gemv32.py       |  7 ++++---
  test_greedy_equal.py | 18 +++++++++---------

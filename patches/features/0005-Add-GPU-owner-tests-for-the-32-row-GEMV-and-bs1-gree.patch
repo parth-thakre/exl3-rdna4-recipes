@@ -1,4 +1,4 @@
-From 354a481dd69de7a965678765259c494b1efeb40d Mon Sep 17 00:00:00 2001
+From 29491e0de76afa13e29c0fb0ea452204ceb3a82a Mon Sep 17 00:00:00 2001
 From: local <local@localhost>
 Date: Tue, 6 Oct 2026 13:29:30 +0530
 Subject: [PATCH 05/15] Add GPU-owner tests for the 32-row GEMV and bs1 greedy
@@ -20,6 +20,7 @@ Both load the model and run kernels; the GPU owner runs them.
 
 Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
 (cherry picked from commit b2ef406d0a800d8d54ef7849adf2e8f01a18c0ab)
+(cherry picked from commit f23f8e8b3e1300104238888cdaaf2dcb37278879)
 ---
  test_gemv32.py       | 213 +++++++++++++++++++++++++++++++++++++++++++
  test_greedy_equal.py | 118 ++++++++++++++++++++++++

@@ -10,6 +10,7 @@
 #   setup/download_models.sh draft-mia  ready-made 5.0 bpw DFlash2 draft by Mia-AiLab (1.5 GB, no requant needed,
 #                                       but it leaves less room for context)
 #   setup/download_models.sh 2.5bpw     the 2.5 bpw main model, only for the GPQA/perplexity comparison
+#   setup/download_models.sh inkling    Inkling 2 Mini EXL3 3.6 bpw (12.7 GB; the drafter and vision tower are in it)
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 MODELS_DIR=${MODELS_DIR:-models}
@@ -50,6 +51,11 @@ main_25() {
     hf download turboderp/Qwen3.8-27B-exl3 --revision 2.50bpw --local-dir "$MODELS_DIR/Qwen3.8-27B-EXL3-2.5bpw"
 }
 
+inkling() {
+    # Branch sc_3.60bpw of turboderp's repo: self-calibrated 3.6 bpw, with the MTP head and the vision tower
+    fetch turboderp/Inkling-2-Mini-exl3 91947fcbe5fc5a5486ca85f23979d39808a4d58f "$MODELS_DIR/Inkling-2-Mini-EXL3-3.6bpw"
+}
+
 case ${1:-default} in
     default)    main; draft ;;
     main)       main ;;
@@ -58,5 +64,6 @@ case ${1:-default} in
     draft-bf16) draft_bf16 ;;
     draft-mia)  draft_mia ;;
     2.5bpw)     main_25 ;;
-    *) echo "usage: $0 [main|draft|3.0bpw-plain|draft-bf16|draft-mia|2.5bpw]" >&2; exit 2 ;;
+    inkling)    inkling ;;
+    *) echo "usage: $0 [main|draft|3.0bpw-plain|draft-bf16|draft-mia|2.5bpw|inkling]" >&2; exit 2 ;;
 esac

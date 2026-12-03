@@ -1,4 +1,4 @@
-From a49455341b74e63b05b4c2389c1e2851dc5c50fc Mon Sep 17 00:00:00 2001
+From 75889f3f1c52fb78727aa473c373cc84ad0216b7 Mon Sep 17 00:00:00 2001
 From: local <local@localhost>
 Date: Tue, 6 Oct 2026 13:42:26 +0530
 Subject: [PATCH 06/15] ROCm: keep the 32-row WMMA GEMV accumulator out of
@@ -17,6 +17,7 @@ rdna4-dev and comes from the per-tile accumulator array, not this loop.
 
 Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
 (cherry picked from commit 170aff708b7f5c501c5a387fa07184167c640d52)
+(cherry picked from commit f35103628a75080b1fb9fda3e373da2925b7d70f)
 ---
  exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_multirow_rdna.cu | 4 +++-
  1 file changed, 3 insertions(+), 1 deletion(-)

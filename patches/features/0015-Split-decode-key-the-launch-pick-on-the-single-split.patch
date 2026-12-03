@@ -1,4 +1,4 @@
-From d8a6bfe1bfca35d6a65ba70beb4417a6059ddf52 Mon Sep 17 00:00:00 2001
+From af384c07ac8fa0e094ae162e3464608789723e97 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 12 Oct 2026 03:13:43 +0530
 Subject: [PATCH 15/15] Split-decode: key the launch pick on the single-split
@@ -11,16 +11,17 @@ ran out of resources. The key now records FINAL per candidate (the automatic spl
 the kv tile), and the regression test runs both split orders on a cleared pick cache.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+(cherry picked from commit 29d4d234e7c91f2aa4afb5c258f2cea623a3c966)
 ---
  exllamav3/modules/attention_fn/triton_paged.py     | 14 ++++++++++----
  .../kernels/attention/test_paged_decode_layout.py  | 12 ++++++++----
  2 files changed, 18 insertions(+), 8 deletions(-)
 
 diff --git a/exllamav3/modules/attention_fn/triton_paged.py b/exllamav3/modules/attention_fn/triton_paged.py
-index 59e8377f..cb5f5452 100644
+index 21f56262..b59735e3 100644
 --- a/exllamav3/modules/attention_fn/triton_paged.py
 +++ b/exllamav3/modules/attention_fn/triton_paged.py
-@@ -1522,11 +1522,14 @@ def paged_attn_triton_decode(
+@@ -2008,11 +2008,14 @@ def paged_attn_triton_decode(
          _decode_sm_count[dev] = torch.cuda.get_device_properties(q.device).multi_processor_count
      target = decode_split_target(_decode_sm_count[dev], q_len)
  
@@ -38,19 +39,19 @@ index 59e8377f..cb5f5452 100644
          split_len = triton.cdiv(triton.cdiv(max_k_len, splits), block_n) * block_n
          if splits > 1:
              partial_o = torch.empty(programs * splits * block_rows * hd_pad, dtype = torch.float32, device = q.device)
-@@ -1547,8 +1550,11 @@ def paged_attn_triton_decode(
+@@ -2034,8 +2037,11 @@ def paged_attn_triton_decode(
+         return args, splits, partial_o, partial_ml
  
-     split_kernel = decode_split_kernel_for(qck, qcv, head_dim, hd_pad)
      with torch.cuda.device(q.device):
 +        # The single-split (FINAL) specialization has its own footprint, and the automatic split count depends on
 +        # the kv tile, so the key carries FINAL per candidate
 +        finals = tuple(split_count(bn) == 1 for _, bn in candidates)
          pick_key = (head_dim, hd_pad, qck, qcv, q_len, block_rows, h_blocks, bool(causal), window_left >= 0,
--                    window_right >= 0, has_sinks, num_warps, tuple(candidates), split_kernel.__name__)
-+                    window_right >= 0, has_sinks, num_warps, tuple(candidates), finals, split_kernel.__name__)
+-                    window_right >= 0, has_sinks, num_warps, tuple(candidates), split_kernel.__name__) + \
++                    window_right >= 0, has_sinks, num_warps, tuple(candidates), finals, split_kernel.__name__) + \
+                    ((sink_rows, rel_extent, d_rel, d_rel_pad) if per_query else ())
          num_stages, block_n = pick_config(
              q.device, "paged_attn_decode", pick_key, candidates,
-             lambda c: shared_bytes(split_kernel, prepare(c[1])[0],
 diff --git a/tests/kernels/attention/test_paged_decode_layout.py b/tests/kernels/attention/test_paged_decode_layout.py
 index ea5469d8..ab7c0510 100644
 --- a/tests/kernels/attention/test_paged_decode_layout.py
