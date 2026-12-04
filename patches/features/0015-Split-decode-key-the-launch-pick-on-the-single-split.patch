@@ -1,7 +1,7 @@
-From af384c07ac8fa0e094ae162e3464608789723e97 Mon Sep 17 00:00:00 2001
+From c7dcb9466174ffee18481163d285c1ed9d155ca5 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 12 Oct 2026 03:13:43 +0530
-Subject: [PATCH 15/15] Split-decode: key the launch pick on the single-split
+Subject: [PATCH 15/17] Split-decode: key the launch pick on the single-split
  specialization
 
 The FINAL (single split) kernel has its own shared-memory footprint: at the 128-row Q4W tile with

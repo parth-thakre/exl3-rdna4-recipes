@@ -8,9 +8,9 @@
 #   setup/regen_patches.sh --features DIR [--repo DIR] BASE BRANCH      one numbered file per commit into DIR
 #   BRANCH=WORKTREE diffs BASE against the working tree (plain mode only).
 #
-# What we ran for the current files, with WORK = an exllamav3 checkout that has branch rdna4-up169 (our work):
-#   setup/regen_patches.sh --repo "$WORK" b053208b4e1c3a9c14e39ccd7d184d5fd0f86d61 rdna4-up169
-#   setup/regen_patches.sh --features patches/features --repo "$WORK" b053208b4e1c3a9c14e39ccd7d184d5fd0f86d61 rdna4-up169
+# What we ran for the current files, with WORK = an exllamav3 checkout that has branch rdna4-ba401909 (our work):
+#   setup/regen_patches.sh --repo "$WORK" ba4019097d2b117145d1830500af6686980c48e5 rdna4-ba401909
+#   setup/regen_patches.sh --features patches/features --repo "$WORK" ba4019097d2b117145d1830500af6686980c48e5 rdna4-ba401909
 # The files in patches/previous/ came from the previous base (0662fac, branches rdna4-dev-batch-nographs and
 # rdna4-dev-pr423) and are kept as they were.
 set -euo pipefail

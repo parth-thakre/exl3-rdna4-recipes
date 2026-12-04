@@ -1,7 +1,7 @@
-From 9feb1376caf6c21a16fd37e16ce2453b971c8821 Mon Sep 17 00:00:00 2001
+From 5383be6ccdbd2e7127438edb6064ce9d39182106 Mon Sep 17 00:00:00 2001
 From: local <local@localhost>
 Date: Tue, 6 Oct 2026 13:43:13 +0530
-Subject: [PATCH 07/15] doc: EXL3_BC_MLP_MAX_ROWS
+Subject: [PATCH 07/17] doc: EXL3_BC_MLP_MAX_ROWS
 
 (cherry picked from commit 60ac77b, without the EXL3_DRAFT_ROW_BUDGET and EXL3_GDN_REPLAY sections)
 (cherry picked from commit 29d63cb42ae65c68e7db9efcc42d189cae6a637a)
@@ -10,10 +10,10 @@ Subject: [PATCH 07/15] doc: EXL3_BC_MLP_MAX_ROWS
  1 file changed, 7 insertions(+)
 
 diff --git a/doc/env_vars.md b/doc/env_vars.md
-index aa2b75ea..4fdaa04b 100644
+index 72f1de38..c399bea6 100644
 --- a/doc/env_vars.md
 +++ b/doc/env_vars.md
-@@ -128,6 +128,13 @@ Gated-delta-net (Qwen3-Next/3.5, KDA in GLM-5.3/Kimi Linear) counterpart of `EXL
+@@ -129,6 +129,13 @@ Gated-delta-net (Qwen3-Next/3.5, KDA in GLM-5.3/Kimi Linear) counterpart of `EXL
  the decode step of a linear-attention layer runs as one graph-captured C++ call. Set to `0` to
  force the torch path, for A/B testing.
  
@@ -21,8 +21,8 @@ index aa2b75ea..4fdaa04b 100644
 +
 +Most rows (bsz x q_len) the graphed dense GatedMLP path (`BC_GatedMLP`) takes; larger inputs run
 +the eager path. The limit is 32 (`MLP_MAX_ROWS`, which also sizes the shared static scratch), so a
-+batched speculative verify up to 4 x 8 rows stays graphed; `8` restores the previous limit.
-+Read at import.
++batched speculative verify up to 4 x 8 rows stays graphed; `8` matches upstream's ROCm limit
++(`DECODE_MAX_BSZ`). Read at import.
 +
  ### `EXL3_GDN_SUB_CHUNK` (default: `2048`)
  

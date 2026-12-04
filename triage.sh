@@ -129,7 +129,7 @@ collect() {
             img=$($ct inspect --format '{{.Image}}' exl3-rdna4 2>/dev/null) && id=${img#sha256:} &&
                 echo "  image: $($ct image inspect --format '{{join .RepoDigests " "}}' "$img" 2>/dev/null) (id ${id:0:12})"
             $ct inspect --format '{{range .Config.Env}}{{println .}}{{end}}' exl3-rdna4 2>/dev/null |
-                grep -E '^(CTX|EXL3_|AMD_|HIP_|ROCR_)' | sed 's/^/  env: /'
+                grep -E '^((MODEL|CTX|BATCH|DRAFT|SPLIT|NGRAM_RAM|PINNED)=|EXL3_|AMD_|HIP_|ROCR_)' | sed 's/^/  env: /'
         else
             echo "$ct: not installed"
         fi
@@ -163,8 +163,8 @@ prompt_file=$(mktemp "${TMPDIR:-/tmp}/exl3-rdna4-triage.XXXXXX.md")
 raw=$(mktemp)
 {
 cat <<EOF
-I'm trying to run exl3-rdna4-recipes (Qwen3.8-27B or Inkling 2 Mini with ExLlamaV3 + TabbyAPI on an AMD RX 9070 / 9070 XT) and something
-isn't working. You're in the recipe's directory. Please help me get it running.
+I'm trying to run exl3-rdna4-recipes (Qwen3.8-27B, Inkling 2 Mini or Qwen4-35B-A3B with ExLlamaV3 + TabbyAPI on an AMD RX 9070 /
+9070 XT) and something isn't working. You're in the recipe's directory. Please help me get it running.
 
 What went wrong, in my words: ${problem:-"(not given; work it out from the details below)"}
 

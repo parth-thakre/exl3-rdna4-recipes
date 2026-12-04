@@ -1,7 +1,7 @@
-From b56b0f6812df6353dd33c5f88fe38fc4f5993ebb Mon Sep 17 00:00:00 2001
+From 7e4c5e1b010d62454206ad55300e15bd051cd62f Mon Sep 17 00:00:00 2001
 From: local <local@localhost>
 Date: Tue, 6 Oct 2026 14:25:08 +0530
-Subject: [PATCH 08/15] GatedMLP: key BC graphs by output dtype as well as row
+Subject: [PATCH 08/17] GatedMLP: key BC graphs by output dtype as well as row
  count
 
 BC_GatedMLP kept one captured graph per row count. The down projection's
@@ -55,10 +55,10 @@ index f64a2f48..f5818762 100644
      if (g.disabled || (!g.ready && !g.ready_to_record))
      {
 diff --git a/exllamav3/exllamav3_ext/libtorch/mlp.h b/exllamav3/exllamav3_ext/libtorch/mlp.h
-index 9f514957..50bfde8a 100644
+index 0d4a9863..b3a1bbd7 100644
 --- a/exllamav3/exllamav3_ext/libtorch/mlp.h
 +++ b/exllamav3/exllamav3_ext/libtorch/mlp.h
-@@ -42,9 +42,12 @@ struct BC_GatedMLP
+@@ -48,9 +48,12 @@ struct BC_GatedMLP
      std::shared_ptr<BC_LinearEXL3> down;
      float act_limit;
  

@@ -1,17 +1,24 @@
 #!/bin/bash
-# Serve Qwen3.8-27B or Inkling 2 Mini with this recipe's container on any Linux with an RX 9070 / 9070 XT. Needs Docker
-# or Podman and the amdgpu kernel driver (in every current distro kernel), not ROCm or Python.
+# Serve Qwen3.8-27B, Inkling 2 Mini or Qwen4-35B-A3B with this recipe's container on any Linux with an RX 9070 / 9070 XT.
+# Needs Docker or Podman and the amdgpu kernel driver (in every current distro kernel), not ROCm or Python.
 #
 #   container/run.sh                download Qwen3.8-27B on first use (~14 GB), then serve on http://127.0.0.1:8096/v1
 #   CTX=128k container/run.sh       128k context instead of 96k, if nothing else (or only a light desktop) uses the GPU
 #   MODEL=inkling container/run.sh  Inkling 2 Mini instead (~13.3 GB on first use; CTX works the same)
+#   MODEL=qwen4 container/run.sh    Qwen4-35B-A3B instead (~39.6 GB on first use, 256k context). It keeps part of its
+#                                   experts in system RAM (32 GB) and reads a 20.8 GB table from MODELS as it runs, so
+#                                   keep MODELS on an SSD
 #   container/run.sh logs       follow the server log
 #   container/run.sh stop
 #
-# Environment: MODEL (qwen or inkling, default qwen), CTX (context; default 96k for qwen, the config's for inkling),
-# BATCH (requests decoded together; default 3), DRAFT=mtp (Inkling: its own MTP head instead of the DFlash2 drafter;
-# next to a light desktop, use BATCH=1 CTX=64k or DRAFT=mtp BATCH=1), IMAGE (default below), MODELS (default
-# ~/.cache/exl3-rdna4/models), PORT (default 8096),
+# Environment: MODEL (qwen, inkling or qwen4, default qwen), CTX (context; default 96k for qwen, the config's for
+# inkling and qwen4), BATCH (requests decoded together; default 3, 4 for qwen4), DRAFT=mtp (Inkling and Qwen4: the
+# model's own MTP head instead of the DFlash2 drafter; Inkling next to a light desktop: BATCH=1 CTX=64k or DRAFT=mtp
+# BATCH=1), DRAFT=none (Qwen4: no drafting), SPLIT (Qwen4: experts per layer kept on the CPU, 0-255, default 128),
+# NGRAM_RAM=1 (Qwen4: load the n-gram table into system RAM instead of reading it from disk), PINNED=1 (Qwen4: pinned
+# host arena on bare-metal hosts; default 0 uses MADV_HUGEPAGE hugepages, faster coding decode on stock kernels and
+# container-safe), IMAGE (default below),
+# MODELS (default ~/.cache/exl3-rdna4/models), PORT (default 8096),
 # CT=docker|podman (default: whichever works, Docker first), NO_TRIAGE=1 (don't offer ./triage.sh on failure),
 # ALLOW_NOT_STOCK=1 (don't ask before serving on an undervolted or power-limited card),
 # EXL3_QC_STAGING=0 (~0.2 GB less VRAM at 128k for 17-28% slower long-prompt prefill; notes/measurements.md).
@@ -25,8 +32,8 @@ PORT=${PORT:-8096}
 MODEL=${MODEL:-qwen}
 case $MODEL in
     qwen) CTX=${CTX:-96k} ;;
-    inkling) CTX=${CTX:-} ;;
-    *) echo "run.sh: MODEL should be qwen or inkling, not $MODEL" >&2; exit 2 ;;
+    inkling | qwen4) CTX=${CTX:-} ;;
+    *) echo "run.sh: MODEL should be qwen, inkling or qwen4, not $MODEL" >&2; exit 2 ;;
 esac
 NAME=exl3-rdna4
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -57,6 +64,42 @@ case ${1:-serve} in
     serve) ;;
     *) die "usage: $0 [serve|logs|stop]" ;;
 esac
+
+# Every setting is checked here, before anything is pulled, downloaded or replaced: a typo must never take down a
+# server that is already running
+bad() { echo "run.sh: $*" >&2; exit 2; }
+if [ "$MODEL" != qwen4 ]; then
+    for v in SPLIT NGRAM_RAM PINNED; do
+        [ -z "${!v:-}" ] || bad "$v only applies to MODEL=qwen4, not MODEL=$MODEL"
+    done
+fi
+case $MODEL:${DRAFT:-} in
+    qwen:) ;;
+    qwen:*) bad "DRAFT doesn't apply to MODEL=qwen (it always uses the DFlash2 draft), not DRAFT=$DRAFT" ;;
+    inkling: | inkling:dflash2 | inkling:mtp) ;;
+    inkling:*) bad "DRAFT should be mtp or dflash2 (the default) for MODEL=inkling, not $DRAFT" ;;
+    qwen4: | qwen4:dflash2 | qwen4:mtp | qwen4:none) ;;
+    qwen4:*) bad "DRAFT should be mtp, none or dflash2 (the default) for MODEL=qwen4, not $DRAFT" ;;
+esac
+if [ -n "${CTX:-}" ]; then
+    # At most 6 digits before comparing, so a long number can't overflow the test
+    [[ $CTX =~ ^[1-9][0-9]{0,5}[kK]$ ]] && [ "${CTX%[kK]}" -ge 4 ] ||
+        bad "CTX should look like 96k or 128k (at least 4k, with the k), not $CTX"
+    [ "$MODEL" != qwen4 ] || [ "${CTX%[kK]}" -le 1024 ] || bad "CTX for MODEL=qwen4 should be at most 1024k (its native context), not $CTX"
+fi
+if [ -n "${BATCH:-}" ]; then
+    [[ $BATCH =~ ^[1-9][0-9]{0,1}$ ]] && [ "$BATCH" -le 64 ] || bad "BATCH should be a number of requests from 1 to 64, not $BATCH"
+fi
+if [ -n "${SPLIT:-}" ]; then
+    [[ $SPLIT =~ ^(0|[1-9][0-9]{0,2})$ ]] && [ "$SPLIT" -le 255 ] ||
+        bad "SPLIT should be a number of experts from 0 to 255 (at least one of the 256 stays on the GPU), not $SPLIT"
+fi
+case ${NGRAM_RAM:-} in '' | 0 | 1) ;; *) bad "NGRAM_RAM should be 0 or 1, not $NGRAM_RAM" ;; esac
+case ${PINNED:-} in '' | 0 | 1) ;; *) bad "PINNED should be 0 or 1, not $PINNED" ;; esac
+qwen4_args=()
+if [ "$MODEL" = qwen4 ]; then
+    qwen4_args=(${SPLIT:+-e "SPLIT=$SPLIT"} ${NGRAM_RAM:+-e "NGRAM_RAM=$NGRAM_RAM"} ${PINNED:+-e "PINNED=$PINNED"})
+fi
 command -v curl >/dev/null || die "needs curl (to check when the server is up)"
 
 # The GPU: /dev/kfd (ROCm compute) and the render nodes, from the amdgpu kernel driver
@@ -126,13 +169,53 @@ if [ "$MODEL" = inkling ]; then
     }
     if ! has_inkling; then
         echo "the local image predates Inkling's DFlash2 drafter; pulling $IMAGE"
-        "$CT" pull "$IMAGE" >/dev/null || die "couldn't pull $IMAGE"
+        "$CT" pull "$IMAGE" || die "couldn't pull $IMAGE"
         has_inkling || die "$IMAGE has no Inkling DFlash2 support (container/config.inkling.yml); set IMAGE to a newer build"
     fi
     if [ ! -f "$MODELS/Inkling-2-Mini-EXL3-3.6bpw/.download-complete" ] ||
        [ ! -f "$MODELS/draft/Inkling-2-Mini-DFlash2-EXL3-8.0bpw/.download-complete" ]; then
         echo "downloading Inkling 2 Mini and its drafter into $MODELS (about 13.3 GB)"
         "$CT" run --rm "${user_args[@]}" -v "$MODELS:/models" "$IMAGE" download inkling || die "the model download failed (rerun to resume)"
+    fi
+elif [ "$MODEL" = qwen4 ]; then
+    # Images published before Qwen4 support refuse MODEL=qwen4, or (before 2026-12-03) ignore it and download and serve
+    # Qwen3.8; those from before the DFlash2 drafter serve the MTP head and don't download it. Pull once if the local
+    # image lacks the drafter in its profile or the chat template the profile selects.
+    has_qwen4() {
+        "$CT" run --rm --entrypoint sh "$IMAGE" -c \
+            'grep -q "^  model_name: Qwen4-35B-A3B-EXL3-3.65bpw$" "$1" && grep -q "^  draft_model_name: Qwen4-35B-A3B-DFlash2-bf16$" "$1" && [ -f "$2" ]' has_qwen4 \
+            /opt/recipe/container/config.qwen4.yml /opt/recipe/tabbyAPI/templates/qwen4-effort-aliases.jinja >/dev/null 2>&1
+    }
+    if ! has_qwen4; then
+        echo "the local image predates Qwen4-35B-A3B's DFlash2 drafter; pulling $IMAGE"
+        "$CT" pull "$IMAGE" || die "couldn't pull $IMAGE"
+        has_qwen4 || die "$IMAGE has no Qwen4 DFlash2 support (container/config.qwen4.yml); set IMAGE to a newer build"
+    fi
+    # The marker names the revision setup/download_models.sh qwen4 pins; another (or none) downloads again, and the
+    # weights' config.json and the n-gram table must be there too. The drafter likewise (its pinned revision and
+    # config.json), unless DRAFT=mtp or none.
+    q4=$MODELS/Qwen4-35B-A3B-EXL3-3.65bpw q4d=$MODELS/draft/Qwen4-35B-A3B-DFlash2-bf16
+    need_q4d=true; [ "${DRAFT:-}" = mtp ] || [ "${DRAFT:-}" = none ] && need_q4d=false
+    if ! grep -qF turboderp/Qwen4-35B-A3B-exl3@4e07bf6fa3dcf1a1d9cd6d7c0a05e37854e2e493 "$q4/.download-complete" 2>/dev/null ||
+       [ ! -f "$q4/config.json" ] || [ ! -f "$q4/ngram_embedding.safetensors" ] ||
+       { $need_q4d && { ! grep -qF RadixArk/Qwen4-35B-A3B-Dflash2@cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7 "$q4d/.download-complete" 2>/dev/null ||
+                         [ ! -f "$q4d/config.json" ]; }; }; then
+        # Warnings only: the numbers are what the default settings need, and the download resumes if it's cut short
+        mem_gib=$(awk '$1 == "MemTotal:" {print int($2 / 1048576)}' /proc/meminfo 2>/dev/null || echo)
+        if [ -n "$mem_gib" ] && [ "$mem_gib" -lt 24 ]; then
+            echo "warning: this machine has ${mem_gib} GiB of RAM; Qwen4 keeps half of its routed experts in RAM (plus" \
+                 "TabbyAPI, the vision tower and the n-gram page cache: ~13.3 GB MemAvailable drop), and 32 GB is what it was tested with" >&2
+        fi
+        free_gb=$(df -BG --output=avail "$MODELS" 2>/dev/null | tail -1 | tr -dc 0-9)
+        dl_target=qwen4 dl_size=39.6 dl_desc="Qwen4-35B-A3B and its drafter"
+        if ! $need_q4d; then
+            dl_target=qwen4-main dl_size=38.8 dl_desc="Qwen4-35B-A3B"
+        fi
+        if [ -n "$free_gb" ] && [ "$free_gb" -lt 41 ]; then
+            echo "warning: ${free_gb} GB free in $MODELS; the Qwen4 download is about ${dl_size} GB (less if a previous one is resumed)" >&2
+        fi
+        echo "downloading $dl_desc into $MODELS (about ${dl_size} GB)"
+        "$CT" run --rm "${user_args[@]}" -v "$MODELS:/models" "$IMAGE" download "$dl_target" || die "the model download failed (rerun to resume)"
     fi
 elif [ ! -f "$MODELS/Qwen3.8-27B-EXL3-SC3.0bpw-H4/.download-complete" ] ||
      [ ! -f "$MODELS/draft/Qwen3.8-27B-DFlash2-EXL3-3.0bpw/.download-complete" ]; then
@@ -151,10 +234,21 @@ done < <(compgen -e)
 
 "$CT" rm -f "$NAME" >/dev/null 2>&1 || true
 "$CT" run -d --name "$NAME" "${gpu_args[@]}" "${user_args[@]}" --shm-size 8g \
-    -e MODEL="$MODEL" ${CTX:+-e CTX="$CTX"} ${BATCH:+-e BATCH="$BATCH"} ${DRAFT:+-e DRAFT="$DRAFT"} "${env_args[@]}" -p "127.0.0.1:$PORT:8096" -v "$MODELS:/models:ro" "$IMAGE" >/dev/null || die "the container didn't start"
-echo "starting $NAME ($CT, $MODEL, ${CTX:-default} context); loading the model takes a minute or two"
-case $MODEL in inkling) want=Inkling-2-Mini-EXL3-3.6bpw ;; *) want=Qwen3.8-27B-EXL3-SC3.0bpw-H4 ;; esac
-for _ in $(seq 1 120); do
+    -e MODEL="$MODEL" ${CTX:+-e CTX="$CTX"} ${BATCH:+-e BATCH="$BATCH"} ${DRAFT:+-e DRAFT="$DRAFT"} \
+    "${qwen4_args[@]}" "${env_args[@]}" -p "127.0.0.1:$PORT:8096" -v "$MODELS:/models:ro" "$IMAGE" >/dev/null || die "the container didn't start"
+# Seconds-long polls: 6 minutes for qwen and inkling, 10 for qwen4, whose cold load (39.6 GB on disk, half of its
+# routed experts in RAM; longer with NGRAM_RAM=1, which reads the 20.8 GB table into RAM) can take a few minutes
+case $MODEL in
+    inkling) want=Inkling-2-Mini-EXL3-3.6bpw polls=120 ;;
+    qwen4) want=Qwen4-35B-A3B-EXL3-3.65bpw polls=200 ;;
+    *) want=Qwen3.8-27B-EXL3-SC3.0bpw-H4 polls=120 ;;
+esac
+if [ "$MODEL" = qwen4 ]; then
+    echo "starting $NAME ($CT, $MODEL, ${CTX:-default} context); loading takes a few minutes from a cold disk cache"
+else
+    echo "starting $NAME ($CT, $MODEL, ${CTX:-default} context); loading the model takes a minute or two"
+fi
+for _ in $(seq 1 "$polls"); do
     if curl -sf -m 2 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
         # The model TabbyAPI actually loaded, so a mismatched image or config can't pass as the one asked for
         loaded=$(curl -sf -m 5 "http://127.0.0.1:$PORT/v1/model" | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
@@ -165,4 +259,4 @@ for _ in $(seq 1 120); do
     "$CT" ps -q -f name="^$NAME\$" | grep -q . || { "$CT" logs --tail 30 "$NAME" >&2 || true; die "the server exited"; }
     sleep 3
 done
-die "not ready after 6 minutes; see: $0 logs"
+die "not ready after $((polls * 3 / 60)) minutes; see: $0 logs"

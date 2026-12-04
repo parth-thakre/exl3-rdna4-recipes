@@ -1,7 +1,7 @@
-From 9b19d06352225e2a2e187134d56f1906f12a4b2e Mon Sep 17 00:00:00 2001
+From 506ec311682776c5ac3df6ec9fcc990cf13ece6c Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 12 Oct 2026 02:07:58 +0530
-Subject: [PATCH 14/15] Split-decode: fall back to single-stage when a
+Subject: [PATCH 14/17] Split-decode: fall back to single-stage when a
  multi-stage tile overflows shared memory
 
 With EXL3_DEC_STAGES=2 and the Q4W kernel, the 128-row tile (16 q heads per kv head, 8-token verify,

@@ -1,7 +1,7 @@
-From cfdf5728b069ddaa6bc88a09707da7b3ebb2b46c Mon Sep 17 00:00:00 2001
+From 5be5d9e879b9b159a026633c4d08978683f7381b Mon Sep 17 00:00:00 2001
 From: local <local@localhost>
 Date: Tue, 6 Oct 2026 13:18:11 +0530
-Subject: [PATCH 03/15] ROCm: gfx12 WMMA GEMV to 32 rows with two M tiles
+Subject: [PATCH 03/17] ROCm: gfx12 WMMA GEMV to 32 rows with two M tiles
 
 bsz 4 x 8 verify rows (and the DFlash2 draft's 4 x 8-row block) are 32 rows
 per linear, still past the 16-row WMMA kernel. M = 32 runs two 16-row M
@@ -32,10 +32,10 @@ Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
  4 files changed, 127 insertions(+), 37 deletions(-)
 
 diff --git a/doc/env_vars.md b/doc/env_vars.md
-index 369aba77..aa2b75ea 100644
+index 3a8bb663..72f1de38 100644
 --- a/doc/env_vars.md
 +++ b/doc/env_vars.md
-@@ -303,20 +303,21 @@ forces shuffle extraction, `1` forces shared-memory staging. Testing only.
+@@ -304,20 +304,21 @@ forces shuffle extraction, `1` forces shared-memory staging. Testing only.
  
  ### `EXL3_GEMV_WMMA` (ROCm gfx1200 / gfx1201; default: `0`)
  
@@ -63,10 +63,10 @@ index 369aba77..aa2b75ea 100644
  ### `EXL3_GEMV_WMMA_U` (default: `4`)
  
 diff --git a/exllamav3/exllamav3_ext/quant/exl3_gemm.cu b/exllamav3/exllamav3_ext/quant/exl3_gemm.cu
-index 0b696c68..7ef5c5b2 100644
+index bd68906e..cc397382 100644
 --- a/exllamav3/exllamav3_ext/quant/exl3_gemm.cu
 +++ b/exllamav3/exllamav3_ext/quant/exl3_gemm.cu
-@@ -203,7 +203,7 @@ int exl3_gemm_gr
+@@ -200,7 +200,7 @@ int exl3_gemm_gr
      }
  
  #if defined(USE_ROCM)
@@ -75,7 +75,7 @@ index 0b696c68..7ef5c5b2 100644
      // capture, ahead of every other path. Half-integer rates go as the pseudo width EXL3_HALF_BITS(K)
      if (force_shape_idx <= 0 && force_num_sms <= 0 && size_m >= 1 && size_m <= exl3_gemv_max_m()
          && (!half_k || exl3_rocm_half_gemv_enabled()))
-@@ -707,7 +707,7 @@ int exl3_mgemm_gr
+@@ -699,7 +699,7 @@ int exl3_mgemm_gr
  
  #if defined(USE_ROCM)
      // RDNA: the plain-launch multi-matrix GEMVs (rocm/quant/exl3_mgemv_rdna.cu, exl3_gemv_multirow_rdna.cu)

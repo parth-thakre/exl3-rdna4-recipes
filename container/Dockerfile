@@ -1,6 +1,8 @@
 # ExLlamaV3 with this recipe's RDNA4 patches + TabbyAPI, for the RX 9070 / 9070 XT (gfx1201). Serves Qwen3.8-27B with
-# the DFlash2 draft at 96k context (128k with CTX=128k), or Inkling 2 Mini with MODEL=inkling (128k); the models are
-# mounted, not baked in (container/README.md).
+# the DFlash2 draft at 96k context (128k with CTX=128k), Inkling 2 Mini with MODEL=inkling (128k), or Qwen4-35B-A3B with
+# MODEL=qwen4 (256k, part of its experts on the CPU); the models are mounted, not baked in (container/README.md).
+# setup/install_tabby.sh also copies the prompt templates in serve/templates/ (Qwen4's qwen4-effort-aliases) into
+# tabbyAPI/templates/, so they are in the image.
 #
 # The build stage runs the recipe's own setup scripts (setup/) at RECIPE_COMMIT on AMD's ROCm dev image, so the
 # extension is built exactly as the README's install builds it. The runtime stage needs no ROCm: the extension

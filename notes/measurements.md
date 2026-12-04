@@ -9,6 +9,7 @@ The detail behind the main [`README.md`](../README.md): how each profile and pat
   - [What 128k needs, and what lowers it (2026-10-14)](#what-128k-needs-and-what-lowers-it-2026-10-14)
 - [Recommended request settings](#recommended-request-settings)
 - [Results](#results)
+  - [Qwen4-35B-A3B (2026-12-04)](#qwen4-35b-a3b-2026-12-04)
   - [Inkling 2 Mini (2026-12-03)](#inkling-2-mini-2026-12-03)
   - [Current base (since 2026-10-12)](#current-base-since-2026-10-12)
   - [Decode speed by prompt length](#decode-speed-by-prompt-length)
@@ -31,8 +32,8 @@ The detail behind the main [`README.md`](../README.md): how each profile and pat
 
 Decode speed is greedy code through the API (`bench/context_bench.py`), one request at a time, at the prompt
 length shown. Rows marked "current base" in this table were measured on `9cc3bd1` with our DeltaNet scan patch (same
-kernels as `0f685aa`; the recipe has since moved through v1.6.5-v1.6.7 to `b053208`, see [Current base](#current-base-since-2026-10-12)
-and [Inkling 2 Mini](#inkling-2-mini-2026-12-03)); the previous base is `0662fac` and the old base `f1cf869`.
+kernels as `0f685aa`; the recipe has since moved through v1.6.5-v1.6.7 and `b053208` to `ba40190`, see [Current base](#current-base-since-2026-10-12),
+[Inkling 2 Mini](#inkling-2-mini-2026-12-03) and [Qwen4-35B-A3B](#qwen4-35b-a3b-2026-12-04)); the previous base is `0662fac` and the old base `f1cf869`.
 
 | Script | Draft | Context | DeltaNet replay | Peak VRAM | Decode |
 |---|---|---|---|---|---|
@@ -143,13 +144,349 @@ Diamond questions it scored 88.4% against 82.8% for `medium` on the same build, 
 ## Results
 
 All numbers are from the one RX 9070 XT, measured on 5-13 October 2026 with the scripts in `bench/` (plus later port
-checks and the 2026-12-03 Inkling 2 Mini runs below). The main model
+checks, the 2026-12-03 Inkling 2 Mini runs and the 2026-12-04 Qwen4-35B-A3B runs below). The main model
 is turboderp's plain 3.0 bpw quant except in "Current base" and "Self-calibrated 3.0 bpw" below and the rows marked SC H4 (the current
 default, about 3% slower on greedy code; that section). The batching section, the self-calibrated comparison and rows
 marked "new base" are on exllamav3 0662fac + our patches (the previous base) and TabbyAPI 2fd6cc7; "Current base"
-tracks each move from 9cc3bd1 through v1.6.5, v1.6.6 and v1.6.7 to the current base `b053208` (v1.6.9 + 1); the rest are on the old base (exllamav3 f1cf869 + the single-request
+tracks each move from 9cc3bd1 through v1.6.5, v1.6.6, v1.6.7 and `b053208` to the current base `ba40190` (v1.6.9 + 12); the rest are on the old base (exllamav3 f1cf869 + the single-request
 patches, TabbyAPI f07131c). Context sizes like "80k" mean the server's `max_seq_len`/`cache_size` (80k = 81,920
 tokens).
+
+### Qwen4-35B-A3B (2026-12-04)
+
+`serve/run_tabby_qwen4.sh` (`serve/config.qwen4.yml`) as shipped: turboderp's EXL3 quant of Qwen4-35B-A3B, branch
+`3.65bpw_h5_ng8` at 4e07bf6 (Apache-2.0; `exl3` 1.6.9 format, 3.65 bpw self-calibrated on 384 x 4,096 rows with the
+`mul1` codebook and `out_scales: auto`, a 5-bit output head, 6-bit vision tower, 3-bit MTP head and an 8-bit n-gram
+embedding table read from disk; it ships its own `chat_template.jinja` and `LICENSE`), RadixArk's DFlash2 drafter in
+BF16 at cb9d9b2 (7 tokens, at most 16 rows per step), the `qwen4-effort-aliases` template, vision with the tower in
+system RAM, a 262,144-token 4-bit cache (261,888-token requests), up to 4 requests, prefill chunks of 1,024, and 128 of
+each layer's 256 routed experts in system RAM on the CPU (7 worker threads on the 8-core Ryzen 7 9700X, AVX-512 VBMI
+kernels) in the unpinned arena (`PINNED=0`). ExLlamaV3 ba40190 + our 17 commits (`wt-ba401909` at `3af17edc`),
+TabbyAPI 4d49d47, PyTorch 2.13 + ROCm 7.2 wheels, Fedora 45 (kernel 7.3.6), 32 GB of RAM. The desktop ran on the iGPU,
+so the card started at 57 MiB unless noted. The runs are `qwen4/bench_qwen4_recipe.py` and
+`qwen4/sybil_protocol_run.py` in the work tree (results under `qwen4/results/`). turboderp's model card asks for
+ExLlamaV3 v1.7.0 or the `dev` branch; `ba40190` is a `dev` commit and loads it.
+
+The profile was built on ProCreations' day-0 3.05 bpw quant and moved to this one later on 2026-12-04; those runs are
+kept below under [Earlier quant: ProCreations 3.05 bpw](#earlier-quant-procreations-305-bpw).
+
+#### The profile: turboderp `3.65bpw_h5_ng8`, `SPLIT=128`, `PINNED=0`, DFlash2 in BF16
+
+The download, checked file by file against the Hub's SHA-256 and git object IDs (all 30 matched):
+
+| | files | bytes |
+|---|---|---|
+| turboderp/Qwen4-35B-A3B-exl3 at 4e07bf6 | 26 | 38,803,126,416 (38.80 GB): `ngram_embedding.safetensors` 20,800,491,544, the three body shards 17,919,387,141, the rest 83,247,731 |
+| RadixArk/Qwen4-35B-A3B-Dflash2 at cb9d9b2 | 4 | 790,333,844 (0.79 GB) |
+| total | 30 | 39,593,460,260 (39.59 GB) |
+
+turboderp's charts on the model card put this quant at 0.0630 mean KL divergence from BF16 (noise floor 0.02378) and
+perplexity 1.4871 against BF16's 1.43985, on a self-generated in-domain trace of 23,294 input and 60,853 output tokens.
+That is a different test from ProCreations' figures for the 3.05 bpw quant, so the two don't compare.
+
+Through the API, as for the earlier quant: six coding prompts one after another, then two, three and four at once
+(1,000 tokens each, greedy), then two prose prompts (800 tokens, sampled). "Combined" is all the tokens over the wall
+time from sending the requests to the last one finishing. The `PINNED=1` column is the same settings with
+`cpu_moe_pinned_arena: true` (the run's folder name says `pin0`, but its configs set the pinned arena).
+
+| | `PINNED=0` (the profile) | `PINNED=1` |
+|---|---|---|
+| load | 10.0 s; card VRAM 13,962 MiB after loading (the server's own: 13,758), peak 14,331 | 13.0 s; 13,878 (13,674), peak 14,246 |
+| host RAM | MemAvailable fell 11.56 GB; the server's RSS 3,257 MiB after loading, 4,267 at most | 11.57 GB; RSS 9,433, 11,318 (the pinned arena counts in RSS) |
+| coding prompts, one at a time | 127.3 tok/s mean (121.0-133.4), 52.7% of drafted tokens accepted | 95.2 (84.2-109.8), 53.0% |
+| two at once | 152.4 tok/s combined (83.7 and 78.1 each) | 124.7 (68.8 and 63.4) |
+| three at once | 180.3 combined (62.0-65.9 each) | 147.0 (49.7-53.6) |
+| four at once | 213.0 combined (55.0-57.3 each) | 172.0 (43.5-45.4) |
+| prose at temperature 0.7 / 0.8 | 55.3 / 51.5 tok/s (14.9% / 11.9% of drafted tokens accepted) | 35.8 / 33.6 (12.2% / 10.6%) |
+| failed allocations logged by PyTorch | 0 | 0 |
+
+`PINNED=0` decodes coding prompts 34% faster alone and 24% faster for four, as it did on the earlier quant. Unlike
+there, three at once came out above two.
+
+The [Sybil Solutions recipe kit](https://github.com/sybil-solutions/local-ai-recipe-kit) `PROTOCOL.md` sweep as for
+the earlier quant (`qwen4/sybil_protocol_run.py`), then the unmodified `needle.py` at 139k and 261k tokens, with
+`memwatch.sh` and amdgpu sysfs sampling throughout (`memwatch-full.csv`, `amd_vram_power.csv`). The server loaded the
+`qwen4-effort-aliases` template. The registry gates weren't rerun on this quant. The earlier quant's `PINNED=0` sweep
+is alongside:
+
+| | 3.65 bpw, `PINNED=0` (the profile) | 3.05 bpw, `PINNED=0` |
+|---|---|---|
+| prefill at 13.6k / 27.4k / 55.5k / 112.0k tokens (median of 3) | 1,904 / 1,951 / 1,930 / 1,899 tok/s | 1,520 / 1,559 / 1,578 / 1,588 (13.7k-111.9k) |
+| `needle.py`, 139,080 tokens | code recalled; 71.3 s (server: 1,965 tok/s) | recalled; 81.6 s (1,720 tok/s) |
+| `needle.py`, 260,951 tokens (195,415 new, the rest cached from the first) | recalled; 105.9 s (1,859 tok/s) | recalled; 116.0 s (1,698 tok/s) |
+| decode, 1 / 2 / 3 / 4 requests, combined (median of 2 rounds) | 70.6 / 81.6 / 102.7 / 127.5 tok/s | 73.0 / 94.5 / 76.7 / 86.7 |
+| decode, 1 request, each round | 61.6, 79.6 | 70.0, 76.0 |
+| decode, 1 request after a 32k prefix, each round | 80.2, 68.6 | 101.4, 69.8 |
+| card VRAM | 13,942 MiB at the start, 14,790 at most (1,514 MiB, or 1.48 GiB, under the card's 16,304) | 13,086, 13,678 |
+| host RAM (`memwatch.sh` units, KiB / 10^6) | MemAvailable 24.17 at the start, 11.22 at its lowest | 24.29, 11.50 |
+| swap used (same units) | 8.09 at the start and at most, 7.99 at the end | unchanged at 7.9 |
+| GPU power, mean over decode with 1 / 2 / 3 / 4 requests | 246 / 215 / 227 / 224 W | 267 / 226 / 156 / 134 W |
+| failed allocations logged by PyTorch | 0 | 0 |
+
+MemAvailable fell 12.95 in `memwatch.sh` units over the sweep: 13.26 GB, or 12.35 GiB. The sweep's decode prompts are
+greedy explanations with thinking off, run to their end, so they decode slower than the coding prompts above.
+
+#### `SPLIT` next to a desktop, `PINNED=0`
+
+A process holding 1,900 MiB of VRAM before the server starts (the card read 2,157 MiB used), with 256k and up to 4
+requests, `PINNED=0` and the DFlash2 drafter. Each cell that loads ran one 600-token greedy coding prompt, four at once
+and a ~33k-token needle; every needle was recalled, with no failed allocations:
+
+| `SPLIT` | nothing held | 1,900 MiB held | MemAvailable fall |
+|---|---|---|---|
+| 128 | server 13,738 MiB, card peak 14,659; 147.3 tok/s alone, 224.1 for four; needle prefill 1,363 tok/s | doesn't load ("Insufficient VRAM in split") | 11.04 GB |
+| 144 | 12,910 MiB, card peak 13,903; 131.3, 194.9; 1,541 | 12,910, card peak 16,001 (303 MiB to spare); 135.3, 187.2; 1,546 | 12.00-12.03 GB |
+| 160 | 11,996 MiB, card peak 13,019; 120.2, 174.8; 1,436 | 11,996, card peak 15,173 (1,131 MiB to spare); 117.4, 178.8; 1,430 | 13.07-13.08 GB |
+
+"Server" is the server's own VRAM after loading (amdgpu fdinfo). On this quant `SPLIT=128` fits a free card or a light
+desktop (the 1,000 MiB `PINNED=1` cell below) but not ~1.9 GB, so next to a desktop use `SPLIT=144` or `SPLIT=160`.
+`SPLIT=144` passed with 303 MiB to spare at 33k; the 261k sweep above added 848 MiB over the card's after-load
+reading at `SPLIT=128`, against 717 MiB for the 33k needle there, so `SPLIT=160` is the safer pick for full context
+next to a desktop. `SPLIT` below 128 wasn't run on this quant.
+
+#### `PINNED=1`: features, draft modes, `SPLIT` and held VRAM
+
+The `PINNED=1` run (`turboderp-3.65bpw-s128-pin0_20261204_230727`, whose configs set `cpu_moe_pinned_arena: true`),
+with the same cells as above:
+
+| `SPLIT`, draft | nothing held | 1,000 MiB held | 1,900 MiB held | MemAvailable fall |
+|---|---|---|---|---|
+| 128, DFlash2 | server 13,750 MiB, card peak 14,719; 95.7 tok/s alone, 167.1 for four; needle prefill 1,825 tok/s | 13,750, card peak 15,968; 91.5, 172.0; 1,849 | doesn't load ("Insufficient VRAM in split") | 11.50-11.51 GB |
+| 160, DFlash2 | 11,984 MiB, card peak 12,773; 87.8, 167.0; 1,704 | 11,986, card peak 13,984; 95.2, 171.2; 1,730 | 11,986, card peak 14,883; 128.9, 214.5; 1,642 | 13.64-14.18 GB |
+| 128, MTP head (`DRAFT=mtp`) | 13,716 MiB, card peak 14,277; 62.6, 137.7; 1,690 | | | 11.50 GB |
+| 128, no drafting (`DRAFT=none`) | 12,900 MiB, card peak 13,828; 30.6, 97.0; 1,841 | | | 11.49 GB |
+| 128, `NGRAM_RAM=1` | exited while loading (below) | | | 4.48 GB before it exited |
+
+- Each cell is one run; the `SPLIT=160` cell with 1,900 MiB held came out well above its neighbours, so read single
+  cells loosely.
+- This quant's MTP head is 3-bit (`mtp_bits: 3`), and DFlash2 beat it alone and with four requests (95.7 against
+  62.6, 167.1 against 137.7). On the 3.05 bpw quant the MTP head won from three requests up; prose with the MTP head
+  wasn't run on this quant.
+- `NGRAM_RAM=1` reads the 20.8 GB n-gram table into RAM. On the 32 GB machine the load stopped with `n-gram table ...
+  held in RAM (--ngram_ram) needs 19836 MiB of host memory, but only 20454 MiB is available and
+  EXL3_HOST_MEM_RESERVE_MB = 2048 MiB is kept free`, so it needs a bigger machine (48-64 GB; untested).
+- No `PINNED=1` prefill sweep was run on this quant; its ~33k needles prefilled at 1,642-1,849 tok/s against
+  1,363-1,546 with `PINNED=0` in the previous table.
+
+Features, through the API at `SPLIT=128`, `PINNED=1`, one request each:
+
+- Vision: the 640x360 test card read right (`5432`, a red circle and a blue square; 270 prompt tokens, 1.27 s), and so
+  did the 1920x1080 one (`1172`; 2,090 prompt tokens, 2.16 s).
+- Tool calling (`qwen3_coder`): a plain request returned `get_weather` with `{"city": "Tokyo", "unit": "celsius"}` and
+  `finish_reason: tool_calls` (1.01 s); streamed, the same call with `role: assistant` (0.80 s); and after the tool
+  result, the next turn answered "The current weather in Tokyo is 19°C with clear conditions." (0.43 s).
+- `reasoning_effort` through `qwen4-effort-aliases` (17 × 23 + 19): all eight names returned 200 and `410`. `off` and
+  `none` gave no reasoning (28 tokens), `low` and `minimal` the same short reasoning (25 tokens), and `high`,
+  `medium`, `xhigh` and `max` the same longer one (62 tokens).
+
+#### Earlier quant: ProCreations 3.05 bpw
+
+The same `serve/run_tabby_qwen4.sh` profile on ProCreations' 3.05 bpw EXL3 quant of Qwen4-35B-A3B at 611b370
+(40 layers: 30 Gated DeltaNet and 10 attention; 256 routed experts per layer with 8 active; a 15.7 GB 6-bit n-gram
+embedding table, read from disk), RadixArk's DFlash2 drafter in BF16 at cb9d9b2 (7 tokens, at most 16 rows per step),
+Qwen's chat template at 849378c8 with OpenAI's effort names added, vision with the tower in system RAM, a 262,144-token
+4-bit cache (261,888-token requests), up to 4 requests, prefill chunks of 1,024, and 128 of each layer's 256 routed
+experts in system RAM on the CPU (7 worker threads on the 8-core Ryzen 7 9700X, AVX-512 VBMI kernels) in the unpinned
+arena. ExLlamaV3 ba40190 + our 17 commits (`wt-ba401909`, `6d9156a4` when measured; `3af17edc` after adding final-layer prefill export to `0017`), TabbyAPI 4d49d47, PyTorch 2.13 + ROCm 7.2
+wheels, Fedora 45 (kernel 7.3.6), 32 GB of RAM. The desktop ran on the iGPU, so the card started at 57 MiB unless
+noted. The HTTP runs are `qwen4/bench_qwen4_recipe.py` in the work tree (results under `qwen4/results/`); the
+generator runs load the model directly, without TabbyAPI.
+
+"The profile" in the sections below means the profile as it stood on that quant. The profile started the day at `SPLIT=96` with the pinned arena (`PINNED=1`). The `EXL3_TUNING`, long-context and
+feature runs below are on that version, and the desktop runs use its pinned arena while varying `SPLIT`; each section
+says so. The profile moved to `SPLIT=128` after the desktop runs and to `PINNED=0` after the A/B below.
+
+##### The profile: `SPLIT=128`, `PINNED=0`, DFlash2 in BF16 (3.05 bpw)
+
+Through the API: six coding prompts one after another, then two, three and four at once (1,000 tokens each, greedy),
+then two prose prompts (800 tokens, sampled). "Combined" is all the tokens over the wall time from sending the requests
+to the last one finishing.
+
+| | `SPLIT=128`, `PINNED=0` |
+|---|---|
+| load | 12.0 s; card VRAM 13,146 MiB after loading (the server's own: 12,943), peak 13,508 |
+| host RAM | MemAvailable fell 11.34 GB (decimal); the server's RSS 3,965 MiB after loading, 4,972 at most |
+| coding prompts, one at a time | 123.8 tok/s mean (106.2-145.0), 53.2% of drafted tokens accepted |
+| two at once | 143.2 tok/s combined (73.8 and 78.6 each) |
+| three at once | 109.2 combined (37.0-37.5 each) |
+| four at once | 121.8 combined (31.2-31.8 each) |
+| prose at temperature 0.7 / 0.8 | 58.7 / 54.0 tok/s (14.7% / 11.9% of drafted tokens accepted) |
+| failed allocations logged by PyTorch | 0 |
+
+Three at once came out below two in every DFlash2 run that day, through the API and in the generator (next table),
+probably because three requests share the 16 rows a step and each drafts fewer tokens than with two (not isolated).
+
+The same settings in the generator (six 600-token greedy coding prompts one at a time, then two, three and four at
+once, then a 500-token story at temperature 0.7; 256k, `max_batch_size` 4), with the other `SPLIT` and the MTP head:
+
+| `SPLIT`, draft (`PINNED=0`) | load | VRAM allocated | six alone, tok/s (tokens per step) | 2 / 3 / 4 at once, combined | story, temp 0.7 |
+|---|---|---|---|---|---|
+| **128, DFlash2 BF16 (the profile)** | 5.5 s | 13,281 MiB | 130.6 (4.86) | 177.5 / 119.2 / 123.2 | 48.1 |
+| 96, DFlash2 BF16 | 5.4 s | 14,811 MiB | 131.5 (4.88) | 163.4 / 115.4 / 126.8 | 60.9 |
+| 128, MTP head (`DRAFT=mtp`) | 5.4 s | 13,174 MiB | 103.0 (2.52) | 160.0 / 153.5 / 181.8 | 79.4 |
+
+So `SPLIT=96` costs 1.5 GB of VRAM for no faster decode, and the MTP head beats DFlash2 from three requests up and on
+sampled prose. The story is one sampled run per row, and the same prompt gave 37.0-60.9 tok/s with DFlash2 across the
+day's runs, so read that column loosely.
+
+##### `PINNED=0` against `PINNED=1` (3.05 bpw)
+
+Both arenas hold the same experts. `PINNED=0` is anonymous memory marked `MADV_HUGEPAGE`, which stock kernels
+(`transparent_hugepage/enabled` = `madvise`, `shmem_enabled` = `never`, as on the test machine) back with 2 MB pages;
+ExLlamaV3 places experts dynamically. `PINNED=1` is a memfd that the server page-locks for the GPU, so streamed prefill
+copies each expert straight out of the arena instead of through a staging thread, and experts are placed
+promote-on-miss (4 spare slots per layer); but shared memory stays on 4 KB pages unless `shmem_enabled` allows
+hugepages, and the CPU expert kernels stream their weights from there every token.
+
+The full protocol on each, at `SPLIT=128` and 256k with up to 4 requests: the [Sybil Solutions recipe kit](https://github.com/sybil-solutions/local-ai-recipe-kit) `PROTOCOL.md` sweep
+(`qwen4/sybil_protocol_run.py`: prefill at four sizes, three fresh prompts each; decode with 1-4 requests, two rounds
+each of greedy explanations with thinking off, run to their end; one request after a 32k prefix), then the unmodified
+`needle.py` at 139k and 261k tokens, then the local-ai registry's six gates, with `memwatch.sh` and amdgpu sysfs
+sampling throughout:
+
+| | `PINNED=0` (the profile) | `PINNED=1` |
+|---|---|---|
+| prefill at 13.7k / 27.3k / 55.4k / 111.9k tokens (median of 3) | 1,520 / 1,559 / 1,578 / 1,588 tok/s | 2,017 / 2,088 / 2,094 / 2,077 |
+| `needle.py`, 139,080 tokens | code recalled; 81.6 s (1,720 tok/s) | recalled; 72.0 s (1,944 tok/s) |
+| `needle.py`, 260,951 tokens (195,415 new, the rest cached from the first) | recalled; 116.0 s (1,698 tok/s) | recalled; 103.8 s (1,896 tok/s) |
+| decode, 1 / 2 / 3 / 4 requests, combined (median of 2 rounds) | 73.0 / 94.5 / 76.7 / 86.7 tok/s | 102.0 / 94.0 / 76.5 / 88.3 |
+| decode, 1 request, each round | 70.0, 76.0 | 65.5, 138.5 (`finish: repetition`) |
+| decode, 1 request after a 32k prefix, each round | 101.4, 69.8 | 96.7, 68.0 |
+| registry gates | all six pass; speed check 61.4 tok/s; 213,582-token context gate in 141.5 s (1,509 tok/s), code recalled | all six pass; speed check 82.9 tok/s; context gate in 118.9 s (1,796 tok/s) |
+| card VRAM | 13,086 MiB at the start, 13,678 at most | 13,155, 13,842 at most |
+| host RAM (`memwatch.sh` units, KiB / 10^6) | MemAvailable 24.29 at the start, 11.50 at its lowest | 24.22, 11.33 |
+| GPU power, mean over decode with 1 / 2 / 3 / 4 requests | 267 / 226 / 156 / 134 W | 257 / 253 / 158 / 135 W |
+| failed allocations logged by PyTorch | 0 | 0 |
+
+Swap stayed at the 7.9 GB the machine had in use before either run. Both sweeps ran with Qwen's own chat template (their
+TabbyAPI checkout had no copy of the alias template); the sweep sends `reasoning_effort: off`, which both templates
+take. The `PINNED=1` run pointed TabbyAPI at the shared models folder, so the gates' `served` field names the first
+folder it lists (`Qwen3.8-27B-DFlash2-EXL3-3.0bpw`); its log shows Qwen4 loaded and served every request.
+
+`PINNED=1` prefills 31-34% faster from 14k to 112k tokens, and 12-19% faster on the two needles and the 214k context
+gate. Its single-request decode rounds split widely (65.5 on normal stop, and 138.5 on a round that ended with `finish: repetition`), and
+with two or more requests the two arenas are even; the registry's speed check is one run each. On greedy code,
+`PINNED=0` was faster in each comparison we have:
+
+| comparison (DFlash2 BF16) | `PINNED=1` | `PINNED=0` | `PINNED=0` faster by |
+|---|---|---|---|
+| generator, `SPLIT=128`: four 500-token coding prompts alone / four at once | 90.5 / 105.8 tok/s | 125.7 / 126.3 | 39% / 19% |
+| generator, `SPLIT=96`: six 600-token prompts alone (`0017` as shipped, below) | 89.3 | 131.5 | 47% |
+| API: six 1,000-token prompts alone, `SPLIT=96` against `SPLIT=128` | 94.4 (the first profile) | 123.8 (the profile) | 31% |
+
+The `SPLIT=128` generator script also ran `PINNED=1` asking for 8 CPU threads; its log shows it still started 7, so that
+run (94.9 / 105.9 tok/s) repeats the first row's settings and shows how far a rerun moves. A coding server spends most
+of its time decoding, so the profile ships `PINNED=0`; `PINNED=1` is there for long-prompt work.
+
+##### DFlash2 taps, quant and row ceiling, and the MTP head (3.05 bpw)
+
+In the generator at `SPLIT=96` with `PINNED=1` (six 600-token greedy coding prompts one at a time, the first four of
+them at once, a 500-token story at temperature 0.7; 256k, `max_batch_size` 4). "Tokens per step" is tokens out per
+verify step, 1 plus the accepted drafted tokens. "Stock taps" is upstream's export, the mean of each `GatedResidual`
+block's four streams (`x.mean(dim=2)`); "handoff taps" is the collapsed stream the block hands to the next site, first
+as a monkeypatched prototype and then as `0017`:
+
+| drafter | taps | `draft_max_rows` | VRAM allocated | six alone, tok/s (per step) | four at once (per step) | story, temp 0.7 |
+|---|---|---|---|---|---|---|
+| none (`DRAFT=none`) | | | 13,673 MiB | 33.2 (1.0) | 97.2 | 34.1 |
+| MTP head, 2 tokens | | | 14,653 | 60.8 (2.51) | 129.2 (2.52) | 53.3 |
+| DFlash2 BF16 | stock | unset | 14,750 | 64.4 (3.04) | 60.0 (3.04) | 38.0 |
+| DFlash2 BF16 | handoff | unset | 14,750 | 103.6 (4.97) | 91.9 (4.49) | 44.6 |
+| DFlash2 BF16 | handoff | 8 | 14,750 | 90.6 (4.86) | 79.4 (1.94) | 40.7 |
+| DFlash2 BF16 | handoff | 12 | 14,750 | 90.6 (4.91) | 90.6 (2.75) | 42.7 |
+| DFlash2 BF16 | handoff | 16 | 14,750 | 94.6 (4.52) | 101.2 (3.39) | 50.2 |
+| DFlash2 BF16 | handoff | 24 | 14,750 | 98.2 (4.70) | 90.8 (4.63) | 49.4 |
+| DFlash2 BF16 (`SPLIT=96, PINNED=1`) | `0017` | 16 | 14,751 | 89.3 (4.77) | 104.7 (3.36) | 37.0 |
+| DFlash2 EXL3 8.0 bpw | handoff | 16 | 14,499 | 100.7 (4.92) | 104.4 (3.22) | 49.2 |
+| DFlash2 EXL3 8.0 bpw | handoff | 24 | 14,498 | 101.0 (4.82) | 96.4 (4.50) | 42.0 |
+| DFlash2 EXL3 6.0 bpw | handoff | 16 | 14,479 | 85.7 (4.68) | 109.7 (3.45) | 41.7 |
+
+- The taps decide whether the drafter is worth running: with upstream's stream mean it drafts 3.04 tokens per step and
+  is no faster than the MTP head alone, and with four requests it falls below no drafting at all. The handoff lifts it
+  to 4.5-5.0 per step.
+- `0017` repeats the prototype's 16-row setting on the committed code at 89.3 tok/s against 94.6; reruns of identical
+  settings moved by about that much (90.5 and 94.9 in the A/B above). Its tests pass:
+  `tests/modules/draft/test_dflash2_gated_residual.py` (3 CPU tests, including `prefill_ls` final-layer handoff) and `test_dflash2_looped.py` (8).
+- `draft_max_rows: 16` gave the best four-at-once BF16 result for a few tok/s alone, so the profile uses it.
+- The local 8.0 bpw conversion (`setup/requant_draft.sh qwen4`: 0.52 GB, 251 MiB less VRAM allocated) drafts as well
+  as BF16 in this test; 6.0 bpw drafts a little less alone. The profile runs BF16 because the drafter's repo has no
+  license, so the recipe can't publish a conversion; making one locally is up to you.
+- MTP decodes 2.51 tokens per step with no row ceiling and wins at four requests (129.2 against 104.7 here); with
+  `PINNED=0` the gap is wider (above).
+
+##### `EXL3_TUNING=0` against `1` (3.05 bpw)
+
+Our patch's kernels at upstream defaults (`EXL3_TUNING=0`) against the recipe's settings, through the API at `SPLIT=96`
+with `PINNED=1`: two 600-token greedy coding prompts one at a time, the four together, and a 32,893-token needle prompt
+with a 400-token answer.
+
+| | `EXL3_TUNING=0` | `EXL3_TUNING=1` (the recipe) |
+|---|---|---|
+| card VRAM after loading / peak | 14,641 / 15,215 MiB | 14,584 / 15,370 |
+| two prompts alone, mean | 88.8 tok/s (93.5, 84.2) | 81.4 (87.5, 75.3) |
+| four at once, combined | 88.4 tok/s | 103.0 |
+| 32.9k needle: prefill / decode | 1,869 / 97.8 tok/s, recalled | 1,783 / 102.5, recalled |
+
+The kernels pay off with four requests (+16.5%) and slightly in decode after a long prompt (+4.8%). Alone, this run
+came out 8% slower with them and prefill 4.6% slower; two prompts in one run are too few to call that, and it wasn't
+repeated. Greedy output differs between the two from early on (at tokens 58 and 27 of the two prompts, 136 of the
+needle answer), as the multi-row kernels round differently.
+
+##### Long context (3.05 bpw)
+
+Through the API at `SPLIT=96` with `PINNED=1`, 256k, up to 4 requests: one needle prompt at three lengths (a code buried
+in fresh filler, 400-token greedy answer), then two and three needle prompts at once, each with its own code.
+
+| prompt | prefill | decode | code | card VRAM peak |
+|---|---|---|---|---|
+| 33,069 tokens | 1,803 tok/s | 104.3 tok/s | recalled | 15,436 MiB |
+| 131,032 tokens | 1,937 | 114.1 | recalled | 15,498 |
+| 247,680 tokens | 1,952 | 106.3 | recalled | 15,560 |
+| two at once, 103,431 + 102,425 tokens | 1,017 and 1,014 each | 27.6 and 21.8 | both recalled, no cross-talk | 15,625 |
+| three at once, 72,362 + 72,689 + 72,238 tokens | 678-683 each | 53.5, 30.3 and 38.6 | all recalled, no cross-talk | 15,631 |
+
+No failed allocations; MemAvailable fell 11.05 GB (decimal). Concurrent prefills share the card, so each runs at about
+a half or a third of the single-prompt rate.
+
+##### Next to a desktop, and host RAM (3.05 bpw)
+
+A process holding 1,000 or 1,900 MiB of VRAM before the server starts (the card read 1,257 and 2,157 MiB used), with
+256k and up to 4 requests, `PINNED=1`, the DFlash2 drafter unless noted. Each cell that loads ran one 600-token greedy
+coding prompt, the four together and a ~33k needle, all passing:
+
+| `SPLIT` | nothing held | 1,000 MiB held | 1,900 MiB held | MemAvailable fall |
+|---|---|---|---|---|
+| 96 | server 14,381 MiB, card peak 15,477; 91.2 tok/s alone, 100.5 for four | doesn't load ("Insufficient VRAM in split") | doesn't load | 10.19 GB |
+| 128 | 12,911 MiB, card peak 13,876; 90.4, 105.2 | 12,891, card peak 14,970; 91.9, 102.3 | 12,891, card peak 15,924; 83.4, 101.3 | 11.17-11.20 GB |
+| 160 | 11,665 MiB, card peak 12,290; 88.3, 104.2 | 11,665, card peak 13,490; 92.6, 105.5 | 11,667, card peak 14,390; 83.5, 107.6 | 13.08-13.34 GB |
+| 96, MTP head | 14,603 MiB, card peak 15,350; 60.2, 128.4 | | | 10.62 GB |
+| 96, no drafting | 13,647 MiB, card peak 14,367; 32.1, 96.9 | | | 9.98 GB |
+| 96, `NGRAM_RAM=1` | exited while loading (below) | | | 21.81 GB before it exited |
+
+"Server" is the server's own VRAM after loading (amdgpu fdinfo). The profile moved to `SPLIT=128` on this table: it
+loads with 1,900 MiB held and peaks 380 MiB under the card's 16,304. With `PINNED=0` the server held 12,943 MiB after
+loading at `SPLIT=128` against 12,911 here, so the margins should carry over, though the `PINNED=0` profile hasn't been
+run next to held VRAM.
+
+`NGRAM_RAM=1` reads the 15.7 GB n-gram table into RAM. On the 32 GB machine at `SPLIT=96` the load stopped with
+`CPU MoE expert arena chunk 2 (3072 MiB in total) needs 1024 MiB of host memory, but only 2571 MiB is available and
+EXL3_HOST_MEM_RESERVE_MB = 2048 MiB is kept free`, so it needs a bigger machine (48-64 GB; untested).
+
+##### Vision, tool calling and effort names (3.05 bpw)
+
+Through the API at `SPLIT=96` with `PINNED=1`, one request each:
+
+- Vision: the 640x360 test card read right (`5914`, a red circle and a blue square; 270 prompt tokens, 2.1 s), and so
+  did the 1920x1080 one (`2762`; 2,090 prompt tokens, 2.2 s). MemAvailable fell 0.30 and 0.14 GB during them.
+- Tool calling (`qwen3_coder`): a plain request returned `get_weather` with `{"city": "Tokyo", "unit": "celsius"}` and
+  `finish_reason: tool_calls`; streamed, the same call, with `role: assistant` on the first delta; and after the tool
+  result, the next turn answered "The current weather in Tokyo is 19°C with clear conditions." In the first run the
+  bench script's multi-turn request was rejected (HTTP 422); the script was changed and the rerun passed all three.
+- `reasoning_effort` through `qwen4-effort-aliases` (17 × 23 + 19): all eight names returned 200 and `410`. `off` and
+  `none` gave no reasoning (28 tokens), `low` and `minimal` the same short reasoning (25 tokens), and `high`,
+  `medium`, `xhigh` and `max` the same longer one (62 tokens); each alias gave the same answer as its target.
+
+The registry gates' tool call passed on both arenas above as well.
 
 ### Inkling 2 Mini (2026-12-03)
 
@@ -334,9 +671,38 @@ same chart: 0.0306.
 
 ### Current base (since 2026-10-12)
 
-#### b053208 (since 2026-12-03)
+#### ba40190 (since 2026-12-04)
 
-Since 2026-12-03 the recipe builds b053208 (v1.6.9 plus one commit) with the same 15 commits, three of them hand-ported
+Since 2026-12-04 the recipe builds ba40190 (`dev`, v1.6.9 plus 12 commits: Qwen4 and Qwen4-MoE, more GEMM/GEMV shapes,
+a CUDA-only INT8 prefill, and #653 with its follow-ups, which fixed the ROCm dense `GatedMLP` load failure) with our 16
+commits, `0004` hand-ported ([`patches/README.md`](../patches/README.md)), plus `0017` for Qwen4's DFlash2 drafter
+(Python only, no kernel change), and TabbyAPI `main` 4d49d47 unchanged. With #653, plain upstream runs Qwen3.8 on ROCm
+again, so the "switches off equal plain upstream" check is back. Checks of the port (`wt-ba401909`, `6d9156a4`; `3af17edc` adds final-layer `prefill_ls` export + test to `0017`, Python-only) against
+plain ba40190 with the recipe's settings, 2026-12-04 (`ab-upstream/port_ba401909_check.sh`):
+
+- Kernel tests, port against plain ba40190: attention 539 passed (plain 536; the 3 extra are the patch's layout and
+  fallback tests), recurrent 974 and 974, gemm 280 and 280; no failures. `test_gemv32.py`: PASS.
+  `tests/modules/draft/test_dflash2_looped.py`: 8 passed. Separately on CPU (`pytest --noconftest`),
+  `tests/modules/draft/test_dflash2_gated_residual.py`: 3 passed.
+- Greedy DFlash2 output on Qwen3.8-27B (SC 3.0 bpw H4, 3.0 bpw draft), 4 prompts of 400 tokens, by token ids. With
+  `EXL3_TUNING=0` the port is token-identical to plain ba40190 on all 4. With the recipe's settings it is
+  token-identical to the b053208 port (`rdna4-up169`) on all 4, and differs from its own `EXL3_TUNING=0` output on 3
+  (at tokens 49, 398 and 124), the same near-ties as before.
+- PPL, first 580 chunks: 7.0487 (10.5374 with the BOS overwrite), the same as on b053208.
+- API, Qwen3.8-27B, 64k / 1 slot, one run of `bench/bench_api.py`: code 159.9 tok/s (b053208: 162.6 / 161.9), prose
+  (sampled) 64.9, prefill 1,107 tok/s at 30k (b053208: 1,350 / 1,351) and 538 at 8k, the first long prompt on the newly
+  built tree (first-run Triton compiles). It wasn't rerun, so the lower 30k prefill is unconfirmed. Card VRAM 12,776 MiB
+  after loading, peak 13,816; no failed allocations.
+- API, Inkling 2 Mini with the 8.0 bpw DFlash2 drafter, 128k / 3 slots, greedy (`conc.py seq 6` and `code 3` with
+  `TEMP=0`): six coding prompts one at a time at 76.5 tok/s (70.8-97.1 per prompt), three at once at 158.4 combined
+  (b053208 with the published `0016`: 82.7 and 165.9; per-prompt speed spans about as much within one run). Card VRAM
+  15,044 MiB after loading, peak 15,293; no failed allocations.
+
+The Qwen4-35B-A3B runs on this base are in [Qwen4-35B-A3B](#qwen4-35b-a3b-2026-12-04).
+
+#### b053208 (2026-12-03 to 2026-12-04)
+
+From 2026-12-03 to 2026-12-04 the recipe built b053208 (v1.6.9 plus one commit) with the same 15 commits, three of them hand-ported
 ([`patches/README.md`](../patches/README.md)), plus `0016` for Inkling's DFlash2 drafter (Python only, no kernel
 change), and TabbyAPI `main` 4d49d47. Plain b053208 can't load Qwen3.8 on ROCm (the dense GatedMLP check;
 "Inkling 2 Mini" above), so the "switches off equal plain upstream" check of earlier moves can't run on this base.
@@ -740,7 +1106,7 @@ it in VRAM doesn't fit at 128k. Images lower the DFlash2 draft's acceptance rate
 
 ## What the patches do
 
-`patches/exllamav3-rdna4.patch` is the combined patch the build applies; `patches/features/` has the same work as 15
+`patches/exllamav3-rdna4.patch` is the combined patch the build applies; `patches/features/` has the same work as 17
 commits for reading, and [`patches/README.md`](../patches/README.md) explains both. The runtime switches are set in `setup/env.sh`. Some of the
 work below was only in the previous base's patch (`patches/previous/`), because upstream has since shipped its own
 version; each such item says so.
@@ -887,9 +1253,9 @@ projections at ~25%. A token takes ~1,250-1,450 kernel launches.
 
 - Most single-request tables were measured on the old base (exllamav3 f1cf869, TabbyAPI f07131c); the batching results
   and the "new base" rows are on the previous base (0662fac). The older profile and GPQA rows marked "current base"
-  were measured on 9cc3bd1 with our scan patch (or 0f685aa where noted); newer port checks through v1.6.7 and `b053208`
-  (plus the Inkling 2 Mini runs) are in [Current base](#current-base-since-2026-10-12) and
-  [Inkling 2 Mini](#inkling-2-mini-2026-12-03).
+  were measured on 9cc3bd1 with our scan patch (or 0f685aa where noted); newer port checks through v1.6.7, `b053208`
+  and `ba40190` (plus the Inkling 2 Mini and Qwen4-35B-A3B runs) are in [Current base](#current-base-since-2026-10-12),
+  [Inkling 2 Mini](#inkling-2-mini-2026-12-03) and [Qwen4-35B-A3B](#qwen4-35b-a3b-2026-12-04).
 - Speculative decoding isn't bit-identical to plain greedy decoding. Every speculative mode, plain DFlash2 included,
   diverged from non-speculative greedy output at the same token (375 of 400) in our test. That comes from the
   multi-row verify's accumulation order, not from the replay code.
@@ -897,8 +1263,12 @@ projections at ~25%. A token takes ~1,250-1,450 kernel launches.
   base upstream's replay is always on, MTP included; concurrent requests with MTP are untested.
 - The WMMA GEMV only runs on gfx1200/gfx1201. Everything was tested on one RX 9070 XT; the RX 9070 and RDNA3 cards are
   untested.
-- Concurrency is `max_batch_size: 3`. 4 passed the long-context gate only with expandable segments, which are now off
-  (next item), so it's untested in the current setup.
+- Concurrency for Qwen3.8-27B is `max_batch_size: 3`. 4 passed the long-context gate only with expandable segments,
+  which are now off (next item), so it's untested in the current setup. Qwen4-35B-A3B, where only 10 of the 40 layers
+  keep keys and values, runs 4 and was tested at 4.
+- Qwen4-35B-A3B: the CPU experts were only tested on the Ryzen 7 9700X (AVX-512 VBMI) with 32 GB of RAM; the AVX2 and
+  scalar kernels, other core counts, `NGRAM_RAM=1` on a bigger machine and the profile in the container are untested.
+  We haven't run GPQA on it; the quality figures are turboderp's (ProCreations' for the earlier 3.05 bpw quant).
 - Allocator: on gfx1201, PyTorch's expandable segments (`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`) corrupt
   memory. They map memory through HIP's virtual memory API, and after a remap at the same address written data can be
   lost (ROCm/TheRock#8744, pytorch/pytorch#195202). AMD root-caused it on 2026-10-13 in the `amdgpu` kernel driver, not
@@ -927,13 +1297,14 @@ projections at ~25%. A token takes ~1,250-1,450 kernel launches.
 ```
 install.sh, triage.sh
            one-line container installer; diagnostic collector for troubleshooting
-container/ Dockerfile, entrypoint.sh, run.sh, config.yml, config.inkling.yml, README.md (both models)
+container/ Dockerfile, entrypoint.sh, run.sh, config.yml, config.inkling.yml, config.qwen4.yml, README.md (all three models)
 setup/     versions.sh (pinned commits and patch files), lib.sh, rocm.sh, gpu_check.sh, fetch_deps.sh,
            make_venv.sh, requirements*.txt, build_exllamav3.sh, install_tabby.sh, download_models.sh,
            requant_draft.sh, env.sh, regen_patches.sh
-serve/     run_tabby.sh, run_tabby_inkling.sh, run_tabby_long.sh, run_tabby_xl.sh, stop_tabby.sh,
-           config.example.yml, config.inkling.yml, open-webui.md
-patches/   exllamav3-rdna4.patch, features/ (the same as 16 commits), previous/ (0662fac base and PR #423)
+serve/     run_tabby.sh, run_tabby_inkling.sh, run_tabby_qwen4.sh, run_tabby_long.sh, run_tabby_xl.sh, stop_tabby.sh,
+           config.example.yml, config.inkling.yml, config.qwen4.yml, templates/ (qwen4-effort-aliases.jinja),
+           open-webui.md
+patches/   exllamav3-rdna4.patch, features/ (the same as 17 commits), previous/ (0662fac base and PR #423)
 bench/     speed, context, batching, GPQA and kernel tests (bench/README.md)
 kernels/   standalone HIP experiments: WMMA layout probe, HIP graph repro, hand-written attention
 notes/     measurements.md (this file), research-log.md (the working notes), reviews.md (the code reviews)

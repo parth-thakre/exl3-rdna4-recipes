@@ -1,0 +1,110 @@
+# TabbyAPI config for the container's Qwen4-35B-A3B profile (MODEL=qwen4): the same settings as serve/config.qwen4.yml,
+# with the models in /models and the network settings of container/config.yml (all interfaces inside the container, no
+# API key: publish the port on 127.0.0.1 only, or put a gateway with a key in front). container/entrypoint.sh starts
+# serve/run_tabby_qwen4.sh with this file as --config, merged over container/config.yml (tabbyAPI/config.yml in the
+# image); CTX=<n>k, BATCH=<n>, SPLIT=<n>, DRAFT=mtp|none, NGRAM_RAM=0|1 and PINNED=0|1 write a copy with those
+# settings. TabbyAPI applies config.yml, then TABBY_<SECTION>_<FIELD> environment variables, then this file, so such a
+# variable only takes effect for a key this file does not set.
+#
+# The weights don't fit in 16 GB, so 128 of each layer's 256 routed experts stay in system RAM and run on the CPU, and
+# the 20.8 GB 8-bit n-gram embedding table is read from /models as tokens need it: keep it on an SSD. After loading,
+# the server holds about 13,740 MiB of VRAM (13,942 MiB on the card), and the card peaked at 14,790 of 16,304 MiB
+# through a sweep up to 261k tokens with up to 4 requests (host install). That fits a free card or a light desktop
+# (~1 GB in use). Next to a heavier desktop (~1.9 GB), SPLIT=128 doesn't load: SPLIT=144 (12,910 MiB) or SPLIT=160
+# (11,996 MiB) does (-e SPLIT=<n>).
+network:
+  host: 0.0.0.0
+  port: 8096
+  disable_auth: true
+  allowed_origins: []
+  disable_fetch_requests: true
+  api_servers: ["OAI"]
+
+logging:
+  log_prompt: false
+  log_generation_params: false
+  log_requests: false
+  # Don't print the API and admin keys at startup, so server logs can be shared.
+  log_auth_keys: false
+
+model:
+  model_dir: /models
+  # container/run.sh downloads it (setup/download_models.sh qwen4): turboderp/Qwen4-35B-A3B-exl3, branch
+  # 3.65bpw_h5_ng8 at 4e07bf6 (Apache-2.0)
+  model_name: Qwen4-35B-A3B-EXL3-3.65bpw
+  backend: exllamav3
+  # The cache holds 262,144 tokens; one request can use 261,888 of them (a 256-token page less: config.example.yml
+  # says why). Only 10 of the 40 layers keep keys and values (the other 30 are Gated DeltaNet, with a fixed-size
+  # state), a quarter of the cache attention in every layer would need. CTX=<n>k for another size
+  # (MODEL=qwen4 CTX=128k container/run.sh, or -e CTX=128k).
+  max_seq_len: 261888
+  cache_size: 262144
+  # 4-bit keys and values and prefill chunks of 1,024 tokens, as in the other profiles.
+  cache_mode: Q4
+  chunk_size: 1024
+  # Up to 4 requests decode together (agent subagents, parallel tool calls); more wait their turn. They share the
+  # cache_size tokens above: one request can use all 256k, or several split it. BATCH=<n> for another count
+  # (-e BATCH=1).
+  max_batch_size: 4
+  gpu_split_auto: true
+  autosplit_reserve: [768]
+  # Routed experts per MoE layer kept in system RAM and run on the CPU, out of 256. Each 16 more frees about 830-910 MiB
+  # of VRAM and costs some decode speed (one 600-token greedy coding prompt: 147.3 / 131.3 / 120.2 tok/s at 128 / 144 /
+  # 160; four at once: 224.1 / 194.9 / 174.8 combined). With ~1.9 GB of VRAM already in use, 144 and 160 load and pass
+  # and 128 doesn't. Fewer than 128 (SPLIT=96) was only tested on the earlier 3.05 bpw quant; SPLIT=0 doesn't fit in
+  # 16 GB. SPLIT=<n> for another count (-e SPLIT=144).
+  cpu_moe_split_experts: 128
+  # Unpinned (MADV_HUGEPAGE) host arena by default: on stock Linux kernels (shmem_enabled=never, THP=madvise), this gives
+  # the CPU MoE kernels 2 MB hugepages and decodes coding prompts faster than the pinned arena (SPLIT=128, six greedy
+  # coding prompts through the API: 127.3 vs 95.2 tok/s alone, 213.0 vs 172.0 combined for four), and avoids GPU
+  # host-registration / memlock issues inside containers. Set -e PINNED=1 if prefill speed matters more (33k-token
+  # needles prefilled at 1,642-1,849 tok/s against 1,363-1,546 with PINNED=0; +31-34% at 14k-112k on the earlier 3.05
+  # bpw quant) and the runtime allows it.
+  cpu_moe_pinned_arena: false
+  # CPU threads for the offloaded experts (cpu_moe_threads) is left unset on purpose: ExLlamaV3 then uses
+  # EXL3_MOE_CPU_THREADS if set (container/run.sh passes it through), else every physical core but one, which it keeps
+  # for TabbyAPI's own process (7 on an 8-core Ryzen 7 9700X, 5 on a 6-core Ryzen 5).
+  # Whole-layer offload instead of the split above; the two can't be combined, so this keeps one in config.yml out.
+  cpu_moe_offload_layers: 0
+  # The n-gram embedding table (20.8 GB, 8-bit) is read from disk per token. true loads it into system RAM instead,
+  # which needs that much free RAM on top of the experts above (-e NGRAM_RAM=1).
+  ngram_ram: false
+  # The vision tower stays in system RAM and runs from there.
+  vision: true
+  vision_offload: true
+  reasoning: true
+  reasoning_start_token: "<think>"
+  reasoning_end_token: "</think>"
+  tool_format: qwen3_coder
+  # Qwen's template with OpenAI's effort names added (serve/templates/, copied to tabbyAPI/templates/ in the image by
+  # setup/install_tabby.sh). Qwen4's own template takes reasoning_effort xhigh, high, low or off and rejects a request
+  # with any other value; this one also takes medium (as high), max (xhigh), minimal (low) and none (off), which
+  # OpenAI-style clients send. Without the file, TabbyAPI logs a warning and uses the model folder's
+  # chat_template.jinja (the one turboderp's quant ships).
+  prompt_template: qwen4-effort-aliases
+
+draft_model:
+  # RadixArk's DFlash2 drafter for Qwen4-35B-A3B (RadixArk/Qwen4-35B-A3B-Dflash2 at cb9d9b2: 395M parameters, 0.79 GB
+  # in BF16 as published; container/run.sh downloads it into /models/draft). ExLlamaV3 feeds it the collapsed hidden
+  # states of Qwen4's GatedResidual blocks with this recipe's patch (patches/features/0017); without that, greedy coding
+  # prompts accepted about 3.0 tokens per step instead of 4.8 to 5.0 (on the earlier 3.05 bpw quant). Its 5 layers
+  # attend over a 2,048-token sliding window, so its 4-bit cache stays about 2.5 MB at any context. The repo has no
+  # license, so this recipe publishes no EXL3 copy: setup/requant_draft.sh qwen4 makes an 8.0 bpw one on a host install
+  # (about 250 MiB less VRAM).
+  # MODEL=qwen4 DRAFT=mtp container/run.sh (or -e DRAFT=mtp) goes back to the model's own MTP head (draft_mode: mtp,
+  # 2 tokens, no row ceiling), and DRAFT=none turns drafting off (draft_mode: disabled).
+  draft_mode: model
+  draft_model_dir: /models/draft
+  draft_model_name: Qwen4-35B-A3B-DFlash2-bf16
+  draft_cache_mode: Q4
+  # 7 drafted tokens per step (the drafter's block of 8), but at most 16 rows per step over all requests, so two
+  # requests still draft 7 tokens each and four draft 3. Through TabbyAPI on six greedy coding prompts at 256k
+  # (SPLIT=128, PINNED=0, host install): 127.3 tok/s alone, 152.4 combined for two, 180.3 for three and 213.0 for four.
+  # This quant's MTP head is 3-bit (mtp_bits: 3), and DRAFT=mtp was slower alone and with four requests (PINNED=1, one
+  # 600-token prompt: 62.6 vs 95.7 tok/s alone, 137.7 vs 167.1 combined for four; notes/measurements.md).
+  draft_num_tokens: 7
+  draft_max_rows: 16
+
+memory:
+  # The value config.yml sets for Qwen3.8, pinned here so this profile doesn't move with it.
+  sysmem_recurrent_cache: 4096

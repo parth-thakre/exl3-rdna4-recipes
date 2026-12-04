@@ -1,8 +1,8 @@
-From 19bc3580c26cbe837c1c097fcd39c5210bd39463 Mon Sep 17 00:00:00 2001
+From e0ddf43ea8780953d758e0a9b8883085c63485df Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 19:58:30 +0530
-Subject: [PATCH] DFlash2: run on looped targets (Inkling 2 Mini) and honor
- selector_softcap_mode
+Subject: [PATCH 16/17] DFlash2: run on looped targets (Inkling 2 Mini) and
+ honor selector_softcap_mode
 
 Inkling-2-Mini-DFlash2 (inco.ai) counts its target_layer_ids in layer executions of the looped target and ends at
 the final norm's output, as Inkling's own MTP head does, so DFlash2.attach_to refused it ("layer outside the target
@@ -551,6 +551,3 @@ index 00000000..5a80c22c
 +    DFlash2Model.sample_from_state(model, torch.zeros(1, 3, 4), {"dflash2_anchor_ids": torch.tensor([[1]])})
 +    assert not head.params.get("head_raw_logits")
 +    assert model.selector.kwargs == {"vocab_size": 6, "scale": 1.0, "softcap": 0.0}
--- 
-2.56.1
-
