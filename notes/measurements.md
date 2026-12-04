@@ -206,7 +206,7 @@ there, three at once came out above two.
 The [Sybil Solutions recipe kit](https://github.com/sybil-solutions/local-ai-recipe-kit) `PROTOCOL.md` sweep as for
 the earlier quant (`qwen4/sybil_protocol_run.py`), then the unmodified `needle.py` at 139k and 261k tokens, with
 `memwatch.sh` and amdgpu sysfs sampling throughout (`memwatch-full.csv`, `amd_vram_power.csv`). The server loaded the
-`qwen4-effort-aliases` template. The registry gates weren't rerun on this quant. The earlier quant's `PINNED=0` sweep
+`qwen4-effort-aliases` template. Separately, the local-ai registry's `lab.py try --on endpoint` (`f57651e9`) passed all six gates on this quant through unmodified `serve/run_tabby_qwen4.sh` (`ef49df1`, `qwen4-effort-aliases` loaded, `Model loaded in 8.0 s`): speed 61.7 tok/s (tokenizer-counted), 213,582-token context gate 1,624 tok/s (131.5 s, recalled `58213`), reasoning `130`, tools random code `f7536d3c`, 0 failed allocations. The earlier quant's `PINNED=0` sweep
 is alongside:
 
 | | 3.65 bpw, `PINNED=0` (the profile) | 3.05 bpw, `PINNED=0` |

@@ -11,7 +11,7 @@
 #   DRAFT=mtp serve/run_tabby_qwen4.sh           the model's own 3-bit MTP head instead of DFlash2 (no extra download)
 #   DRAFT=none serve/run_tabby_qwen4.sh          no drafting (DRAFT=dflash2 sets the DFlash2 drafter's settings)
 #   NGRAM_RAM=1 serve/run_tabby_qwen4.sh         load the 20.8 GB n-gram table into system RAM (needs 48-64 GB RAM)
-#   PINNED=1 serve/run_tabby_qwen4.sh            pinned host arena (slower decode on stock kernels without shmem THP; faster prefill on 3.05 bpw)
+#   PINNED=1 serve/run_tabby_qwen4.sh            pinned host arena (slower decode on stock kernels without shmem THP; faster prefill)
 #
 # TabbyAPI ignores command-line settings when it is given --config, so settings live in the config file and this
 # script refuses extra arguments. CTX, BATCH, SPLIT, DRAFT, NGRAM_RAM and PINNED work by writing a copy of the config

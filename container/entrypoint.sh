@@ -31,8 +31,9 @@ if [ "${1:-}" = download ]; then
     case ${2:-$MODEL} in
         inkling) exec env MODELS_DIR="$M" DRAFT_DIR="$M/draft" setup/download_models.sh inkling ;;
         qwen4) exec env MODELS_DIR="$M" DRAFT_DIR="$M/draft" setup/download_models.sh qwen4 ;;
+        qwen4-main) exec env MODELS_DIR="$M" DRAFT_DIR="$M/draft" setup/download_models.sh qwen4-main ;;
         qwen) exec env MODELS_DIR="$M" DRAFT_DIR="$M/draft" setup/download_models.sh ;;
-        *) echo "entrypoint: download qwen, download inkling or download qwen4, not download $2" >&2; exit 2 ;;
+        *) echo "entrypoint: download qwen, download inkling, download qwen4 or download qwen4-main, not download $2" >&2; exit 2 ;;
     esac
 fi
 # models_config FILE NAME: prints FILE, a profile's config, which loads the models from /models; with EXL3_MODELS

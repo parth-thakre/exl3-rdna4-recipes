@@ -24,7 +24,7 @@ Speeds are typical for Parth's RX 9070 XT and move with the prompt content and d
 | Decode, prose (sampled) | ~62-67 tok/s (temp 0.7) | 43.5 tok/s in the registry's speed check (temp 0.8; the MTP head: 43.4) | 55.3 tok/s (temp 0.7), 51.5 (temp 0.8) |
 | Prefill | ~1,100-1,350 tok/s at 8k-30k, ~900 tok/s at 128k (~2.5 min for a full 128k prompt) | ~1,765 tok/s at 92k, ~1,670 tok/s at 124k | 1,899-1,951 tok/s from 14k to 112k; a 139k prompt at 1,965 tok/s and a 261k one (195k new) at 1,859 |
 | Tool calling and vision | Both work; vision in system RAM, chats with images decode ~10-25% slower | Both work; vision in system RAM (MemAvailable fell 5.8-7.3 GB), minor 1080p OCR quirk below | Both work; vision in system RAM, next to the CPU experts (MemAvailable fell 11.0-13.3 GB while serving) |
-| Desktop on the same GPU | 96k fits next to a desktop (tested with ~1.9 GB used); 128k needs a free card or a light desktop (~1.1 GB passes, ~1.9 GB fails to load) | Needs a free card at the default; next to a light desktop (~1 GB used), `BATCH=1 CTX=64k` or `DRAFT=mtp BATCH=1` fits; ~1.9 GB doesn't fit | 256k with 4 requests fits a free card or a light desktop (~1 GB); next to ~1.9 GB, `SPLIT=144` or `SPLIT=160` (both tested with `PINNED=0`) |
+| Desktop on the same GPU | 96k fits next to a desktop (tested with ~1.9 GB used); 128k needs a free card or a light desktop (~1.1 GB passes, ~1.9 GB fails to load) | Needs a free card at the default; next to a light desktop (~1 GB used), `BATCH=1 CTX=64k` or `DRAFT=mtp BATCH=1` fits; ~1.9 GB doesn't fit | 256k with 4 requests fits a free card (1,000 MiB ballast passed at 33k with `PINNED=1`); next to ~1.9 GB, `SPLIT=144` or `SPLIT=160` (both tested at 33k with `PINNED=0`) |
 
 Quality benchmarks on the three quants:
 

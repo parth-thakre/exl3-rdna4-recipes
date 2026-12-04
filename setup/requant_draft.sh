@@ -19,8 +19,9 @@
 # Qwen4 profile runs that BF16 drafter as published: the repo has no license file or tag, so its requants stay on your
 # machine and this recipe doesn't publish one on Hugging Face. 8.0 bpw is 0.52 GB on disk (6.0 bpw: 0.46 GB) and about
 # 250 MiB less VRAM; point draft_model_name in serve/config.qwen4.yml at the output to use it. On Parth's RX 9070 XT
-# (SPLIT=96, PINNED=1, draft_max_rows=16, 6 greedy coding prompts), 8.0 bpw matched BF16 (100.7 tok/s, 4.92 tokens/step
-# vs BF16's 94.6 and 4.52) while 6.0 bpw dropped to 85.7 tok/s (4.68 tokens/step; notes/measurements.md).
+# (earlier 3.05 bpw quant, SPLIT=96, PINNED=1, draft_max_rows=16, 6 greedy coding prompts), 8.0 bpw matched BF16
+# (100.7 tok/s, 4.92 tokens/step vs BF16's 94.6 and 4.52) while 6.0 bpw dropped to 85.7 tok/s (4.68 tokens/step;
+# notes/measurements.md).
 #
 # Notes:
 # - Upstream exllamav3 dev knows DFlash2DraftModel and skips tokenizer/calibration loading for it, so no target model
