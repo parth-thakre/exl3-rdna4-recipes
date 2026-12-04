@@ -12,7 +12,7 @@ Measured on Parth's RX 9070 XT (Ryzen 7 9700X, 32 GB RAM, Fedora 45, NVMe SSD). 
 
 | Model | Context (shared) / Slots | Code Decode (1× / max) | Prefill | Disk / Host RAM | Desktop on same GPU |
 |---|---|---|---|---|---|
-| **Qwen4-35B-A3B** (`3.65bpw_h5_ng8` + DFlash2 BF16) | **256k** / 4 slots (Q4 KV) | **121–133** / **213** tok/s (4×) | **1,900–1,950** tok/s | 39.6 GB (SSD) / 32 GB | Free card at default (`SPLIT=128`); `SPLIT=144` or `160` next to a ~1.9 GB desktop (tested at 33k) |
+| **Qwen4-35B-A3B** (`3.65bpw_h5_ng8` + DFlash2 BF16) | **256k** / 4 slots (`CTX=1m` for **1M** / 1 slot) | **121–133** / **213** tok/s (4×) | **1,900–1,950** tok/s (1,165 @ 1M) | 39.6 GB (SSD) / 32 GB | Free card at default (`SPLIT=128`); `SPLIT=144` or `160` next to a ~1.9 GB desktop (tested at 33k) |
 | **Qwen3.8-27B** (`SC 3.0 bpw H4` + DFlash2 3.0 bpw) | **96k** (`CTX=128k`) / 3 slots | **~160** / **~195–200** tok/s (3×) | 1,100–1,350 tok/s | 14.3 GB / 16 GB | 96k fits next to a ~1.9 GB desktop; 128k needs a free card or light desktop (~1 GB) |
 | **Inkling 2 Mini** (`sc 3.6 bpw` + DFlash2 8.0 bpw) | **128k** / 3 slots (Q4 KV) | **77–83** / **158–166** tok/s (3×) | 1,670–1,765 tok/s | 13.3 GB / 16 GB | Needs a free card; light desktop (~1 GB) works with `BATCH=1 CTX=64k` or `DRAFT=mtp BATCH=1` |
 
@@ -89,6 +89,7 @@ Serves an OpenAI-compatible API at `http://127.0.0.1:8096/v1` and a web UI at `/
 
 ```bash
 serve/run_tabby_qwen4.sh                 # Default: 256k shared, 4 slots, SPLIT=128, PINNED=0, DFlash2 BF16
+CTX=1m serve/run_tabby_qwen4.sh          # Native 1M context preset (1024k, BATCH=1, SPLIT=240, VISION=0): 1,165 tok/s prefill, 105 tok/s code @ 1M
 SPLIT=160 serve/run_tabby_qwen4.sh       # Sharing the card with a desktop (~1.9 GB): >1.1 GiB VRAM spare at 33k
 SPLIT=144 serve/run_tabby_qwen4.sh       # Sharing the card with a desktop (~1.9 GB): faster, tighter (303 MiB spare at 33k)
 DRAFT=mtp serve/run_tabby_qwen4.sh       # Use built-in 3-bit MTP head (no extra drafter download; slower than DFlash2)
@@ -102,7 +103,8 @@ serve/stop_tabby.sh
 | **VRAM & RAM** | At `SPLIT=128`, the server holds ~13.7 GiB after loading and the card peaks at 14,790 MiB over a 261k sweep (1.48 GiB free of 16,304 MiB, 0 failed allocs). `MemAvailable` fell 13.26 GB (12.35 GiB) with 0 swap growth — plan on **32 GB RAM**. |
 | **DFlash2 drafter** | [RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) BF16 (`cb9d9b2`, 0.79 GB, 2,048-token sliding window → ~2.5 MB Q4 KV at any context). Patch `0017` exports Qwen4's collapsed `GatedResidual` states (lifting output from 3.04 to 4.5–5.0 tokens/step). No license on RadixArk's repo, so we don't publish an EXL3 copy; `setup/requant_draft.sh qwen4` converts to 8.0 bpw locally (~250 MiB less VRAM). |
 | **Effort aliases** | Qwen4's native template only accepts `xhigh`, `high`, `low`, `off`. Our [`serve/templates/qwen4-effort-aliases.jinja`](serve/templates/qwen4-effort-aliases.jinja) (Apache-2.0) adds OpenAI's `medium`→`high`, `max`→`xhigh`, `minimal`→`low`, `none`→`off`. |
-| **Config & overrides** | [`serve/config.qwen4.yml`](serve/config.qwen4.yml) overlays `tabbyAPI/config.yml`; use env vars `CTX`, `BATCH`, `SPLIT`, `DRAFT`, `NGRAM_RAM`, `PINNED` (CLI args are refused because TabbyAPI ignores them with `--config`). |
+| **Native 1M toggle** | `CTX=1m serve/run_tabby_qwen4.sh` (or `MODEL=qwen4 CTX=1m container/run.sh`) switches to the verified 1M preset (`1024k` Q4 KV, `BATCH=1`, `SPLIT=240`, `VISION=0`, 1 GB recurrent cache). On Parth's RX 9070 XT + 32 GB RAM it prefilled **1,026,100 fresh tokens** at **1,165 tok/s** (14m 41s, flat from 64k to 1M), recalled 3/3 buried needles (15%/50%/85% depth), and decoded code at **104.8 tok/s** past 1M with 1.28 GiB VRAM and 6.01 GiB RAM still free. |
+| **Config & overrides** | [`serve/config.qwen4.yml`](serve/config.qwen4.yml) overlays `tabbyAPI/config.yml`; use env vars `CTX` (incl. `1m`), `BATCH`, `SPLIT`, `VISION`, `DRAFT`, `NGRAM_RAM`, `PINNED` (CLI args are refused because TabbyAPI ignores them with `--config`). |
 
 <details>
 <summary><b>Switching to another turboderp branch (2.17–5.13 bpw)</b></summary>

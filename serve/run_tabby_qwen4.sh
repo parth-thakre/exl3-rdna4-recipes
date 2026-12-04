@@ -4,10 +4,12 @@
 # CPU (unpinned MADV_HUGEPAGE), the 20.8 GB n-gram table read from disk. Download the weights first (~39.6 GB with the
 # drafter; keep them on an SSD): setup/download_models.sh qwen4.
 #
-#   serve/run_tabby_qwen4.sh                     http://127.0.0.1:8096/v1
-#   CTX=128k serve/run_tabby_qwen4.sh            another context size (any CTX=<n>k up to 1024k, as with serve/run_tabby.sh)
+#   serve/run_tabby_qwen4.sh                     http://127.0.0.1:8096/v1 (256k shared, 4 slots, SPLIT=128)
+#   CTX=1m serve/run_tabby_qwen4.sh              native 1M context preset (1024k, BATCH=1, SPLIT=240, VISION=0, 1 GB recurrent cache)
+#   CTX=128k serve/run_tabby_qwen4.sh            another context size (any CTX=<n>k up to 1024k, or CTX=1m)
 #   BATCH=1 serve/run_tabby_qwen4.sh             one request at a time (1 to 64)
 #   SPLIT=160 serve/run_tabby_qwen4.sh           experts per layer on the CPU (0-255, default 128): more frees VRAM (144/160 for a desktop)
+#   VISION=0 serve/run_tabby_qwen4.sh            disable the vision tower (saves host RAM; default on, off in CTX=1m)
 #   DRAFT=mtp serve/run_tabby_qwen4.sh           the model's own 3-bit MTP head instead of DFlash2 (no extra download)
 #   DRAFT=none serve/run_tabby_qwen4.sh          no drafting (DRAFT=dflash2 sets the DFlash2 drafter's settings)
 #   NGRAM_RAM=1 serve/run_tabby_qwen4.sh         load the 20.8 GB n-gram table into system RAM (needs 48-64 GB RAM)
@@ -22,17 +24,26 @@ CONFIG=${QWEN4_CONFIG:-$ROOT/serve/config.qwen4.yml}
 TABBY_TREE=${TABBY_TREE:-${TABBY_DIR:-$ROOT/tabbyAPI}}
 die() { echo "run_tabby_qwen4.sh: $*" >&2; exit 1; }
 if [ $# -gt 0 ]; then
-    echo "run_tabby_qwen4.sh: TabbyAPI ignores command-line settings with --config; edit $CONFIG (or set CTX / BATCH / SPLIT / DRAFT / NGRAM_RAM / PINNED)" >&2
+    echo "run_tabby_qwen4.sh: TabbyAPI ignores command-line settings with --config; edit $CONFIG (or set CTX / BATCH / SPLIT / VISION / DRAFT / NGRAM_RAM / PINNED)" >&2
     exit 2
 fi
 [ -f "$CONFIG" ] || die "no config at $CONFIG"
 # Absolute, because run_tabby.sh changes into the TabbyAPI checkout before TabbyAPI reads it
 CONFIG=$(realpath "$CONFIG") || die "can't resolve $CONFIG"
-edits=() tag=
+edits=() tag= sysmem_rec=
+# CTX=1m: tested 1M native-context preset (1024k Q4 KV, 1 slot, 240/256 experts on CPU, vision off, 1 GB recurrent cache).
+# Explicit BATCH / SPLIT / VISION still override the preset.
+if [ "${CTX:-}" = 1m ] || [ "${CTX:-}" = 1M ]; then
+    CTX=1024k
+    BATCH=${BATCH:-1}
+    SPLIT=${SPLIT:-240}
+    VISION=${VISION:-0}
+    sysmem_rec=1024
+fi
 if [ -n "${CTX:-}" ]; then
     # At most 4 digits before comparing, so a long number can't overflow the test; 1024k is the model's native context
     [[ $CTX =~ ^[1-9][0-9]{0,3}[kK]$ ]] && k=${CTX%[kK]} && [ "$k" -ge 4 ] && [ "$k" -le 1024 ] ||
-        die "CTX should look like 128k or 256k (4k to 1024k, with the k), not $CTX"
+        die "CTX should look like 128k, 256k or 1m (4k to 1024k, with the k, or 1m), not $CTX"
     grep -Eq '^  max_seq_len: [0-9]+$' "$CONFIG" && grep -Eq '^  cache_size: [0-9]+$' "$CONFIG" ||
         die "$CONFIG has no max_seq_len / cache_size lines to change for CTX"
     # max_seq_len one 256-token page under cache_size, as in serve/run_tabby.sh
@@ -96,6 +107,20 @@ case ${PINNED:-} in
         tag+=".pinned$PINNED" ;;
     *) die "PINNED should be 1 (pinned memory for the CPU experts) or 0 (pageable), not $PINNED" ;;
 esac
+case ${VISION:-} in
+    '') ;;
+    0 | 1)
+        grep -Eq '^  vision: (true|false)$' "$CONFIG" ||
+            die "$CONFIG has no vision line to change for VISION"
+        val=false; [ "$VISION" = 1 ] && val=true
+        edits+=(-e "s/^  vision: (true|false)$/  vision: $val/")
+        tag+=".vis$VISION" ;;
+    *) die "VISION should be 1 (vision tower on) or 0 (off), not $VISION" ;;
+esac
+if [ -n "$sysmem_rec" ]; then
+    grep -Eq '^  sysmem_recurrent_cache: [0-9]+$' "$CONFIG" &&
+        edits+=(-e "s/^  sysmem_recurrent_cache: [0-9]+$/  sysmem_recurrent_cache: $sysmem_rec/")
+fi
 
 # Preflight, so a missing piece fails here with the fix rather than minutes into loading. The template:
 # setup/install_tabby.sh copies it into the TabbyAPI checkout (without it, TabbyAPI would fall back to Qwen's own and
@@ -133,7 +158,7 @@ if [ ${#edits[@]} -gt 0 ]; then
     out=$(mktemp "$ROOT/logs/config.qwen4$tag.XXXXXX.yml") || exit 1
     sed -E "${edits[@]}" "$CONFIG" > "$out" || exit 1
     CONFIG=$out
-    echo "run_tabby_qwen4.sh: ${CTX:+context $CTX }${BATCH:+batch $BATCH }${SPLIT:+split $SPLIT }${DRAFT:+draft $DRAFT }${NGRAM_RAM:+ngram_ram $NGRAM_RAM }${PINNED:+pinned $PINNED }($CONFIG)"
+    echo "run_tabby_qwen4.sh: ${CTX:+context $CTX }${BATCH:+batch $BATCH }${SPLIT:+split $SPLIT }${VISION:+vision $VISION }${DRAFT:+draft $DRAFT }${NGRAM_RAM:+ngram_ram $NGRAM_RAM }${PINNED:+pinned $PINNED }($CONFIG)"
 fi
 # TabbyAPI only passes cpu_moe_split_experts to ExLlamaV3 when it isn't 0, which would let an EXL3_MOE_CPU_SPLIT in
 # the environment (setup/env.sh, or passed into the container) split the experts anyway
@@ -142,5 +167,5 @@ grep -q '^  cpu_moe_split_experts: 0$' "$CONFIG" && unset EXL3_MOE_CPU_SPLIT
 [ "${NGRAM_RAM:-}" = 0 ] && unset EXL3_NGRAM_STREAM EXL3_NGRAM_LOCK
 # run_tabby.sh would turn CTX and BATCH into command-line settings, which --config makes TabbyAPI ignore; the others
 # are this script's alone
-unset CTX BATCH SPLIT DRAFT NGRAM_RAM PINNED
+unset CTX BATCH SPLIT VISION DRAFT NGRAM_RAM PINNED
 exec "$ROOT/serve/run_tabby.sh" --config "$CONFIG"

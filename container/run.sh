@@ -69,7 +69,7 @@ esac
 # server that is already running
 bad() { echo "run.sh: $*" >&2; exit 2; }
 if [ "$MODEL" != qwen4 ]; then
-    for v in SPLIT NGRAM_RAM PINNED; do
+    for v in SPLIT NGRAM_RAM PINNED VISION; do
         [ -z "${!v:-}" ] || bad "$v only applies to MODEL=qwen4, not MODEL=$MODEL"
     done
 fi
@@ -82,10 +82,14 @@ case $MODEL:${DRAFT:-} in
     qwen4:*) bad "DRAFT should be mtp, none or dflash2 (the default) for MODEL=qwen4, not $DRAFT" ;;
 esac
 if [ -n "${CTX:-}" ]; then
-    # At most 6 digits before comparing, so a long number can't overflow the test
-    [[ $CTX =~ ^[1-9][0-9]{0,5}[kK]$ ]] && [ "${CTX%[kK]}" -ge 4 ] ||
-        bad "CTX should look like 96k or 128k (at least 4k, with the k), not $CTX"
-    [ "$MODEL" != qwen4 ] || [ "${CTX%[kK]}" -le 1024 ] || bad "CTX for MODEL=qwen4 should be at most 1024k (its native context), not $CTX"
+    if [ "$MODEL" = qwen4 ] && { [ "$CTX" = 1m ] || [ "$CTX" = 1M ]; }; then
+        :
+    else
+        # At most 6 digits before comparing, so a long number can't overflow the test
+        [[ $CTX =~ ^[1-9][0-9]{0,5}[kK]$ ]] && [ "${CTX%[kK]}" -ge 4 ] ||
+            bad "CTX should look like 96k or 128k (at least 4k, with the k; or 1m for MODEL=qwen4), not $CTX"
+        [ "$MODEL" != qwen4 ] || [ "${CTX%[kK]}" -le 1024 ] || bad "CTX for MODEL=qwen4 should be at most 1024k (its native context), not $CTX"
+    fi
 fi
 if [ -n "${BATCH:-}" ]; then
     [[ $BATCH =~ ^[1-9][0-9]{0,1}$ ]] && [ "$BATCH" -le 64 ] || bad "BATCH should be a number of requests from 1 to 64, not $BATCH"
@@ -96,9 +100,10 @@ if [ -n "${SPLIT:-}" ]; then
 fi
 case ${NGRAM_RAM:-} in '' | 0 | 1) ;; *) bad "NGRAM_RAM should be 0 or 1, not $NGRAM_RAM" ;; esac
 case ${PINNED:-} in '' | 0 | 1) ;; *) bad "PINNED should be 0 or 1, not $PINNED" ;; esac
+case ${VISION:-} in '' | 0 | 1) ;; *) bad "VISION should be 0 or 1, not $VISION" ;; esac
 qwen4_args=()
 if [ "$MODEL" = qwen4 ]; then
-    qwen4_args=(${SPLIT:+-e "SPLIT=$SPLIT"} ${NGRAM_RAM:+-e "NGRAM_RAM=$NGRAM_RAM"} ${PINNED:+-e "PINNED=$PINNED"})
+    qwen4_args=(${SPLIT:+-e "SPLIT=$SPLIT"} ${NGRAM_RAM:+-e "NGRAM_RAM=$NGRAM_RAM"} ${PINNED:+-e "PINNED=$PINNED"} ${VISION:+-e "VISION=$VISION"})
 fi
 command -v curl >/dev/null || die "needs curl (to check when the server is up)"
 

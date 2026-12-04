@@ -22,7 +22,7 @@ MODEL=${MODEL:-qwen}
 case $MODEL in qwen|inkling|qwen4) ;; *) echo "entrypoint: MODEL should be qwen, inkling or qwen4, not $MODEL" >&2; exit 2 ;; esac
 # Qwen4's settings, refused elsewhere rather than silently ignored
 if [ "$MODEL" != qwen4 ]; then
-    for v in SPLIT NGRAM_RAM PINNED; do
+    for v in SPLIT NGRAM_RAM PINNED VISION; do
         [ -z "${!v:-}" ] || { echo "entrypoint: $v only applies to MODEL=qwen4, not MODEL=$MODEL" >&2; exit 2; }
     done
 fi

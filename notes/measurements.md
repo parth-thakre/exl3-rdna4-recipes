@@ -226,6 +226,24 @@ is alongside:
 MemAvailable fell 12.95 in `memwatch.sh` units over the sweep: 13.26 GB, or 12.35 GiB. The sweep's decode prompts are
 greedy explanations with thinking off, run to their end, so they decode slower than the coding prompts above.
 
+#### Native 1M context climb (`CTX=1m`, `SPLIT=240`, `PINNED=0`, `BATCH=1`, `VISION=0`)
+
+`qwen4/climb_1m.py` with `qwen4/config-1m-q4.yml` (`cache_size: 1048576`, `max_seq_len: 1048320`, `cache_mode: Q4`,
+fp16 QSA indexer planes, `cpu_moe_split_experts: 240`, `cpu_moe_pinned_arena: false`, `vision: false`,
+`sysmem_recurrent_cache: 1024`, DFlash2 BF16; exposed as the `CTX=1m` toggle in `serve/run_tabby_qwen4.sh` and
+`container/run.sh`). Fresh non-cached filler on every rung, 3 buried needles per rung (15%, 50%, 85% depth) + 320-token
+greedy Python decode (`qwen4/logs/climb_1m_results.json`). Loaded in 12.0 s (`14,492 MiB` VRAM, `9.19 GiB` MemAvailable):
+
+| rung | prompt tokens | TTFT | prefill | decode (320 tok Python) | needles (15% / 50% / 85%) | peak card VRAM | min `MemAvailable` |
+|---|---:|---:|---:|---:|---|---:|---:|
+| 64k | 65,255 | 55.9 s | 1,167.0 tok/s | 120.4 tok/s | 3/3 PASS | 14,964 MiB | 6.72 GiB |
+| 256k | 262,556 | 221.7 s | 1,184.5 tok/s | 102.0 tok/s | 3/3 PASS | 14,988 MiB | 6.30 GiB |
+| 512k | 524,760 | 442.9 s | 1,184.8 tok/s | 109.3 tok/s | 3/3 PASS | 14,988 MiB | 6.21 GiB |
+| **1M** | **1,026,100** | **880.6 s** (14m 41s) | **1,165.3 tok/s** | **104.8 tok/s** (61% draft accept) | **3/3 PASS** (`ALPHA-332145`, `OMEGA-128838`, `ZETA-643704`) | **14,988 MiB** (1.28 GiB free) | **6.01 GiB** |
+
+Prefill stayed flat within 1.7% across the 16× length jump (`1,167` to `1,185` to `1,165 tok/s`), and peak VRAM stayed
+under 15.0 GiB with 6.01 GiB RAM still free on the 32 GB host.
+
 #### `SPLIT` next to a desktop, `PINNED=0`
 
 A process holding 1,900 MiB of VRAM before the server starts (the card read 2,157 MiB used), with 256k and up to 4

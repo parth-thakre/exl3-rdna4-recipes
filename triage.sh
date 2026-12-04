@@ -129,7 +129,7 @@ collect() {
             img=$($ct inspect --format '{{.Image}}' exl3-rdna4 2>/dev/null) && id=${img#sha256:} &&
                 echo "  image: $($ct image inspect --format '{{join .RepoDigests " "}}' "$img" 2>/dev/null) (id ${id:0:12})"
             $ct inspect --format '{{range .Config.Env}}{{println .}}{{end}}' exl3-rdna4 2>/dev/null |
-                grep -E '^((MODEL|CTX|BATCH|DRAFT|SPLIT|NGRAM_RAM|PINNED)=|EXL3_|AMD_|HIP_|ROCR_)' | sed 's/^/  env: /'
+                grep -E '^((MODEL|CTX|BATCH|DRAFT|SPLIT|NGRAM_RAM|PINNED|VISION)=|EXL3_|AMD_|HIP_|ROCR_)' | sed 's/^/  env: /'
         else
             echo "$ct: not installed"
         fi
