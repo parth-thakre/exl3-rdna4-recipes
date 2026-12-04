@@ -158,7 +158,7 @@ if [ ${#edits[@]} -gt 0 ]; then
     out=$(mktemp "$ROOT/logs/config.qwen4$tag.XXXXXX.yml") || exit 1
     sed -E "${edits[@]}" "$CONFIG" > "$out" || exit 1
     CONFIG=$out
-    echo "run_tabby_qwen4.sh: ${CTX:+context $CTX }${BATCH:+batch $BATCH }${SPLIT:+split $SPLIT }${VISION:+vision $VISION }${DRAFT:+draft $DRAFT }${NGRAM_RAM:+ngram_ram $NGRAM_RAM }${PINNED:+pinned $PINNED }($CONFIG)"
+    echo "run_tabby_qwen4.sh: ${CTX:+context $CTX }${BATCH:+batch $BATCH }${SPLIT:+split $SPLIT }${VISION:+vision $VISION }${sysmem_rec:+recurrent_cache $sysmem_rec }${DRAFT:+draft $DRAFT }${NGRAM_RAM:+ngram_ram $NGRAM_RAM }${PINNED:+pinned $PINNED }($CONFIG)"
 fi
 # TabbyAPI only passes cpu_moe_split_experts to ExLlamaV3 when it isn't 0, which would let an EXL3_MOE_CPU_SPLIT in
 # the environment (setup/env.sh, or passed into the container) split the experts anyway

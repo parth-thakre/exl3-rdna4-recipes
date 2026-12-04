@@ -1,10 +1,11 @@
-# TabbyAPI config for the container's Qwen4-35B-A3B profile (MODEL=qwen4): the same settings as serve/config.qwen4.yml,
-# with the models in /models and the network settings of container/config.yml (all interfaces inside the container, no
-# API key: publish the port on 127.0.0.1 only, or put a gateway with a key in front). container/entrypoint.sh starts
-# serve/run_tabby_qwen4.sh with this file as --config, merged over container/config.yml (tabbyAPI/config.yml in the
-# image); CTX=<n>k, BATCH=<n>, SPLIT=<n>, DRAFT=mtp|none, NGRAM_RAM=0|1 and PINNED=0|1 write a copy with those
-# settings. TabbyAPI applies config.yml, then TABBY_<SECTION>_<FIELD> environment variables, then this file, so such a
-# variable only takes effect for a key this file does not set.
+# TabbyAPI config for the container's default Qwen4-35B-A3B profile (MODEL=qwen4): the same settings as
+# serve/config.qwen4.yml, with the models in /models and the network settings of container/config.yml (all interfaces
+# inside the container, no API key: publish the port on 127.0.0.1 only, or put a gateway with a key in front).
+# container/entrypoint.sh starts serve/run_tabby_qwen4.sh with this file as --config, merged over container/config.yml
+# (tabbyAPI/config.yml in the image); CTX=<n>k (or CTX=1m), BATCH=<n>, SPLIT=<n>, VISION=0|1, DRAFT=mtp|none,
+# NGRAM_RAM=0|1 and PINNED=0|1 write a copy with those settings. TabbyAPI applies config.yml, then
+# TABBY_<SECTION>_<FIELD> environment variables, then this file, so such a variable only takes effect for a key this
+# file does not set.
 #
 # The weights don't fit in 16 GB, so 128 of each layer's 256 routed experts stay in system RAM and run on the CPU, and
 # the 20.8 GB 8-bit n-gram embedding table is read from /models as tokens need it: keep it on an SSD. After loading,
@@ -35,8 +36,8 @@ model:
   backend: exllamav3
   # The cache holds 262,144 tokens; one request can use 261,888 of them (a 256-token page less: config.example.yml
   # says why). Only 10 of the 40 layers keep keys and values (the other 30 are Gated DeltaNet, with a fixed-size
-  # state), a quarter of the cache attention in every layer would need. CTX=<n>k for another size
-  # (MODEL=qwen4 CTX=128k container/run.sh, or -e CTX=128k).
+  # state), a quarter of the cache attention in every layer would need. CTX=<n>k or CTX=1m for another size
+  # (CTX=128k container/run.sh, CTX=1m container/run.sh, or -e CTX=1m).
   max_seq_len: 261888
   cache_size: 262144
   # 4-bit keys and values and prefill chunks of 1,024 tokens, as in the other profiles.
@@ -91,7 +92,7 @@ draft_model:
   # attend over a 2,048-token sliding window, so its 4-bit cache stays about 2.5 MB at any context. The repo has no
   # license, so this recipe publishes no EXL3 copy: setup/requant_draft.sh qwen4 makes an 8.0 bpw one on a host install
   # (about 250 MiB less VRAM).
-  # MODEL=qwen4 DRAFT=mtp container/run.sh (or -e DRAFT=mtp) goes back to the model's own MTP head (draft_mode: mtp,
+  # DRAFT=mtp container/run.sh (or -e DRAFT=mtp) goes back to the model's own MTP head (draft_mode: mtp,
   # 2 tokens, no row ceiling), and DRAFT=none turns drafting off (draft_mode: disabled).
   draft_mode: model
   draft_model_dir: /models/draft

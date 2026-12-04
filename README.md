@@ -3,7 +3,7 @@
 Run **Qwen4-35B-A3B** (`3.65bpw_h5_ng8` + DFlash2) on a single 16 GB AMD RX 9070 XT (or RX 9070, `gfx1201`; only the **9070 XT** has been tested) + 32 GB RAM on Linux as a local OpenAI-compatible server:
 
 - **Default (`256k` daily driver):** 256k shared context, 4 parallel slots, vision & tools on — **127 tok/s** solo / **213 tok/s** (4×) coding, **1,900–1,950 tok/s** prefill.
-- **Native 1M toggle (`CTX=1m`):** full **1,048,576-token** Q4 KV cache on one 16 GB GPU — flat **1,165–1,210 tok/s** prefill across 1M fresh tokens, **104.8 tok/s** code decode, **36.6–41.2 tok/s** prose decode, **0.5 s** cached follow-up TTFT, and **3/3 needles recalled verbatim**, with **1.28 GiB VRAM** and **6.01 GiB RAM** still free.
+- **Native 1M toggle (`CTX=1m`):** full **1,048,576-token** Q4 KV cache on one free 16 GB GPU — flat **1,165–1,210 tok/s** fresh prefill (~14–15 min for 1M tokens), **101.5 tok/s** server (**104.8** client) code decode, **36.6–41.2 tok/s** prose decode, **~0.5 s** server (**1.8–1.9 s** wall) cached-prefix TTFT, and **3/3 needles recalled verbatim**, with **1.28 GiB VRAM** and **6.01 GiB RAM** still free.
 
 Also ships **Qwen3.8-27B** (`MODEL=qwen38`) and **Inkling 2 Mini** (`MODEL=inkling`) profiles for 16 GB RAM machines.
 
@@ -13,30 +13,32 @@ Wraps upstream [ExLlamaV3](https://github.com/turboderp-org/exllamav3) (`ba40190
 
 ## Qwen4-35B-A3B: 256k daily driver or 1M native context
 
-One toggle switches between the 4-slot daily driver and native 1M context. All numbers measured on Parth's RX 9070 XT (Ryzen 7 9700X, 32 GB RAM, Fedora 45, NVMe SSD, host install). Concurrent requests **share** the context window.
+One toggle switches between the 4-slot daily driver and native 1M context. Measured on Parth's RX 9070 XT (Ryzen 7 9700X with `avx512-vbmi` + DDR5, 32 GB RAM, Fedora 45, NVMe SSD, host install). Concurrent requests **share** the context window.
 
-| Mode | Command | Context / Slots | Code Decode | Prose Decode | Prefill | Peak VRAM / Host RAM |
+| Mode | Command | Context / Slots | Code Decode | Prose Decode | Prefill | Peak VRAM / Host RAM (32 GB) |
 |---|---|---|---|---|---|---|
-| **256k default** | `serve/run_tabby_qwen4.sh` | **256k** (shared) / 4 slots, vision on, `SPLIT=128` | **127.3** tok/s (1×) / **213.0** (4×) | **51.5–55.3** tok/s (`T=0.8`/`0.7`) | **1,900–1,950** tok/s | 14,790 MiB (1.48 GiB free) / 13.3 GB drop |
-| **1M native** | `CTX=1m serve/run_tabby_qwen4.sh` | **1,048,576** (1M) / 1 slot, `VISION=0`, `SPLIT=240` | **104.8** tok/s past 1M | **36.6–37.0** sampled / **41.2** greedy past 1M | **1,165–1,210** tok/s (flat to 1M) | 14,988 MiB (1.28 GiB free) / 6.01 GiB RAM free |
+| **256k default** | `serve/run_tabby_qwen4.sh` | **256k** (shared) / 4 slots, vision on, `SPLIT=128` | **127.3** (1×) / **213.0** tok/s (4×) | **51.5–55.3** tok/s (`T=0.8`/`0.7`) | **1,900–1,950** tok/s | 14,790 MiB (1.48 GiB free) / 12.35 GiB drop |
+| **1M native** | `CTX=1m serve/run_tabby_qwen4.sh` | **1,048,576** (1M) / 1 slot, `VISION=0`, `SPLIT=240` | **101.5** server (**104.8** client) past 1M | **36.6–37.0** sampled / **41.2** greedy past 1M | **1,165–1,210** tok/s (flat to 1M) | 14,988 MiB (1.28 GiB free) / 6.01 GiB free |
 
 ### Verified 1M native context scaling (`CTX=1m`)
 
-Because Qwen4 uses sparse/recurrent layers (30 Gated DeltaNet + 10 sparse attention layers with Q4 KV + fp16 QSA indexer) and DFlash2 uses a 2,048-token sliding window (~2.5 MB KV at any length), **neither prefill nor decode falls off a cliff at 1M tokens**:
+Measured across two host runs on the same `CTX=1m` config (`1024k` Q4 KV, `BATCH=1`, `SPLIT=240`, `VISION=0`, `sysmem_recurrent_cache: 1024`) — one synthetic needle/code climb per rung, plus 500-token literary prose at short, 64k, and 1M depths. Both prefill and decode stayed flat from 64k to >1M tokens:
 
-| Depth | Fresh Prefill | Cached Follow-up TTFT | Code Decode (greedy) | Prose Decode (`T=0.7`/`0.8` / greedy) | Needles (15% / 50% / 85%) | Peak Card VRAM | Min Free RAM |
-|---|---:|---:|---:|---:|---|---:|---:|
-| Short (~70 tok) | — | 0.31 s | — | 34.8–38.7 / 41.9 tok/s | — | — | — |
-| 64k (~65k tok) | 1,167–1,302 tok/s (50–56 s) | 0.36 s | 120.4 tok/s | 39.9–40.3 tok/s | 3/3 PASS | 14,964 MiB | 6.72 GiB |
-| 256k (262.6k tok) | 1,185 tok/s (3m 42s) | — | 102.0 tok/s | — | 3/3 PASS | 14,988 MiB | 6.30 GiB |
-| 512k (524.8k tok) | 1,185 tok/s (7m 23s) | — | 109.3 tok/s | — | 3/3 PASS | 14,988 MiB | 6.21 GiB |
-| **1M (1,023–1,026k tok)** | **1,165–1,210 tok/s** (~14–15m) | **0.52–0.53 s** (1.8–1.9 s wall) | **104.8 tok/s** (61% accept) | **36.6–37.0 / 41.2 tok/s** | **3/3 PASS** verbatim | **14,988 MiB** | **6.01 GiB** |
+| Depth | Fresh Prefill | Cached-Prefix TTFT (server / wall) | Code Decode (server / client) | Prose Decode (`T=0.7`/`0.8` / greedy) | Needles (15% / 50% / 85%) |
+|---|---:|---:|---:|---:|---|
+| Short (~70 tok) | — *(0.31 s uncached)* | — | — | 34.8–38.7 / 41.9 tok/s | — |
+| 64k (~65k tok) | 1,167–1,302 tok/s (50–56 s) | 0.36 s / 0.64 s | 110.3 / 120.4 tok/s | 39.9–40.3 / — tok/s | 3/3 PASS |
+| 256k (262.6k tok) | 1,185 tok/s (3m 42s) | — | 112.2 / 102.0 tok/s | — | 3/3 PASS |
+| 512k (524.8k tok) | 1,185 tok/s (7m 23s) | — | 105.6 / 109.3 tok/s | — | 3/3 PASS |
+| **1M (1,023–1,026k tok)** | **1,165–1,210 tok/s** (~14–15m) | **0.52–0.53 s / 1.83–1.90 s** | **101.5 / 104.8 tok/s** (61% accept) | **36.6–37.0 / 41.2 tok/s** | **3/3 PASS** verbatim |
 
-> That fits on a single 16 GB consumer GPU + 32 GB system RAM with zero OOMs, zero swap growth, and ~0.5 s server TTFT on cached multi-turn follow-ups past 1,023,000 tokens. Full logs and per-run breakdowns are in [`notes/measurements.md`](notes/measurements.md#native-1m-context-climb-ctx1m-split240-pinned0-batch1-vision0).
+> **1M practical notes:** Peak card VRAM stayed at **14,988 MiB** (1.28 GiB free of 16,304 MiB, zero OOMs) with **6.01 GiB RAM** still free on 32 GB. `CTX=1m` **needs a free GPU** (tested from 57 MiB idle — won't fit alongside a ~1.9 GB desktop), disables vision (`VISION=0`; `VISION=1` and `BATCH>1` at 1M are untested), forces `sysmem_recurrent_cache: 1024`, takes ~14–15 minutes for the first uncached 1M prefill, and decodes slower than the 256k default (101.5–104.8 vs 127.3 tok/s code; ~37 vs ~52 tok/s prose) because 240/256 experts run on CPU. Cached-prefix TTFT measures re-sending the ~1.02M cached prefix with 249–254 new tokens; needles are one synthetic run per rung, not a quality benchmark. Full tables: [`notes/measurements.md`](notes/measurements.md#native-1m-context-climb-ctx1m-split240-pinned0-batch1-vision0).
 
 ---
 
 ## Quick start
+
+> **Default profile change:** `setup/download_models.sh`, `install.sh`, and `container/run.sh` now default to **Qwen4-35B-A3B** (~39.6 GB download, 32 GB RAM, SSD) instead of Qwen3.8-27B. Existing Qwen3.8 users can pass `MODEL=qwen38` (or `MODEL=qwen`) / `setup/download_models.sh qwen38`.
 
 ### Option A: Host install (recommended — tested for all profiles including 1M)
 
@@ -66,7 +68,7 @@ Serve Qwen4 (256k daily driver, or 1M native context):
 
 ```bash
 serve/run_tabby_qwen4.sh            # Default: 256k shared, 4 slots, vision on, SPLIT=128
-CTX=1m serve/run_tabby_qwen4.sh     # Native 1M context preset (1024k, 1 slot, SPLIT=240, VISION=0)
+CTX=1m serve/run_tabby_qwen4.sh     # Native 1M preset (1024k, 1 slot, SPLIT=240, VISION=0; needs a free card)
 SPLIT=160 serve/run_tabby_qwen4.sh  # Sharing the GPU with a ~1.9 GB desktop (>1.1 GiB VRAM spare at 33k)
 serve/stop_tabby.sh
 ```
@@ -75,7 +77,7 @@ serve/stop_tabby.sh
 
 ### Option B: Container (any Linux distro — no host ROCm or Python needed)
 
-Needs Docker or Podman and the in-kernel `amdgpu` driver. Tested with rootless Podman on Fedora for Qwen3.8 and Inkling 2 Mini (Docker/Omarchy supported, not yet tested; Qwen4 in the container is not yet smoke-tested on-host, and `CTX=1m` / `VISION` / Qwen4-as-default need the `:latest` image rebuilt after this commit — `container/run.sh` checks and pulls automatically).
+Needs Docker or Podman and the in-kernel `amdgpu` driver. Tested with rootless Podman on Fedora for Qwen3.8 and Inkling 2 Mini; Docker/Omarchy is supported but untested. **Note:** the Qwen4 container profile has not been smoke-tested on-host yet, and `CTX=1m` / `VISION` / Qwen4-as-default require a GHCR `:latest` image built with those features (`container/run.sh` checks the image and pulls automatically; use Option A above if you want the verified host install right away).
 
 ```bash
 # One-liner: clones into ~/.local/share/exl3-rdna4-recipe, downloads weights into ~/.cache/exl3-rdna4/models
@@ -88,7 +90,7 @@ Or clone first and run `container/run.sh`:
 ```bash
 git clone https://github.com/parth-thakre/exl3-rdna4-recipes && cd exl3-rdna4-recipes
 container/run.sh                       # Qwen4-35B-A3B (256k shared, 4 slots; add SPLIT=160 next to a desktop)
-CTX=1m container/run.sh                # Qwen4-35B-A3B native 1M context preset (1024k, 1 slot, SPLIT=240, VISION=0)
+CTX=1m container/run.sh                # Qwen4-35B-A3B native 1M preset (1024k, 1 slot, SPLIT=240, VISION=0; needs a free card)
 MODEL=qwen38 container/run.sh          # Qwen3.8-27B (16 GB RAM; 96k default, CTX=128k optional; alias: MODEL=qwen)
 MODEL=inkling container/run.sh         # Inkling 2 Mini (16 GB RAM; 128k)
 container/run.sh stop
@@ -102,7 +104,7 @@ Serves an OpenAI-compatible API at `http://127.0.0.1:8096/v1` and a web UI at `/
 
 ```bash
 serve/run_tabby_qwen4.sh                 # Default: 256k shared, 4 slots, SPLIT=128, VISION=1, PINNED=0, DFlash2 BF16
-CTX=1m serve/run_tabby_qwen4.sh          # Native 1M preset (1024k, BATCH=1, SPLIT=240, VISION=0, 1 GB recurrent cache)
+CTX=1m serve/run_tabby_qwen4.sh          # Native 1M preset (1024k, BATCH=1, SPLIT=240, VISION=0, 1 GB recurrent cache; free card)
 SPLIT=160 serve/run_tabby_qwen4.sh       # Sharing GPU with a ~1.9 GB desktop: >1.1 GiB VRAM spare at 33k
 SPLIT=144 serve/run_tabby_qwen4.sh       # Sharing GPU with a ~1.9 GB desktop: faster, tighter (303 MiB spare at 33k)
 VISION=0 serve/run_tabby_qwen4.sh        # Disable vision tower to save host RAM
@@ -113,16 +115,16 @@ PINNED=1 serve/run_tabby_qwen4.sh        # Pinned expert arena: faster prefill, 
 | Detail | Notes |
 |---|---|
 | **Weights** | [turboderp/Qwen4-35B-A3B-exl3](https://huggingface.co/turboderp/Qwen4-35B-A3B-exl3) `3.65bpw_h5_ng8` (`4e07bf6`, Apache-2.0, KLD 0.0630, PPL 1.4871 vs BF16 1.43985). Keep on an **SSD** — the 20.8 GB 8-bit n-gram table streams from disk (`NGRAM_RAM=1` didn't load on 32 GB; 48–64 GB estimated, untested). |
-| **VRAM & RAM** | At `SPLIT=128` (256k), the server holds ~13.7 GiB and peaks at 14,790 MiB over a 261k sweep (1.48 GiB free of 16,304 MiB, 0 failed allocs); `MemAvailable` fell 13.26 GB (12.35 GiB) with 0 swap growth. At `CTX=1m` (`SPLIT=240`), peak VRAM is 14,988 MiB (1.28 GiB free) with 6.01 GiB RAM still free. Plan on **32 GB RAM**. |
-| **DFlash2 drafter** | [RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) BF16 (`cb9d9b2`, 0.79 GB, 2,048-token sliding window → ~2.5 MB Q4 KV at any context). Patch `0017` exports Qwen4's collapsed `GatedResidual` states (lifting output from 3.04 to 4.5–5.0 tokens/step). No license on RadixArk's repo, so we don't publish an EXL3 copy; `setup/requant_draft.sh qwen4` converts to 8.0 bpw locally (~250 MiB less VRAM). |
+| **VRAM, RAM & CPU** | At `SPLIT=128` (256k), the server holds 13,738 MiB (~13.4 GiB) and peaks at 14,790 MiB over a 261k sweep (1.48 GiB free of 16,304 MiB, 0 failed allocs); `MemAvailable` fell 13.26 GB (12.35 GiB) with 0 swap growth. At `CTX=1m` (`SPLIT=240`), peak VRAM is 14,988 MiB (1.28 GiB free, needs a free card) with 6.01 GiB RAM still free. Plan on **32 GB RAM**. CPU-split experts (128/256 at 256k, 240/256 at 1M) were measured on a Zen 5 Ryzen 7 9700X (`avx512-vbmi`, 7 threads, DDR5); AVX2 / DDR4 hosts will decode slower. |
+| **DFlash2 drafter** | [RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) BF16 (`cb9d9b2`, 0.79 GB, 2,048-token sliding window). Patch `0017` exports Qwen4's collapsed `GatedResidual` states (lifting output from 3.04 to 4.5–5.0 tokens/step on the 3.05 bpw A/B). No license on RadixArk's repo, so we don't publish an EXL3 copy; `setup/requant_draft.sh qwen4` converts to 8.0 bpw locally (~250 MiB less VRAM). |
 | **Effort aliases** | Qwen4's native template only accepts `xhigh`, `high`, `low`, `off`. Our [`serve/templates/qwen4-effort-aliases.jinja`](serve/templates/qwen4-effort-aliases.jinja) (Apache-2.0) adds OpenAI's `medium`→`high`, `max`→`xhigh`, `minimal`→`low`, `none`→`off`. |
-| **Config & overrides** | [`serve/config.qwen4.yml`](serve/config.qwen4.yml) overlays `tabbyAPI/config.yml`; use env vars `CTX` (`4k`–`1024k` or `1m`), `BATCH`, `SPLIT`, `VISION`, `DRAFT`, `NGRAM_RAM`, `PINNED` (explicit `BATCH`/`SPLIT`/`VISION` also override `CTX=1m`; CLI args are refused because TabbyAPI ignores them with `--config`). |
+| **Config & overrides** | [`serve/config.qwen4.yml`](serve/config.qwen4.yml) overlays `tabbyAPI/config.yml`; use env vars `CTX` (`4k`–`1024k` or `1m`), `BATCH`, `SPLIT`, `VISION`, `DRAFT`, `NGRAM_RAM`, `PINNED` (explicit `BATCH`/`SPLIT`/`VISION` also override `CTX=1m`, while `CTX=1m` always sets `sysmem_recurrent_cache: 1024`; CLI args are refused because TabbyAPI ignores them with `--config`). |
 
 <details>
 <summary><b>Switching to another turboderp quant branch (2.17–5.13 bpw)</b></summary>
 
 1. In `setup/download_models.sh` (`qwen4()`), update `QWEN4_REV` and pick a **new** `QWEN4_DIR` folder name so shards never mix.
-2. Update `model_name` in `serve/config.qwen4.yml` and `container/config.qwen4.yml`, and `want=` / `q4=` / `.download-complete` in `container/run.sh` and `container/entrypoint.sh`.
+2. Update `model_name` in `serve/config.qwen4.yml` and `container/config.qwen4.yml`, `has_qwen4` / `want=` / `q4=` / `.download-complete` in `container/run.sh`, and the missing-file check in `container/entrypoint.sh`.
 3. Verify the branch's `config.json` has `"codebook": "mul1"` (CPU-split experts require `mul1`).
 
 </details>
@@ -131,13 +133,13 @@ Full Qwen4 numbers (6/6 registry proof, 261k sweep, 1M climb + prose, needles, v
 
 ---
 
-## Other profiles (for 16 GB RAM machines)
+## All profiles (including 16 GB RAM options)
 
 If you have 16 GB host RAM, want a smaller download, or want maximum single-stream coding speed, the repo also includes two 100%-on-GPU profiles (all three support tool calling and vision, with the vision tower in system RAM):
 
 | Model | Context (shared) / Slots | Code Decode (1× / max) | Prefill | Disk / Host RAM | Desktop on same GPU |
 |---|---|---|---|---|---|
-| **Qwen4-35B-A3B** *(default)* | **256k** / 4 slots (`CTX=1m`: **1M** / 1 slot) | **121–133** / **213** tok/s (4×) | **1,900–1,950** tok/s (1,165–1,210 @ 1M) | 39.6 GB (SSD) / 32 GB | Free card at default (`SPLIT=128`); `SPLIT=144`/`160` next to a ~1.9 GB desktop (tested at 33k) |
+| **Qwen4-35B-A3B** *(default)* | **256k** / 4 slots (`CTX=1m`: **1M** / 1 slot) | **121–133** / **213** tok/s (4×) | **1,900–1,950** tok/s (1,165–1,210 @ 1M) | 39.6 GB (SSD) / 32 GB | Free card at default (`SPLIT=128`) and `CTX=1m`; `SPLIT=144`/`160` next to a ~1.9 GB desktop at 256k (tested at 33k) |
 | **Qwen3.8-27B** (`MODEL=qwen38`) | **96k** (`CTX=128k`) / 3 slots | **~160** / **~195–200** tok/s (3×) | 1,100–1,350 tok/s | 14.3 GB / 16 GB | 96k fits next to a ~1.9 GB desktop; 128k needs a free card or light desktop (~1 GB) |
 | **Inkling 2 Mini** (`MODEL=inkling`) | **128k** / 3 slots (Q4 KV) | **77–83** / **158–166** tok/s (3×) | 1,670–1,765 tok/s | 13.3 GB / 16 GB | Needs a free card; light desktop (~1 GB) works with `BATCH=1 CTX=64k` or `DRAFT=mtp BATCH=1` |
 
@@ -239,6 +241,6 @@ When opening an issue, attach `./triage.sh --print` (plus `sudo journalctl -k -b
 - DFlash2 by [z-lab](https://github.com/z-lab/dflash) / [inco.ai](https://inco.ai/blog/dflash2/): [Qwen3.8-27B-DFlash2](https://huggingface.co/incoai/Qwen3.8-27B-DFlash2) and [Inkling-2-Mini-DFlash2](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2) (Apache-2.0).
 - [Mia's AI Lab](https://github.com/MiaAI-Lab) (original Nvidia one-click recipe and first 5.0 bpw DFlash2 quant), Rafa ([@rafatxf](https://github.com/rafatxf), optional PR #423), TensorFold & HermiG (DeltaNet replay #489), the Qwen team, and Thinking Machines.
 
-Our scripts, configs and docs are MIT ([`LICENSE`](LICENSE)), except [`serve/templates/qwen4-effort-aliases.jinja`](serve/templates/qwen4-effort-aliases.jinja), which is a modified copy of Qwen's chat template under Apache-2.0 ([`serve/templates/LICENSE.qwen4-apache2`](serve/templates/LICENSE.qwen4-apache2)). The patches modify ExLlamaV3 and are under ExLlamaV3's MIT license. Models keep their own licences. Built on Parth's RX 9070 XT (Ryzen 7 9700X, 32 GB RAM, Fedora 45, ROCm 7.2) with Claude Opus 5.5 and Antigravity (Gemini 4 Neon), reviewed with GPT-6.2 Sol, Claude Opus 5.5, Claude Fable 5.2 and GPT-6.2 Astra.
+Our scripts, configs and docs are MIT ([`LICENSE`](LICENSE)), except [`serve/templates/qwen4-effort-aliases.jinja`](serve/templates/qwen4-effort-aliases.jinja), which is a modified copy of Qwen's chat template under Apache-2.0 ([`serve/templates/LICENSE.qwen4-apache2`](serve/templates/LICENSE.qwen4-apache2)). The patches modify ExLlamaV3 and are under ExLlamaV3's MIT license. Models keep their own licences. Built on Parth's RX 9070 XT (Ryzen 7 9700X, 32 GB RAM, Fedora 45, ROCm 7.2) with Claude Opus 5.5 and Antigravity (Gemini 4 Neon), reviewed with GPT-6.2 Sol, Claude Opus 5.5, Claude Sonnet 5.5, Claude Fable 5.2, GPT-6.2 Astra, Gemini 4 Carbon and Gemini 4 Hydrogen.
 
 </details>

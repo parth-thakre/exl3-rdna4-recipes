@@ -31,12 +31,13 @@ set -euo pipefail
 IMAGE=${IMAGE:-ghcr.io/parth-thakre/exl3-rdna4:latest}
 MODELS=${MODELS:-${XDG_CACHE_HOME:-$HOME/.cache}/exl3-rdna4/models}
 PORT=${PORT:-8096}
-MODEL=${MODEL:-qwen4}
+MODEL_RAW=${MODEL:-qwen4}
+MODEL=$MODEL_RAW
 [ "$MODEL" = qwen38 ] && MODEL=qwen
 case $MODEL in
     qwen4 | inkling) CTX=${CTX:-} ;;
     qwen) CTX=${CTX:-96k} ;;
-    *) echo "run.sh: MODEL should be qwen4, qwen38 (or qwen) or inkling, not $MODEL" >&2; exit 2 ;;
+    *) echo "run.sh: MODEL should be qwen4, qwen38 (or qwen) or inkling, not $MODEL_RAW" >&2; exit 2 ;;
 esac
 NAME=exl3-rdna4
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -73,12 +74,12 @@ esac
 bad() { echo "run.sh: $*" >&2; exit 2; }
 if [ "$MODEL" != qwen4 ]; then
     for v in SPLIT NGRAM_RAM PINNED VISION; do
-        [ -z "${!v:-}" ] || bad "$v only applies to MODEL=qwen4, not MODEL=$MODEL"
+        [ -z "${!v:-}" ] || bad "$v only applies to MODEL=qwen4, not MODEL=$MODEL_RAW"
     done
 fi
 case $MODEL:${DRAFT:-} in
     qwen:) ;;
-    qwen:*) bad "DRAFT doesn't apply to MODEL=qwen (it always uses the DFlash2 draft), not DRAFT=$DRAFT" ;;
+    qwen:*) bad "DRAFT doesn't apply to MODEL=$MODEL_RAW (it always uses the DFlash2 draft), not DRAFT=$DRAFT" ;;
     inkling: | inkling:dflash2 | inkling:mtp) ;;
     inkling:*) bad "DRAFT should be mtp or dflash2 (the default) for MODEL=inkling, not $DRAFT" ;;
     qwen4: | qwen4:dflash2 | qwen4:mtp | qwen4:none) ;;
@@ -167,17 +168,30 @@ mkdir -p "$MODELS" || die "can't create $MODELS"
 if [ -d "$MODELS/Qwen3.8-27B-DFlash2-EXL3-3.0bpw" ] && [ ! -e "$MODELS/draft/Qwen3.8-27B-DFlash2-EXL3-3.0bpw" ]; then
     mkdir -p "$MODELS/draft" && mv "$MODELS/Qwen3.8-27B-DFlash2-EXL3-3.0bpw" "$MODELS/draft/" || die "can't move the draft into $MODELS/draft"
 fi
+# Ensure the image is present locally with visible progress before capability probes (which silence stdout/stderr),
+# so a first-run ~17 GB pull isn't hidden and a freshly pulled image isn't pulled twice.
+image_pulled=false
+ensure_image() {
+    if ! "$CT" image inspect "$IMAGE" >/dev/null 2>&1; then
+        echo "pulling $IMAGE (about 17 GB on first use)"
+        "$CT" pull "$IMAGE" || die "couldn't pull $IMAGE"
+        image_pulled=true
+    fi
+}
 if [ "$MODEL" = inkling ]; then
     # Images published before 2026-12-03 know only Qwen: they'd download and serve Qwen whatever MODEL says. Those
     # from 2026-12-03 serve Inkling with its MTP head and don't download the DFlash2 drafter. Pull once if the local
     # image is either.
+    ensure_image
     has_inkling() {
         "$CT" run --rm --entrypoint grep "$IMAGE" -q Inkling-2-Mini-DFlash2 /opt/recipe/container/config.inkling.yml \
             >/dev/null 2>&1
     }
     if ! has_inkling; then
-        echo "the local image predates Inkling's DFlash2 drafter; pulling $IMAGE"
-        "$CT" pull "$IMAGE" || die "couldn't pull $IMAGE"
+        if ! $image_pulled; then
+            echo "the local image predates Inkling's DFlash2 drafter; pulling $IMAGE"
+            "$CT" pull "$IMAGE" || die "couldn't pull $IMAGE"
+        fi
         has_inkling || die "$IMAGE has no Inkling DFlash2 support (container/config.inkling.yml); set IMAGE to a newer build"
     fi
     if [ ! -f "$MODELS/Inkling-2-Mini-EXL3-3.6bpw/.download-complete" ] ||
@@ -186,9 +200,16 @@ if [ "$MODEL" = inkling ]; then
         "$CT" run --rm "${user_args[@]}" -v "$MODELS:/models" "$IMAGE" download inkling || die "the model download failed (rerun to resume)"
     fi
 elif [ "$MODEL" = qwen4 ]; then
+    # Warn early on 16 GB RAM hosts (whether or not weights are already downloaded), since Qwen4 is the default profile.
+    mem_gib=$(awk '$1 == "MemTotal:" {print int($2 / 1048576)}' /proc/meminfo 2>/dev/null || echo)
+    if [ -n "$mem_gib" ] && [ "$mem_gib" -lt 24 ]; then
+        echo "warning: this machine has ${mem_gib} GiB of RAM; Qwen4 keeps half (or 240/256 at CTX=1m) of its routed" \
+             "experts in RAM (~12-16 GiB drop) and was tested on 32 GB. Use MODEL=qwen38 or MODEL=inkling on 16 GB RAM." >&2
+    fi
     # Images published before Qwen4 support refuse MODEL=qwen4, or (before 2026-12-03) ignore it and download and serve
     # Qwen3.8; those from before the 3.65 bpw DFlash2 profile or CTX=1m/VISION support lack those features. Pull once if
-    # the local image is older than what this run asks for.
+    # the local image is missing or older than what this run asks for.
+    ensure_image
     need_1m_flags=false
     if [ "${CTX:-}" = 1m ] || [ "${CTX:-}" = 1M ] || [ -n "${VISION:-}" ]; then need_1m_flags=true; fi
     has_qwen4() {
@@ -199,12 +220,14 @@ elif [ "$MODEL" = qwen4 ]; then
             /opt/recipe/serve/run_tabby_qwen4.sh >/dev/null 2>&1
     }
     if ! has_qwen4; then
-        if $need_1m_flags; then
-            echo "the local image predates Qwen4's CTX=1m / VISION support (or 3.65 bpw DFlash2 profile); pulling $IMAGE"
-        else
-            echo "the local image predates Qwen4-35B-A3B's 3.65 bpw DFlash2 profile; pulling $IMAGE"
+        if ! $image_pulled; then
+            if $need_1m_flags; then
+                echo "the local image predates Qwen4's CTX=1m / VISION support (or 3.65 bpw DFlash2 profile); pulling $IMAGE"
+            else
+                echo "the local image predates Qwen4-35B-A3B's 3.65 bpw DFlash2 profile; pulling $IMAGE"
+            fi
+            "$CT" pull "$IMAGE" || die "couldn't pull $IMAGE"
         fi
-        "$CT" pull "$IMAGE" || die "couldn't pull $IMAGE"
         if ! has_qwen4; then
             if $need_1m_flags; then
                 die "$IMAGE lacks Qwen4 CTX=1m / VISION support (or 3.65 bpw DFlash2); set IMAGE to a newer build"
@@ -217,17 +240,11 @@ elif [ "$MODEL" = qwen4 ]; then
     # weights' config.json and the n-gram table must be there too. The drafter likewise (its pinned revision and
     # config.json), unless DRAFT=mtp or none.
     q4=$MODELS/Qwen4-35B-A3B-EXL3-3.65bpw q4d=$MODELS/draft/Qwen4-35B-A3B-DFlash2-bf16
-    need_q4d=true; [ "${DRAFT:-}" = mtp ] || [ "${DRAFT:-}" = none ] && need_q4d=false
+    need_q4d=true; { [ "${DRAFT:-}" = mtp ] || [ "${DRAFT:-}" = none ]; } && need_q4d=false
     if ! grep -qF turboderp/Qwen4-35B-A3B-exl3@4e07bf6fa3dcf1a1d9cd6d7c0a05e37854e2e493 "$q4/.download-complete" 2>/dev/null ||
        [ ! -f "$q4/config.json" ] || [ ! -f "$q4/ngram_embedding.safetensors" ] ||
        { $need_q4d && { ! grep -qF RadixArk/Qwen4-35B-A3B-Dflash2@cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7 "$q4d/.download-complete" 2>/dev/null ||
                          [ ! -f "$q4d/config.json" ]; }; }; then
-        # Warnings only: the numbers are what the default settings need, and the download resumes if it's cut short
-        mem_gib=$(awk '$1 == "MemTotal:" {print int($2 / 1048576)}' /proc/meminfo 2>/dev/null || echo)
-        if [ -n "$mem_gib" ] && [ "$mem_gib" -lt 24 ]; then
-            echo "warning: this machine has ${mem_gib} GiB of RAM; Qwen4 keeps half of its routed experts in RAM (plus" \
-                 "TabbyAPI, the vision tower and the n-gram page cache: ~13.3 GB MemAvailable drop), and 32 GB is what it was tested with" >&2
-        fi
         free_gb=$(df -BG --output=avail "$MODELS" 2>/dev/null | tail -1 | tr -dc 0-9)
         dl_target=qwen4 dl_size=39.6 dl_desc="Qwen4-35B-A3B and its drafter"
         if ! $need_q4d; then

@@ -20,13 +20,14 @@
 set -euo pipefail
 cd /opt/recipe
 M=${EXL3_MODELS:-/models}
-MODEL=${MODEL:-qwen4}
+MODEL_RAW=${MODEL:-qwen4}
+MODEL=$MODEL_RAW
 [ "$MODEL" = qwen38 ] && MODEL=qwen
-case $MODEL in qwen4|qwen|inkling) ;; *) echo "entrypoint: MODEL should be qwen4, qwen38 (or qwen) or inkling, not $MODEL" >&2; exit 2 ;; esac
+case $MODEL in qwen4|qwen|inkling) ;; *) echo "entrypoint: MODEL should be qwen4, qwen38 (or qwen) or inkling, not $MODEL_RAW" >&2; exit 2 ;; esac
 # Qwen4's settings, refused elsewhere rather than silently ignored
 if [ "$MODEL" != qwen4 ]; then
     for v in SPLIT NGRAM_RAM PINNED VISION; do
-        [ -z "${!v:-}" ] || { echo "entrypoint: $v only applies to MODEL=qwen4, not MODEL=$MODEL" >&2; exit 2; }
+        [ -z "${!v:-}" ] || { echo "entrypoint: $v only applies to MODEL=qwen4, not MODEL=$MODEL_RAW" >&2; exit 2; }
     done
 fi
 if [ "${1:-}" = download ]; then
