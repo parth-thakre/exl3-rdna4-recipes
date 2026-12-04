@@ -1,5 +1,5 @@
 #!/bin/bash
-# Default profile: Qwen3.8-27B EXL3 3.0 bpw + DFlash2 3.0 bpw draft (7 tokens), 96k context (tabbyAPI/config.yml).
+# Qwen3.8-27B profile (and base TabbyAPI runner): Qwen3.8-27B EXL3 3.0 bpw + DFlash2 3.0 bpw draft (7 tokens), 96k context (tabbyAPI/config.yml).
 # CTX=128k serves 128k instead, when nothing else (or only a light desktop, ~1 GB) uses the card; any CTX=<n>k works.
 # The DeltaNet layers verify without a recurrent-state snapshot per draft token and replay only the accepted inputs
 # (about 1 GB less VRAM), which is what fits 128k next to the DFlash2 draft. Upstream does that by default since v1.6.1;

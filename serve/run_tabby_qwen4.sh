@@ -1,8 +1,8 @@
 #!/bin/bash
-# Qwen4 profile: Qwen4-35B-A3B EXL3 3.65 bpw (turboderp 3.65bpw_h5_ng8) with RadixArk's DFlash2 drafter and vision
+# Main profile: Qwen4-35B-A3B EXL3 3.65 bpw (turboderp 3.65bpw_h5_ng8) with RadixArk's DFlash2 drafter and vision
 # (serve/config.qwen4.yml): 256k context, 4-bit cache, up to 4 requests at once, 128 of each layer's 256 experts on the
 # CPU (unpinned MADV_HUGEPAGE), the 20.8 GB n-gram table read from disk. Download the weights first (~39.6 GB with the
-# drafter; keep them on an SSD): setup/download_models.sh qwen4.
+# drafter; keep them on an SSD): setup/download_models.sh (or setup/download_models.sh qwen4).
 #
 #   serve/run_tabby_qwen4.sh                     http://127.0.0.1:8096/v1 (256k shared, 4 slots, SPLIT=128)
 #   CTX=1m serve/run_tabby_qwen4.sh              native 1M context preset (1024k, BATCH=1, SPLIT=240, VISION=0, 1 GB recurrent cache)
@@ -16,8 +16,8 @@
 #   PINNED=1 serve/run_tabby_qwen4.sh            pinned host arena (slower decode on stock kernels without shmem THP; faster prefill)
 #
 # TabbyAPI ignores command-line settings when it is given --config, so settings live in the config file and this
-# script refuses extra arguments. CTX, BATCH, SPLIT, DRAFT, NGRAM_RAM and PINNED work by writing a copy of the config
-# with those values to logs/; unset, they leave the config's value. QWEN4_CONFIG picks another config file (the
+# script refuses extra arguments. CTX, BATCH, SPLIT, VISION, DRAFT, NGRAM_RAM and PINNED work by writing a copy of the
+# config with those values to logs/; unset, they leave the config's value. QWEN4_CONFIG picks another config file (the
 # container uses container/config.qwen4.yml). TABBY_TREE (or TABBY_DIR) is the TabbyAPI checkout, as in run_tabby.sh.
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CONFIG=${QWEN4_CONFIG:-$ROOT/serve/config.qwen4.yml}

@@ -3,10 +3,11 @@
 # the name from before the repo was renamed to exl3-rdna4-recipes, so existing installs update in place) and starts
 # container/run.sh, which downloads the model once and serves http://127.0.0.1:8096/v1.
 #
-#   curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | bash   Qwen3.8-27B (~14 GB)
-#   curl -fsSL .../install.sh | MODEL=inkling bash   Inkling 2 Mini (~13.3 GB with its draft)
-#   curl -fsSL .../install.sh | MODEL=qwen4 bash     Qwen4-35B-A3B (~39.6 GB; 32 GB of RAM, models on an SSD)
-#   curl -fsSL .../install.sh | CTX=128k bash        environment and arguments go to container/run.sh
+#   curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | bash   Qwen4-35B-A3B (~39.6 GB, 256k; 32 GB RAM, SSD)
+#   curl -fsSL .../install.sh | CTX=1m bash          Qwen4-35B-A3B native 1M context preset (1024k, BATCH=1, SPLIT=240, VISION=0)
+#   curl -fsSL .../install.sh | MODEL=qwen38 bash    Qwen3.8-27B (~14.3 GB, 16 GB RAM; alias: MODEL=qwen)
+#   curl -fsSL .../install.sh | MODEL=inkling bash   Inkling 2 Mini (~13.3 GB, 16 GB RAM, 128k)
+#   curl -fsSL .../install.sh | SPLIT=160 bash       environment and arguments go to container/run.sh
 #
 # Rerun it to update the recipe and start the server again. Needs Docker or Podman, curl, and git or tar.
 set -euo pipefail

@@ -244,6 +244,25 @@ greedy Python decode (`qwen4/logs/climb_1m_results.json`). Loaded in 12.0 s (`14
 Prefill stayed flat within 1.7% across the 16× length jump (`1,167` to `1,185` to `1,165 tok/s`), and peak VRAM stayed
 under 15.0 GiB with 6.01 GiB RAM still free on the 32 GB host.
 
+**1M prose decode (same `config-1m-q4.yml`):** 500-token literary prose prompts (`reasoning_effort: off`, `top_p: 0.9`
+for sampled runs, `qwen4/logs/bench_1m_prose.json` and `qwen4/logs/tabby-1m-prose.log`; warm-cache load in 7.1 s).
+Server decode speed and cached-turn TTFT come from TabbyAPI's log; client wall-clock decode is in parentheses:
+
+| depth / mode | prompt tokens | prefill / TTFT (server) | decode (server / client) | DFlash2 accepted |
+|---|---:|---|---:|---:|
+| short (`T=0.7`) | 69 | 1.73 s TTFT (cold worker start) | 34.8 (34.2) tok/s | 214/2,002 (11%) |
+| short (`T=0.8`) | 71 | 0.31 s TTFT | 38.7 (38.0) tok/s | 230/1,890 (12%) |
+| short (`T=0.0`, greedy) | 66 | 0.31 s TTFT | 41.9 (41.2) tok/s | 268/1,624 (17%) |
+| 64k (`T=0.7`, fresh) | 65,107 | 50.0 s (1,302 tok/s) | 40.3 (39.6) tok/s | 209/1,750 (12%, 459 tok EOS) |
+| 64k (`T=0.8`, cached) | 65,109 | 0.36 s TTFT (85 new tok) | 39.9 (39.7) tok/s | 233/1,869 (12%) |
+| **1M (`T=0.7`, fresh)** | **1,023,484** | **846.1 s (1,210 tok/s)** | **36.6 (36.8) tok/s** | 237/1,841 (13%) |
+| **1M (`T=0.8`, cached)** | **1,023,486** | **0.53 s TTFT** (1.90 s wall, 254 new) | **37.0 (37.1) tok/s** | 235/1,855 (13%) |
+| **1M (`T=0.0`, cached)** | **1,023,481** | **0.52 s TTFT** (1.83 s wall, 249 new) | **41.2 (41.3) tok/s** | 275/1,575 (17%) |
+
+Pure prose decode stayed flat from 66 tokens all the way past 1,023,481 tokens (`41.9` → `41.2` tok/s greedy;
+`34.8–38.7` → `36.6–37.0` tok/s sampled), and cached follow-up turns at 1M started streaming in ~0.5 s on the server
+(~1.8–1.9 s client wall).
+
 #### `SPLIT` next to a desktop, `PINNED=0`
 
 A process holding 1,900 MiB of VRAM before the server starts (the card read 2,157 MiB used), with 256k and up to 4

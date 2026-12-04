@@ -1,25 +1,28 @@
 #!/bin/bash
 # Container entrypoint: check the models are mounted, then start TabbyAPI through serve/run_tabby.sh (same environment
-# as a host install). MODEL picks the model (docker run -e MODEL=inkling):
-#   qwen (default)   Qwen3.8-27B with the DFlash2 draft (container/config.yml); arguments go to TabbyAPI, e.g.
+# as a host install). MODEL picks the model (docker run -e MODEL=qwen38):
+#   qwen4 (default)  Qwen4-35B-A3B with RadixArk's DFlash2 drafter, part of its experts on the CPU
+#                    (container/config.qwen4.yml over config.yml, through serve/run_tabby_qwen4.sh); CTX=<n>k or
+#                    CTX=1m (native 1M preset: 1024k, BATCH=1, SPLIT=240, VISION=0), BATCH=<n>, SPLIT=<n> (0-255),
+#                    VISION=0|1, DRAFT=mtp|none (the MTP head, or no drafting), NGRAM_RAM=0|1 and PINNED=0|1 change it
+#                    (PINNED=0: pageable MADV_HUGEPAGE arena for the CPU experts, default and container-safe), and
+#                    TabbyAPI arguments are refused
+#   qwen38 / qwen    Qwen3.8-27B with the DFlash2 draft (container/config.yml); arguments go to TabbyAPI, e.g.
 #                    --config /path/to/config.yml or --max-batch-size 2; CTX=128k serves 128k instead of 96k
 #   inkling          Inkling 2 Mini with the DFlash2 drafter (container/config.inkling.yml over config.yml, through
 #                    serve/run_tabby_inkling.sh); CTX=<n>k, BATCH=<n> and DRAFT=mtp change it, and TabbyAPI arguments
 #                    are refused
-#   qwen4            Qwen4-35B-A3B with RadixArk's DFlash2 drafter, part of its experts on the CPU
-#                    (container/config.qwen4.yml over config.yml, through serve/run_tabby_qwen4.sh); CTX=<n>k, BATCH=<n>,
-#                    SPLIT=<n> (0-255), DRAFT=mtp|none (the MTP head, or no drafting), NGRAM_RAM=0|1 and PINNED=0|1
-#                    change it (PINNED=0: no pinned memory for the CPU experts, if the container or driver refuses to
-#                    register it with the GPU), and TabbyAPI arguments are refused
 # Defaults: models in /models, port 8096, no API key (the container is meant to sit behind a gateway or a port
 # published on 127.0.0.1 only).
-#   entrypoint.sh download [inkling|qwen4]   download the model(s) into /models instead (mount it writable;
-#                                            container/run.sh does this)
+#   entrypoint.sh download [qwen4|qwen4-main|qwen38|qwen|inkling]
+#                                            download the model(s) into /models instead (mount it writable;
+#                                            defaults to $MODEL, i.e. qwen4; container/run.sh does this)
 set -euo pipefail
 cd /opt/recipe
 M=${EXL3_MODELS:-/models}
-MODEL=${MODEL:-qwen}
-case $MODEL in qwen|inkling|qwen4) ;; *) echo "entrypoint: MODEL should be qwen, inkling or qwen4, not $MODEL" >&2; exit 2 ;; esac
+MODEL=${MODEL:-qwen4}
+[ "$MODEL" = qwen38 ] && MODEL=qwen
+case $MODEL in qwen4|qwen|inkling) ;; *) echo "entrypoint: MODEL should be qwen4, qwen38 (or qwen) or inkling, not $MODEL" >&2; exit 2 ;; esac
 # Qwen4's settings, refused elsewhere rather than silently ignored
 if [ "$MODEL" != qwen4 ]; then
     for v in SPLIT NGRAM_RAM PINNED VISION; do
@@ -29,11 +32,11 @@ fi
 if [ "${1:-}" = download ]; then
     export PATH="/opt/recipe/.venv/bin:$PATH"
     case ${2:-$MODEL} in
-        inkling) exec env MODELS_DIR="$M" DRAFT_DIR="$M/draft" setup/download_models.sh inkling ;;
         qwen4) exec env MODELS_DIR="$M" DRAFT_DIR="$M/draft" setup/download_models.sh qwen4 ;;
         qwen4-main) exec env MODELS_DIR="$M" DRAFT_DIR="$M/draft" setup/download_models.sh qwen4-main ;;
-        qwen) exec env MODELS_DIR="$M" DRAFT_DIR="$M/draft" setup/download_models.sh ;;
-        *) echo "entrypoint: download qwen, download inkling, download qwen4 or download qwen4-main, not download $2" >&2; exit 2 ;;
+        qwen|qwen38) exec env MODELS_DIR="$M" DRAFT_DIR="$M/draft" setup/download_models.sh qwen38 ;;
+        inkling) exec env MODELS_DIR="$M" DRAFT_DIR="$M/draft" setup/download_models.sh inkling ;;
+        *) echo "entrypoint: download qwen4, download qwen4-main, download qwen38 (or qwen) or download inkling, not download $2" >&2; exit 2 ;;
     esac
 fi
 # models_config FILE NAME: prints FILE, a profile's config, which loads the models from /models; with EXL3_MODELS

@@ -163,7 +163,7 @@ prompt_file=$(mktemp "${TMPDIR:-/tmp}/exl3-rdna4-triage.XXXXXX.md")
 raw=$(mktemp)
 {
 cat <<EOF
-I'm trying to run exl3-rdna4-recipes (Qwen3.8-27B, Inkling 2 Mini or Qwen4-35B-A3B with ExLlamaV3 + TabbyAPI on an AMD RX 9070 /
+I'm trying to run exl3-rdna4-recipes (Qwen4-35B-A3B, Qwen3.8-27B or Inkling 2 Mini with ExLlamaV3 + TabbyAPI on an AMD RX 9070 /
 9070 XT) and something isn't working. You're in the recipe's directory. Please help me get it running.
 
 What went wrong, in my words: ${problem:-"(not given; work it out from the details below)"}

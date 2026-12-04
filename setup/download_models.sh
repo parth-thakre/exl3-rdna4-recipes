@@ -2,25 +2,26 @@
 # Download the models into models/ (or MODELS_DIR; the DFlash2 drafts into DRAFT_DIR, default the same). Uses the `hf`
 # CLI from huggingface_hub (in the venv).
 #
-#   setup/download_models.sh            main model (3.0 bpw self-calibrated, ~13.4 GB) + the 3.0 bpw DFlash2 draft (0.9 GB)
-#   setup/download_models.sh main       main model only
-#   setup/download_models.sh draft      the 3.0 bpw DFlash2 draft only (our requant of inco.ai's draft, on Hugging Face)
-#   setup/download_models.sh 3.0bpw-plain  turboderp's plain 3.0 bpw quant, the default until 2026-10-09 (13.8 GB)
-#   setup/download_models.sh draft-bf16 bf16 DFlash2 draft, to make the 3.0 bpw draft yourself (setup/requant_draft.sh)
-#   setup/download_models.sh draft-mia  ready-made 5.0 bpw DFlash2 draft by Mia-AiLab (1.5 GB, no requant needed,
+#   setup/download_models.sh            Qwen4-35B-A3B EXL3 3.65 bpw (turboderp's 3.65bpw_h5_ng8 quant, 38.8 GB:
+#                                       self-calibrated, 5-bit head, 6-bit vision, 3-bit MTP, 20.8 GB 8-bit n-gram table,
+#                                       chat template included) + RadixArk's DFlash2 drafter in BF16 (0.79 GB, into DRAFT_DIR)
+#   setup/download_models.sh qwen4      same as no arguments (Qwen4-35B-A3B + BF16 DFlash2 drafter)
+#   setup/download_models.sh qwen4-main  Qwen4-35B-A3B main model only (for DRAFT=mtp / none)
+#   setup/download_models.sh qwen4-draft  the Qwen4 DFlash2 drafter only (BF16 as published: its repo has no license, so
+#                                         there is no EXL3 copy to download; setup/requant_draft.sh qwen4 makes one)
+#   setup/download_models.sh qwen38     Qwen3.8-27B (3.0 bpw self-calibrated, ~13.4 GB) + 3.0 bpw DFlash2 draft (0.9 GB; alias: qwen)
+#   setup/download_models.sh main       Qwen3.8-27B main model only
+#   setup/download_models.sh draft      the Qwen3.8-27B 3.0 bpw DFlash2 draft only (our requant of inco.ai's draft, on Hugging Face)
+#   setup/download_models.sh 3.0bpw-plain  turboderp's plain 3.0 bpw Qwen3.8 quant, the default until 2026-10-09 (13.8 GB)
+#   setup/download_models.sh draft-bf16 bf16 Qwen3.8 DFlash2 draft, to make the 3.0 bpw draft yourself (setup/requant_draft.sh)
+#   setup/download_models.sh draft-mia  ready-made 5.0 bpw Qwen3.8 DFlash2 draft by Mia-AiLab (1.5 GB, no requant needed,
 #                                       but it leaves less room for context)
-#   setup/download_models.sh 2.5bpw     the 2.5 bpw main model, only for the GPQA/perplexity comparison
+#   setup/download_models.sh 2.5bpw     the 2.5 bpw Qwen3.8 main model, only for the GPQA/perplexity comparison
 #   setup/download_models.sh inkling    Inkling 2 Mini EXL3 3.6 bpw (12.7 GB, vision tower and MTP head included) + its
 #                                       8.0 bpw DFlash2 drafter (0.6 GB, into DRAFT_DIR)
 #   setup/download_models.sh inkling-draft       the Inkling DFlash2 drafter only (our requant of inco.ai's, on Hugging Face)
 #   setup/download_models.sh inkling-draft-bf16  inco.ai's bf16 drafter, to make the 8.0 bpw one yourself
 #                                                (setup/requant_draft.sh inkling)
-#   setup/download_models.sh qwen4      Qwen4-35B-A3B EXL3 3.65 bpw (turboderp's 3.65bpw_h5_ng8 quant, 38.8 GB:
-#                                       self-calibrated, 5-bit head, 6-bit vision, 3-bit MTP, 20.8 GB 8-bit n-gram table,
-#                                       chat template included) + RadixArk's DFlash2 drafter in BF16 (0.79 GB, into DRAFT_DIR)
-#   setup/download_models.sh qwen4-main  Qwen4-35B-A3B main model only (for DRAFT=mtp / none)
-#   setup/download_models.sh qwen4-draft  the Qwen4 DFlash2 drafter only (BF16 as published: its repo has no license, so
-#                                         there is no EXL3 copy to download; setup/requant_draft.sh qwen4 makes one)
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 MODELS_DIR=${MODELS_DIR:-models}
@@ -120,7 +121,10 @@ qwen4_draft() {
 }
 
 case ${1:-default} in
-    default)    main; draft ;;
+    default | qwen4) qwen4; qwen4_draft ;;
+    qwen4-main) qwen4 ;;
+    qwen4-draft) qwen4_draft ;;
+    qwen38 | qwen) main; draft ;;
     main)       main ;;
     draft)      draft ;;
     3.0bpw-plain) main_plain ;;
@@ -130,9 +134,6 @@ case ${1:-default} in
     inkling)    inkling; inkling_draft ;;
     inkling-draft) inkling_draft ;;
     inkling-draft-bf16) inkling_draft_bf16 ;;
-    qwen4)      qwen4; qwen4_draft ;;
-    qwen4-main) qwen4 ;;
-    qwen4-draft) qwen4_draft ;;
-    *) echo "usage: $0 [main|draft|3.0bpw-plain|draft-bf16|draft-mia|2.5bpw|inkling|inkling-draft|inkling-draft-bf16|qwen4|qwen4-main|qwen4-draft]" >&2
+    *) echo "usage: $0 [qwen4|qwen4-main|qwen4-draft|qwen38|qwen|main|draft|3.0bpw-plain|draft-bf16|draft-mia|2.5bpw|inkling|inkling-draft|inkling-draft-bf16]" >&2
        exit 2 ;;
 esac
