@@ -18,7 +18,7 @@ One toggle switches between the 4-slot daily driver and native 1M context. Measu
 | Mode | Command | Context / Slots | Code Decode | Prose Decode | Prefill | Peak VRAM / Host RAM (32 GB) |
 |---|---|---|---|---|---|---|
 | **256k default** | `serve/run_tabby_qwen4.sh` | **256k** (shared) / 4 slots, vision on, `SPLIT=128` | **127.3** (1×) / **213.0** tok/s (4×) | **51.5–55.3** tok/s (`T=0.8`/`0.7`) | **1,900–1,950** tok/s | 14,790 MiB (1.48 GiB free) / 12.35 GiB drop |
-| **1M native** | `CTX=1m serve/run_tabby_qwen4.sh` | **1,048,576** (1M) / 1 slot, `VISION=0`, `SPLIT=240` | **101.5** server (**104.8** client) past 1M | **36.6–37.0** sampled / **41.2** greedy past 1M | **1,165–1,210** tok/s (flat to 1M) | 14,988 MiB (1.28 GiB free) / 6.01 GiB free |
+| **1M native** | `CTX=1m serve/run_tabby_qwen4.sh` | **1,048,576** cache (**1,048,320** max) / 1 slot, `VISION=0`, `SPLIT=240` | **101.5** server (**104.8** client) at 1.026M | **36.6–37.0** sampled / **41.2** greedy at 1.023M | **1,165–1,210** tok/s (flat to 1.026M) | 14,988 MiB (1.28 GiB free) / 6.01 GiB free |
 
 ### Verified 1M native context scaling (`CTX=1m`)
 
@@ -77,7 +77,7 @@ serve/stop_tabby.sh
 
 ### Option B: Container (any Linux distro — no host ROCm or Python needed)
 
-Needs Docker or Podman and the in-kernel `amdgpu` driver. Tested with rootless Podman on Fedora for Qwen3.8 and Inkling 2 Mini; Docker/Omarchy is supported but untested. **Note:** the Qwen4 container profile has not been smoke-tested on-host yet, and `CTX=1m` / `VISION` / Qwen4-as-default require a GHCR `:latest` image built with those features (`container/run.sh` checks the image and pulls automatically; use Option A above if you want the verified host install right away).
+Needs Docker or Podman and the in-kernel `amdgpu` driver. Tested with rootless Podman on Fedora across all three profiles — Qwen3.8 and Inkling 2 Mini passed full registry gates, and Qwen4 (`256k` and `CTX=1m`) was smoke-tested on `ghcr.io/parth-thakre/exl3-rdna4:latest` (startup, coding decode, effort aliases, tool calling, 0 failed allocations; full long-context benchmarks are from Option A above). Docker/Omarchy is supported but untested.
 
 ```bash
 # One-liner: clones into ~/.local/share/exl3-rdna4-recipe, downloads weights into ~/.cache/exl3-rdna4/models
@@ -206,7 +206,7 @@ Run `./triage.sh` (or `./triage.sh --print` to save a redacted report without la
 Neither has occurred on the test machine at stock clocks/voltage. The one reported case ([#2](https://github.com/parth-thakre/exl3-rdna4-recipes/issues/2)) came from a gaming-stable undervolt (-60 mV) that failed under sustained prefill load.
 
 1. **Reset clocks/voltage to stock** (LACT / CoreCtrl — verify after reboot; `run_tabby.sh` and `container/run.sh` warn if overdrive is active; `ALLOW_NOT_STOCK=1` skips the prompt).
-2. **Test upstream kernel defaults:** `EXL3_TUNING=0 serve/run_tabby_qwen4.sh` (or `serve/run_tabby.sh` / `container/run.sh`) — greedy output matches plain upstream `ba40190` token-for-token.
+2. **Test upstream kernel defaults:** `EXL3_TUNING=0 serve/run_tabby_qwen4.sh` (or `serve/run_tabby.sh` / `container/run.sh`) — disables the RDNA4 kernel overrides (greedy output verified token-for-token against plain upstream `ba40190` on Qwen3.8; Python DFlash2 hooks `0016`/`0017` stay active).
 3. **Free the GPU:** move display to the iGPU or test headless over SSH.
 4. **Pinpoint a hanging shader:** `AMD_SERIALIZE_KERNEL=3 AMD_LOG_LEVEL=3 AMD_LOG_MASK=2097152` logs each `ShaderName` before a hang (decimal mask, slow — single repro only).
 

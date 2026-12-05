@@ -173,7 +173,7 @@ fi
 image_pulled=false
 ensure_image() {
     if ! "$CT" image inspect "$IMAGE" >/dev/null 2>&1; then
-        echo "pulling $IMAGE (about 17 GB on first use)"
+        echo "pulling $IMAGE (~7 GB download, ~17 GB unpacked)"
         "$CT" pull "$IMAGE" || die "couldn't pull $IMAGE"
         image_pulled=true
     fi
@@ -184,8 +184,12 @@ if [ "$MODEL" = inkling ]; then
     # image is either.
     ensure_image
     has_inkling() {
-        "$CT" run --rm --entrypoint grep "$IMAGE" -q Inkling-2-Mini-DFlash2 /opt/recipe/container/config.inkling.yml \
-            >/dev/null 2>&1
+        local err rc=0
+        err=$("$CT" run --rm --entrypoint sh "$IMAGE" -c '[ -f "$1" ] && grep -q Inkling-2-Mini-DFlash2 "$1"' has_inkling \
+            /opt/recipe/container/config.inkling.yml 2>&1 >/dev/null) || rc=$?
+        [ "$rc" -eq 0 ] && return 0
+        [ "$rc" -eq 1 ] && [ -z "$err" ] && return 1
+        die "failed to inspect $IMAGE with $CT (exit $rc): ${err:-no output}"
     }
     if ! has_inkling; then
         if ! $image_pulled; then
@@ -213,11 +217,16 @@ elif [ "$MODEL" = qwen4 ]; then
     need_1m_flags=false
     if [ "${CTX:-}" = 1m ] || [ "${CTX:-}" = 1M ] || [ -n "${VISION:-}" ]; then need_1m_flags=true; fi
     has_qwen4() {
-        local check='grep -q "^  model_name: Qwen4-35B-A3B-EXL3-3.65bpw$" "$1" && grep -q "^  draft_model_name: Qwen4-35B-A3B-DFlash2-bf16$" "$1" && [ -f "$2" ]'
-        $need_1m_flags && check="$check && grep -q 'CTX=1024k' \"\$3\" && grep -q 'VISION:-' \"\$3\""
-        "$CT" run --rm --entrypoint sh "$IMAGE" -c "$check" has_qwen4 \
+        local check='[ -f "$1" ] && [ -f "$2" ] && grep -q "^  model_name: Qwen4-35B-A3B-EXL3-3.65bpw$" "$1" && grep -q "^  draft_model_name: Qwen4-35B-A3B-DFlash2-bf16$" "$1"'
+        $need_1m_flags && check="$check && [ -f \"\$3\" ] && grep -q 'CTX=1024k' \"\$3\" && grep -q 'VISION:-' \"\$3\""
+        local err rc=0
+        err=$("$CT" run --rm --entrypoint sh "$IMAGE" -c "$check" has_qwen4 \
             /opt/recipe/container/config.qwen4.yml /opt/recipe/tabbyAPI/templates/qwen4-effort-aliases.jinja \
-            /opt/recipe/serve/run_tabby_qwen4.sh >/dev/null 2>&1
+            /opt/recipe/serve/run_tabby_qwen4.sh 2>&1 >/dev/null) || rc=$?
+        [ "$rc" -eq 0 ] && return 0
+        # Exit 1 with no stderr means the image lacks the feature; any other exit (e.g. 125) is a runtime error
+        [ "$rc" -eq 1 ] && [ -z "$err" ] && return 1
+        die "failed to inspect $IMAGE with $CT (exit $rc): ${err:-no output}"
     }
     if ! has_qwen4; then
         if ! $image_pulled; then

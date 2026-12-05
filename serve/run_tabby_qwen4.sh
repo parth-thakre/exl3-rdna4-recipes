@@ -118,8 +118,9 @@ case ${VISION:-} in
     *) die "VISION should be 1 (vision tower on) or 0 (off), not $VISION" ;;
 esac
 if [ -n "$sysmem_rec" ]; then
-    grep -Eq '^  sysmem_recurrent_cache: [0-9]+$' "$CONFIG" &&
-        edits+=(-e "s/^  sysmem_recurrent_cache: [0-9]+$/  sysmem_recurrent_cache: $sysmem_rec/")
+    grep -Eq '^  sysmem_recurrent_cache: [0-9]+([[:space:]]*(#.*)?)?$' "$CONFIG" ||
+        die "$CONFIG has no sysmem_recurrent_cache line to change for CTX=1m"
+    edits+=(-e "s/^  sysmem_recurrent_cache: [0-9]+([[:space:]]*(#.*)?)?$/  sysmem_recurrent_cache: $sysmem_rec/")
 fi
 
 # Preflight, so a missing piece fails here with the fix rather than minutes into loading. The template:

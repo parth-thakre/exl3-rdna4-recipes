@@ -42,9 +42,9 @@ case ${DRAFT:-} in
     mtp)
         grep -q '^  draft_mode: model$' "$CONFIG" && grep -q '^  draft_num_tokens: [0-9]*$' "$CONFIG" ||
             die "$CONFIG has no draft_mode: model / draft_num_tokens lines to change for DRAFT=mtp"
-        # The head drafts 2 tokens per step; the row ceiling is DFlash2's (draft_model_dir / _name are then unused)
-        edits+=(-e "s/^  draft_mode: model$/  draft_mode: mtp/" -e "s/^  draft_num_tokens: [0-9]*$/  draft_num_tokens: 2/"
-                -e "s/^  draft_max_rows: [0-9]*$/  draft_max_rows: 0/")
+        # 5 draft tokens with rows capped at 16 (faster solo and batched than 2 uncapped; draft_model_dir / _name unused)
+        edits+=(-e "s/^  draft_mode: model$/  draft_mode: mtp/" -e "s/^  draft_num_tokens: [0-9]*$/  draft_num_tokens: 5/"
+                -e "s/^  draft_max_rows: [0-9]*$/  draft_max_rows: 16/")
         tag+=".mtp" ;;
     *) die "DRAFT should be mtp (or dflash2, the default), not $DRAFT" ;;
 esac

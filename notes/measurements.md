@@ -264,6 +264,13 @@ Pure prose decode stayed flat from 66 tokens all the way past 1,023,481 tokens (
 `34.8–38.7` → `36.6–37.0` tok/s sampled), and cached follow-up turns at 1M started streaming in ~0.5 s on the server
 (~1.8–1.9 s client wall).
 
+#### Container smoke test (2026-12-05, Podman, `ghcr.io/parth-thakre/exl3-rdna4:latest`)
+
+Tested `container/run.sh` with rootless Podman on Fedora 45 against published image `b278c214a02d` (built from `303718d`, GHCR run `47428935088`), mounting the same `3.65bpw_h5_ng8` + BF16 DFlash2 weights read-only:
+
+- **256k default (`CT=podman container/run.sh`):** loaded in 57.3 s (`max_seq_len: 261888`, `cache_size: 262144`, `max_batch_size: 4`, `use_vision: true`, `prompt_template: qwen4-effort-aliases`, CPU split `[128..256)` with `avx512-vbmi`, 7 threads), card VRAM `14,002.5 MiB` after load. Short 512-token greedy Python LRU cache prompt hit 50% draft acceptance (`398/798`, `77.9 tok/s` server on cold first request); follow-up `reasoning_effort: "medium"` (`391` with reasoning) ran at `115.3 tok/s` and tool call `get_weather({"city": "Tokyo"})` parsed cleanly at `119.0 tok/s`. 0 failed allocations.
+- **Native 1M (`CT=podman CTX=1m container/run.sh`):** loaded in 55.4 s (`max_seq_len: 1048320`, `cache_size: 1048576`, `max_batch_size: 1`, `use_vision: false`, CPU split `[16..256)` with `avx512-vbmi`, 7 threads), card VRAM `14,490.7 MiB` after load and `14,704.9 MiB` after decode (~1.56 GiB free of 16,304 MiB). 512-token greedy Python LRU cache prompt ran at `91.5 tok/s` server after a short warmup. 0 failed allocations. (Full long-context sweeps and 1M climb were run on the host install above.)
+
 #### `SPLIT` next to a desktop, `PINNED=0`
 
 A process holding 1,900 MiB of VRAM before the server starts (the card read 2,157 MiB used), with 256k and up to 4

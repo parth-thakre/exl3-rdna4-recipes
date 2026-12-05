@@ -12,7 +12,7 @@ One image serves all three profiles with our RDNA4-patched ExLlamaV3 (`ba40190`)
 - Docker or Podman.
 - The `amdgpu` kernel driver, included in current distro kernels (check that `/dev/kfd` exists).
 
-The host needs no ROCm, compiler, or Python. Tested so far with rootless Podman on Fedora 44 and 45 (Parth's RX 9070 XT) for Qwen3.8 and Inkling 2 Mini, where greedy output matched the host install at the same speed and the local-ai registry gates passed. Qwen4's measurements so far are from a host install with the same settings ([`notes/measurements.md`](../notes/measurements.md#qwen4-35b-a3b-2026-12-04)); the Qwen4 container profile has not been smoke-tested on-host yet, and `CTX=1m` / `VISION` / `MODEL=qwen4`-as-default require a GHCR `:latest` image built with those features (`container/run.sh` checks the image and pulls automatically). Note that `install.sh`, `container/run.sh`, and `entrypoint.sh download` now default to **Qwen4-35B-A3B** (~39.6 GB, 32 GB RAM) instead of Qwen3.8-27B — existing Qwen3.8 users should pass `MODEL=qwen38` (or `MODEL=qwen`). The Docker path (Omarchy's default) handles both rootful and rootless Docker, though it has not been tested yet.
+The host needs no ROCm, compiler, or Python. Tested with rootless Podman on Fedora 44 and 45 (Parth's RX 9070 XT): Qwen3.8 and Inkling 2 Mini matched the host install at the same speed and passed the local-ai registry gates, and Qwen4 (`256k` default and `CTX=1m`) was smoke-tested on `ghcr.io/parth-thakre/exl3-rdna4:latest` (`b278c214`, built from `303718d`: startup, `avx512-vbmi` CPU MoE worker, coding decode, `reasoning_effort` aliases, tool calling, 0 failed allocations; full 256k/1M sweeps are from the host install, [`notes/measurements.md`](../notes/measurements.md#qwen4-35b-a3b-2026-12-04)). Note that `install.sh`, `container/run.sh`, and `entrypoint.sh download` now default to **Qwen4-35B-A3B** (~39.6 GB, 32 GB RAM) instead of Qwen3.8-27B — existing Qwen3.8 users should pass `MODEL=qwen38` (or `MODEL=qwen`). The Docker path (Omarchy's default) handles both rootful and rootless Docker, though it has not been tested yet.
 
 ## Run
 
@@ -61,6 +61,7 @@ If startup fails, `run.sh` offers to launch `./triage.sh` with Claude Code, Code
 ## Running Docker or Podman directly
 
 ```bash
+docker pull ghcr.io/parth-thakre/exl3-rdna4:latest
 docker run -d --name exl3-rdna4 --device /dev/kfd --device /dev/dri \
     --group-add "$(stat -c %g /dev/kfd)" --group-add "$(stat -c %g /dev/dri/renderD128)" --shm-size 8g \
     -p 127.0.0.1:8096:8096 -v ~/.cache/exl3-rdna4/models:/models:ro ghcr.io/parth-thakre/exl3-rdna4:latest
