@@ -1312,7 +1312,8 @@ projections at ~25%. A token takes ~1,250-1,450 kernel launches.
   which are now off (next item), so it's untested in the current setup. Qwen4-35B-A3B, where only 10 of the 40 layers
   keep keys and values, runs 4 and was tested at 4.
 - Qwen4-35B-A3B: the CPU experts were only tested on the Ryzen 7 9700X (AVX-512 VBMI) with 32 GB of RAM; the AVX2 and
-  scalar kernels, other core counts, `NGRAM_RAM=1` on a bigger machine and the profile in the container are untested.
+  scalar kernels, other core counts, `NGRAM_RAM=1` on a bigger machine and full long-context Qwen4 benchmarks in the
+  container (Podman smoke tests only, above) are untested.
   We haven't run GPQA on it; the quality figures are turboderp's (ProCreations' for the earlier 3.05 bpw quant).
 - Allocator: on gfx1201, PyTorch's expandable segments (`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`) corrupt
   memory. They map memory through HIP's virtual memory API, and after a remap at the same address written data can be

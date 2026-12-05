@@ -77,7 +77,7 @@ serve/stop_tabby.sh
 
 ### Option B: Container (any Linux distro — no host ROCm or Python needed)
 
-Needs Docker or Podman and the in-kernel `amdgpu` driver. Tested with rootless Podman on Fedora across all three profiles — Qwen3.8 and Inkling 2 Mini passed full registry gates, and Qwen4 (`256k` and `CTX=1m`) was smoke-tested on `ghcr.io/parth-thakre/exl3-rdna4:latest` (startup, coding decode, effort aliases, tool calling, 0 failed allocations; full long-context benchmarks are from Option A above). Docker/Omarchy is supported but untested.
+Needs Docker or Podman and the in-kernel `amdgpu` driver. Tested with rootless Podman on Fedora across all three profiles — Qwen3.8 and Inkling 2 Mini passed full registry gates, and Qwen4 (`256k` and `CTX=1m`) passed Podman smoke tests on `ghcr.io/parth-thakre/exl3-rdna4:latest` (both: startup, `avx512-vbmi` CPU MoE worker, short coding decode, 0 failed allocations; `256k` also checked effort aliases and tool calling; full long-context benchmarks are from Option A above). Docker/Omarchy is supported but untested.
 
 ```bash
 # One-liner: clones into ~/.local/share/exl3-rdna4-recipe, downloads weights into ~/.cache/exl3-rdna4/models
