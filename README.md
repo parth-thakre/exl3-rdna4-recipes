@@ -18,11 +18,11 @@ One toggle switches between the 4-slot daily driver and native 1M context. Measu
 | Mode | Command | Context / Slots | Code Decode | Prose Decode | Prefill | Peak VRAM / Host RAM (32 GB) |
 |---|---|---|---|---|---|---|
 | **256k default** | `serve/run_tabby_qwen4.sh` | **256k** (shared) / 4 slots, vision on, `SPLIT=128` | **127.3** (1×) / **213.0** tok/s (4×) | **51.5–55.3** tok/s (`T=0.8`/`0.7`) | **1,900–1,950** tok/s | 14,790 MiB (1.48 GiB free) / 12.35 GiB drop |
-| **1M native** | `CTX=1m serve/run_tabby_qwen4.sh` | **1,048,576** cache (**1,048,320** max) / 1 slot, `VISION=0`, `SPLIT=240` | **101.5** server (**104.8** client) at 1.026M | **36.6–37.0** sampled / **41.2** greedy at 1.023M | **1,165–1,210** tok/s (flat to 1.026M) | 14,988 MiB (1.28 GiB free) / 6.01 GiB free |
+| **1M native** | `CTX=1m serve/run_tabby_qwen4.sh` | **1,048,576** cache (**1,048,320** max) / 1 slot, `VISION=0`, `SPLIT=240` | **101.5** server (**104.8** client) at 1.026M | **36.6–37.0** sampled / **41.2** greedy at 1.023M | **1,165–1,210** tok/s at ~1M (1,165–1,302 from 64k) | 14,988 MiB (1.28 GiB free) / 6.01 GiB free |
 
 ### Verified 1M native context scaling (`CTX=1m`)
 
-Measured across two host runs on the same `CTX=1m` config (`1024k` Q4 KV, `BATCH=1`, `SPLIT=240`, `VISION=0`, `sysmem_recurrent_cache: 1024`) — one synthetic needle/code climb per rung, plus 500-token literary prose at short, 64k, and 1M depths. Both prefill and decode stayed flat from 64k to >1M tokens:
+Measured across two host runs on the same `CTX=1m` config (`1024k` Q4 KV, `BATCH=1`, `SPLIT=240`, `VISION=0`, `sysmem_recurrent_cache: 1024`) — one synthetic needle/code climb per rung, plus 500-token literary prose at short, 64k, and 1M depths. In the climb, fresh prefill stayed within ~2% (1,167 → 1,185 → 1,165 tok/s) while server code decode slipped ~8% (110.3 → 101.5 tok/s); in the separate prose run, fresh prefill was 1,302 at 64k and 1,210 at 1.023M while decode stayed flat from 66 tokens to 1.023M:
 
 | Depth | Fresh Prefill | Cached-Prefix TTFT (server / wall) | Code Decode (server / client) | Prose Decode (`T=0.7`/`0.8` / greedy) | Needles (15% / 50% / 85%) |
 |---|---:|---:|---:|---:|---|
@@ -32,7 +32,7 @@ Measured across two host runs on the same `CTX=1m` config (`1024k` Q4 KV, `BATCH
 | 512k (524.8k tok) | 1,185 tok/s (7m 23s) | — | 105.6 / 109.3 tok/s | — | 3/3 PASS |
 | **1M (1,023–1,026k tok)** | **1,165–1,210 tok/s** (~14–15m) | **0.52–0.53 s / 1.83–1.90 s** | **101.5 / 104.8 tok/s** (61% accept) | **36.6–37.0 / 41.2 tok/s** | **3/3 PASS** verbatim |
 
-> **1M practical notes:** Peak card VRAM stayed at **14,988 MiB** (1.28 GiB free of 16,304 MiB, zero OOMs) with **6.01 GiB RAM** still free on 32 GB. `CTX=1m` **needs a free GPU** (tested from 57 MiB idle — won't fit alongside a ~1.9 GB desktop), disables vision (`VISION=0`; `VISION=1` and `BATCH>1` at 1M are untested), forces `sysmem_recurrent_cache: 1024`, takes ~14–15 minutes for the first uncached 1M prefill, and decodes slower than the 256k default (101.5–104.8 vs 127.3 tok/s code; ~37 vs ~52 tok/s prose) because 240/256 experts run on CPU. Cached-prefix TTFT measures re-sending the ~1.02M cached prefix with 249–254 new tokens; needles are one synthetic run per rung, not a quality benchmark. Full tables: [`notes/measurements.md`](notes/measurements.md#native-1m-context-climb-ctx1m-split240-pinned0-batch1-vision0).
+> **1M practical notes:** Peak card VRAM stayed at **14,988 MiB** (1.28 GiB free of 16,304 MiB, zero OOMs) with **6.01 GiB RAM** still free on 32 GB. `CTX=1m` **needs a free GPU** (tested from 57 MiB idle — won't fit alongside a ~1.9 GB desktop), disables vision (`VISION=0`; `VISION=1` and `BATCH>1` at 1M are untested), forces `sysmem_recurrent_cache: 1024`, takes ~14–15 minutes for the first uncached 1M prefill, and offloads 240/256 routed experts to CPU (decoding slower in these runs than the 256k default: 101.5–104.8 vs 127.3 tok/s code, ~37 vs ~53 tok/s sampled prose, though the runs also differ in depth and workload). Cached-prefix TTFT measures re-sending the ~1.02M cached prefix with 249–254 new tokens; needles are one synthetic run per rung, not a quality benchmark. Full tables: [`notes/measurements.md`](notes/measurements.md#native-1m-context-climb-ctx1m-split240-pinned0-batch1-vision0).
 
 ---
 
