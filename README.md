@@ -13,7 +13,7 @@ Wraps upstream [ExLlamaV3](https://github.com/turboderp-org/exllamav3) (`ee12803
 
 ## Qwen4-35B-A3B: 256k daily driver or 1M native context
 
-One toggle switches between the 4-slot daily driver and native 1M context. Free-card `SPLIT=128` and `CTX=1m` baseline numbers below were measured on `ba40190` on Parth's RX 9070 XT (Ryzen 7 9700X with `avx512-vbmi` + DDR5, 32 GB RAM, Fedora 45, NVMe SSD, host install); rebasing onto `ee128030` (v1.7.0 + 15: `QSA` `bsz>1` graphs + `PLELayer` fast decode) added **+7.6%** solo coding (`132.7 → 142.8 tok/s`), **+7.0%** at 3× (`199.5 → 213.5`), **+3.5%** at 4× (`227.1 → 235.1`), and **+14.6–16.8%** sampled prose (`50.9–53.9 → 59.5–61.8 tok/s`) in a matched `SPLIT=144` A/B ([`notes/measurements.md`](notes/measurements.md#ee128030-since-2026-12-06)). Concurrent requests **share** the context window.
+One toggle switches between the 4-slot daily driver and native 1M context. Free-card `SPLIT=128` and `CTX=1m` baseline numbers below were measured on `ba40190` on Parth's RX 9070 XT (Ryzen 7 9700X with `avx512-vbmi` + DDR5, 32 GB RAM, Fedora 45, NVMe SSD, host install); rebasing onto `ee128030` (v1.7.0 + 15: `QSA` `bsz>1` graphs + `PLELayer` fast decode) moved a matched `SPLIT=144` A/B to **+7.6%** solo coding server decode (`132.7 → 142.8 tok/s`), **−1.0%** at 2× (`165.6 → 164.0`), **+7.0%** at 3× (`199.5 → 213.5`), **+3.5%** at 4× (`227.1 → 235.1` aggregate wall), and **+14.6–16.8%** sampled prose (`50.9–53.9 → 59.5–61.8 tok/s`, [`notes/measurements.md`](notes/measurements.md#ee128030-since-2026-12-06)). Concurrent requests **share** the context window.
 
 | Mode | Command | Context / Slots | Code Decode | Prose Decode | Prefill | Peak VRAM / Host RAM (32 GB) |
 |---|---|---|---|---|---|---|

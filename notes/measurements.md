@@ -720,47 +720,59 @@ same chart: 0.0306.
 
 Since 2026-12-06 the recipe builds `ee128030` (`dev`, v1.7.0 plus 15 commits: `QSA: Wire graphs for bsz>1` `38eee31`,
 `BlockSparseMLP` multi-token graphed MoE + `PLELayer` `seq=1..8` fast decode `80176f0`, Qwen4 literal control-token
-chat fix `#669`, QSA CPU/disk cache tier raw_k skip `#673`, and `SlidingAttention` `#642`) with all 17 commits rebased
-cleanly from `ba40190` without conflicts (`wt-ee128030` at `fb3f22ef`), and TabbyAPI `main` `4d49d47` unchanged. Checks
-against plain `ee128030` (`wt-plain-ee128030`) on 2026-12-06 (`ab-upstream/port_ee128030_*.log` and
-`qwen4/results/ab-*-s144-pin0_*`, desktop active on `card0` at ~1.4–2.2 GiB VRAM):
+chat fix `#669`, QSA CPU/disk cache tier raw_k skip `#673`, and `SlidingAttention: pass qbits_key to o_proj and g_proj`
+`#642`) with all 17 commits rebased cleanly from `ba40190` without conflicts (`wt-ee128030` at `fb3f22ef`), and
+TabbyAPI `main` `4d49d47` unchanged. Checks against plain `ee128030` (`wt-plain-ee128030`) on 2026-12-06
+(`ab-upstream/port_ee128030_kernels.log`, `port_ee128030_greedy.log`, `port_ee128030_ppl.log`,
+`port_ee128030_api_qwen38.log`, `inkling_ee128030_32k.log`, and `qwen4/results/ab-*-s144-*`, desktop active on `card0`
+at ~1.4–2.2 GiB VRAM):
 
-- Kernel tests, port against plain `ee128030`: attention `539` passed (plain `536`; the 3 extra are the patch's layout
-  and fallback tests), recurrent `974` and `974`, gemm `280` and `280` (plain `tests/kernels/gemm` hung once on the
-  first run, then passed 280/280 in 11.0 s on rerun); no failures. `test_gemv32.py`: PASS (`lm_head` 16 rows: 1,438.5 vs
-  6,255.4 µs fallback, 4.35×). `tests/modules/draft/test_dflash2_looped.py`: 8 passed.
-  `tests/modules/draft/test_dflash2_gated_residual.py` (`--noconftest`): 3 passed.
-  `tests/cache/test_qsa_archive_tensors.py` + `tests/tokenizer/test_qwen4_chat_format.py`: 5 passed.
-  `tests/parity/test_qwen4_qsa_bc.py` + `tests/modules/linear/test_sparse_head.py`: 16 passed, 4 skipped.
-- Greedy DFlash2 output on Qwen3.8-27B (SC 3.0 bpw H4, 3.0 bpw draft), 4 prompts of 400 tokens, by token ids. With
-  `EXL3_TUNING=0` the port is token-identical to plain `ee128030` on all 4 (`400/400` each). With the recipe's settings
-  it is token-identical to the `b053208` port (`wt-up169`) on all 4 (`400/400` each).
-- PPL, first 580 chunks: `7.0487` (`10.5374` with the BOS overwrite), unchanged from `b053208` and `ba40190`.
+- Kernel & unit tests (`ab-upstream/port_ee128030_kernels.log`), port against plain `ee128030`: attention `539` passed
+  (plain `536`; the 3 extra are the patch's layout and fallback tests; 64 skipped), recurrent `974` and `974` (22
+  skipped), gemm `280` and `280` (51 skipped; on an earlier run plain `tests/kernels/gemm` stalled once, then passed
+  280/280 cleanly in 10.9 s here). `test_gemv32.py`: PASS (`lm_head` 8/16/24/32 rows: `1,365.9` vs `1,555.5 µs`
+  `1.14×`, `1,448.0` vs `6,256.6 µs` `4.32×`, `2,167.5` vs `12,146.3 µs` `5.60×`, `2,255.9` vs `12,014.1 µs` `5.33×`).
+  `tests/modules/draft/test_dflash2_looped.py`: 8 passed. `tests/modules/draft/test_dflash2_gated_residual.py`
+  (`--noconftest`): 3 passed. `tests/cache/test_qsa_archive_tensors.py` + `tests/tokenizer/test_qwen4_chat_format.py`:
+  5 passed. `tests/parity/test_qwen4_qsa_bc.py` + `tests/modules/linear/test_sparse_head.py`: 16 passed, 4 skipped.
+- Greedy DFlash2 output on Qwen3.8-27B (SC 3.0 bpw H4, 3.0 bpw draft), 4 prompts of 400 tokens, by token ids
+  (`port_ee128030_greedy.log`). With `EXL3_TUNING=0` the port is token-identical to plain `ee128030` on all 4
+  (`400/400` each). With the recipe's settings it is token-identical to the `b053208` port (`wt-up169`) on all 4
+  (`400/400` each).
+- PPL, first 580 chunks (`port_ee128030_ppl.log`): `7.0487` (`10.5374` with the BOS overwrite), unchanged from `b053208`
+  and `ba40190`.
 - **Qwen4-35B-A3B matched A/B (`wt-ba401909` vs `wt-ee128030`)**, `3.65bpw_h5_ng8` + DFlash2 BF16, 256k, `SPLIT=144`
-  (chosen for ~2 GiB headroom next to the ~1.4 GiB desktop), `PINNED=0`, `qwen4/bench_qwen4_recipe.py --phase core`:
+  (chosen for ~2 GiB headroom next to the ~1.4 GiB desktop), `PINNED=0`, `qwen4/bench_qwen4_recipe.py --phase core`
+  (`ab-ba401909-s144-pin0_20261206_023641/summary.json` vs `ab-ee128030-s144-pin0_20261206_023858/summary.json`). Solo
+  draft acceptance rates come from per-request API usage totals; concurrent coding rates are aggregate wall throughput
+  across all active slots:
 
 | Qwen4 (`SPLIT=144`, `PINNED=0`, 256k) | `ba40190` (`wt-ba401909`) | `ee128030` (`wt-ee128030`) | delta |
 |---|---:|---:|---:|
-| coding, 6× sequential (server / wall) | 132.7 / 125.7 tok/s (52.6% accept) | **142.8 / 136.7 tok/s** (52.6% accept) | **+7.6%** |
-| coding, 2× concurrent combined | 165.6 tok/s (90.0 / 85.2) | 164.0 tok/s (97.5 / 84.3) | −1.0% |
-| coding, 3× concurrent combined | 199.5 tok/s (68.0–70.4 each) | **213.5 tok/s** (73.7–77.3 each) | **+7.0%** |
-| coding, 4× concurrent combined | 227.1 tok/s (58.8–59.4 each) | **235.1 tok/s** (61.0–62.2 each) | **+3.5%** |
+| coding, 6× sequential (mean server / wall) | 132.7 / 125.7 tok/s (52.0% accept, 4,707/9,051) | **142.8 / 136.7 tok/s** (52.7% accept, 4,721/8,953) | **+7.6%** |
+| coding, 2× concurrent (aggregate wall) | 165.6 tok/s (per-slot 90.0, 85.2) | 164.0 tok/s (per-slot 97.5, 84.3) | −1.0% |
+| coding, 3× concurrent (aggregate wall) | 199.5 tok/s (per-slot 68.0–70.4) | **213.5 tok/s** (per-slot 73.7–77.3) | **+7.0%** |
+| coding, 4× concurrent (aggregate wall) | 227.1 tok/s (per-slot 58.8–59.4) | **235.1 tok/s** (per-slot 61.0–62.2) | **+3.5%** |
 | prose `T=0.7` (800 tok, server / wall) | 53.9 / 52.8 tok/s (14.6% accept) | **61.8 / 61.0 tok/s** (14.4% accept) | **+14.6%** |
 | prose `T=0.8` (server / wall) | 50.9 / 49.2 tok/s (13.0% accept) | **59.5 / 58.7 tok/s** (12.8% accept) | **+16.8%** |
 
 - Qwen4 features & long-context needles on `wt-ee128030` (`SPLIT=144`, `PINNED=0`): vision 640×360 (`1184`, red circle +
   blue square, +161 MiB host RAM) and 1920×1080 (`7306`, +140 MiB) PASS; `qwen3_coder` tool calls (non-stream, SSE with
   `role: assistant`, multi-turn) PASS; all 8 `qwen4-effort-aliases` (`off`/`none`/`low`/`minimal`/`medium`/`high`/
-  `xhigh`/`max`) PASS; diverse single-depth needles at 32k (`32,923` tok: 1,327.5 tok/s prefill, 131.1 tok/s decode,
-  peak 15,162 MiB) and 128k (`131,113` tok: 1,365.8 tok/s prefill, 137.5 tok/s decode, peak 15,173 MiB) both recalled
-  with 0 allocation retries.
-- Qwen3.8-27B API (`64k`, 1 slot, `bench/bench_api.py`): code `156.7` tok/s, prose (sampled) `70.0` tok/s, prefill
-  `1,309` at 8k and `1,349` at 30k; peak card VRAM 15,255 MiB (desktop at 2,202 MiB), 0 failed allocations.
-- Inkling 2 Mini API (`32k`, 1 slot, DFlash2 8.0 bpw, greedy 500-token coding prompt): loaded in 4.1 s, `103.8` tok/s
-  server (`99.0` wall, 407/651 = 63% draft accept).
-- Container smoke test (`ghcr.io/parth-thakre/exl3-rdna4:latest` built from `303718d` on `ba40190`, rootless Podman on
-  Fedora 45, `SPLIT=160` via `container/run.sh`): Qwen4 loaded as default profile, `reasoning_effort: medium` accepted,
-  300 greedy tokens generated cleanly (`246/378` = 65% draft accept; first request included cold Triton compile).
+  `xhigh`/`max`) PASS. Clean long-context run (`ab-ee128030-s144-longctx-clean_20261206_025945/summary.json`,
+  `all_pass=True`): 32k (`32,988` tok: `1,493.4` tok/s prefill, `129.7` tok/s decode, `recall=True`, peak `15,261 MiB`),
+  128k (`131,144` tok: `1,568.0` tok/s prefill, `135.1` tok/s decode, `recall=True`, peak `15,330 MiB`), and 2×64k
+  concurrent multi-needle (`132,688` total prompt tok, `85.98 s` wall, `all_recalled=True`, peak `15,362 MiB`), all with
+  0 allocation retries.
+- Qwen3.8-27B API (`64k`, 1 slot, `bench/bench_api.py`, `port_ee128030_api_qwen38.log`): code `156.7` tok/s, prose
+  (sampled) `70.0` tok/s, prefill `1,309` at 8k and `1,349` at 30k; peak card VRAM 15,255 MiB (desktop at 2,202 MiB),
+  0 failed allocations.
+- Inkling 2 Mini API (`32k`, 1 slot, DFlash2 8.0 bpw, greedy 500-token coding prompt, `inkling_ee128030_32k.log`):
+  loaded in 4.1 s, `103.8` tok/s server (407/651 = 63% draft accept; `5.05 s` total).
+- Prior container smoke test (for reference, on the `ba40190`-based `ghcr.io/parth-thakre/exl3-rdna4@sha256:1b361878...`
+  image built from `303718d`, rootless Podman on Fedora 45, `SPLIT=160` via `container/run.sh`): Qwen4 loaded as default
+  profile, `reasoning_effort: medium` accepted, 300 greedy tokens generated cleanly (`246/378` = 65% draft accept; first
+  request included cold Triton compile).
 
 #### ba40190 (2026-12-04 to 2026-12-06)
 
