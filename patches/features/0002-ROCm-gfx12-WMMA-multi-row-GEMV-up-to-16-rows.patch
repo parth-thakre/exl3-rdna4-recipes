@@ -1,4 +1,4 @@
-From bd978726bbbaa60df929528750a7986721586105 Mon Sep 17 00:00:00 2001
+From 6ad86dc7fc8bb9cbc906556a825bd752cf357fbe Mon Sep 17 00:00:00 2001
 From: local <local@localhost>
 Date: Tue, 6 Oct 2026 13:16:27 +0530
 Subject: [PATCH 02/17] ROCm: gfx12 WMMA multi-row GEMV up to 16 rows
@@ -64,7 +64,7 @@ index a8ddd90c..3a8bb663 100644
  
  k-tiles decoded per WMMA batch in the `EXL3_GEMV_WMMA` kernel: `1`, `2` or `4`.
 diff --git a/exllamav3/exllamav3_ext/quant/exl3_gemm.cu b/exllamav3/exllamav3_ext/quant/exl3_gemm.cu
-index 6ec4386e..bd68906e 100644
+index e839b0ef..77c29d6a 100644
 --- a/exllamav3/exllamav3_ext/quant/exl3_gemm.cu
 +++ b/exllamav3/exllamav3_ext/quant/exl3_gemm.cu
 @@ -200,9 +200,9 @@ int exl3_gemm_gr
@@ -79,7 +79,7 @@ index 6ec4386e..bd68906e 100644
          && (!half_k || exl3_rocm_half_gemv_enabled()))
      {
          if (exl3_gemv_multirow_try_launch
-@@ -699,9 +699,9 @@ int exl3_mgemm_gr
+@@ -700,9 +700,9 @@ int exl3_mgemm_gr
  
  #if defined(USE_ROCM)
      // RDNA: the plain-launch multi-matrix GEMVs (rocm/quant/exl3_mgemv_rdna.cu, exl3_gemv_multirow_rdna.cu)

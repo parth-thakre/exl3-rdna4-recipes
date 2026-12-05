@@ -371,7 +371,7 @@ index 8cb75492..b3a1bbd7 100644
  
      void run_bszN_gr
 diff --git a/exllamav3/exllamav3_ext/quant/exl3_gemm.cu b/exllamav3/exllamav3_ext/quant/exl3_gemm.cu
-index 6ec4386e..cc397382 100644
+index e839b0ef..1bcb75ad 100644
 --- a/exllamav3/exllamav3_ext/quant/exl3_gemm.cu
 +++ b/exllamav3/exllamav3_ext/quant/exl3_gemm.cu
 @@ -200,9 +200,9 @@ int exl3_gemm_gr
@@ -386,7 +386,7 @@ index 6ec4386e..cc397382 100644
          && (!half_k || exl3_rocm_half_gemv_enabled()))
      {
          if (exl3_gemv_multirow_try_launch
-@@ -699,9 +699,9 @@ int exl3_mgemm_gr
+@@ -700,9 +700,9 @@ int exl3_mgemm_gr
  
  #if defined(USE_ROCM)
      // RDNA: the plain-launch multi-matrix GEMVs (rocm/quant/exl3_mgemv_rdna.cu, exl3_gemv_multirow_rdna.cu)
@@ -1036,7 +1036,7 @@ index 4c4ab06a..ad5c006f 100644
              x = self.attached_model().tp_producer.send(x)
              x = self.attached_model().tp_dispatch_master(mp_model_forward_embedding, (x, params))
 diff --git a/exllamav3/modules/attention_fn/bc_attn.py b/exllamav3/modules/attention_fn/bc_attn.py
-index 489a9a0b..357c1fab 100644
+index 97f7f670..88e9a621 100644
 --- a/exllamav3/modules/attention_fn/bc_attn.py
 +++ b/exllamav3/modules/attention_fn/bc_attn.py
 @@ -371,7 +371,9 @@ class BCAttn:
@@ -1694,10 +1694,10 @@ index 5096a98b..89a98df4 100644
                      u = self.ups[s].forward(x, params)
                      if "capture_sens" in params:
 diff --git a/exllamav3/modules/sparse_head.py b/exllamav3/modules/sparse_head.py
-index e99fa431..abc66afe 100644
+index 39645036..fd868d7c 100644
 --- a/exllamav3/modules/sparse_head.py
 +++ b/exllamav3/modules/sparse_head.py
-@@ -496,12 +496,12 @@ class SparseHead:
+@@ -525,12 +525,12 @@ class SparseHead:
          return logits
  
  
@@ -1712,8 +1712,8 @@ index e99fa431..abc66afe 100644
              v = torch.tanh(v / lin.softcap) * lin.softcap
          if lin.post_scale != 1.0:
              v = v * lin.post_scale
-@@ -555,13 +555,16 @@ class SparseHead:
-         return (self.weight, self.bias, self.n_active, self.cols, self._scratch, lin.pre_scale, lin.softcap, lin.post_scale)
+@@ -592,13 +592,16 @@ class SparseHead:
+         )
  
  
 -    def topk(self, x: torch.Tensor, k: int, scale: float = 1.0, softcap: float = 0.0) -> tuple[torch.Tensor, torch.Tensor]:

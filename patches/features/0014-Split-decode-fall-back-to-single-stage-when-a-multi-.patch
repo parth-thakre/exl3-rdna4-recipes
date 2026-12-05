@@ -1,4 +1,4 @@
-From 506ec311682776c5ac3df6ec9fcc990cf13ece6c Mon Sep 17 00:00:00 2001
+From 722c3809b143d8c7fb07bbef6946400285c91e54 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 12 Oct 2026 02:07:58 +0530
 Subject: [PATCH 14/17] Split-decode: fall back to single-stage when a
@@ -19,7 +19,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 30 insertions(+), 8 deletions(-)
 
 diff --git a/exllamav3/modules/attention_fn/bc_attn.py b/exllamav3/modules/attention_fn/bc_attn.py
-index 089ab257..357c1fab 100644
+index e98964dc..88e9a621 100644
 --- a/exllamav3/modules/attention_fn/bc_attn.py
 +++ b/exllamav3/modules/attention_fn/bc_attn.py
 @@ -448,8 +448,15 @@ class BCAttn:

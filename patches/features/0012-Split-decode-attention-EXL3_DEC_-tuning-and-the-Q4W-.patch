@@ -1,4 +1,4 @@
-From 74efd90a0923bf667479772ae49271409cadb371 Mon Sep 17 00:00:00 2001
+From d8187b1edeeb2ccaebc5783c57e1584de30f8abe Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Sat, 10 Oct 2026 20:34:11 +0530
 Subject: [PATCH 12/17] Split-decode attention: EXL3_DEC_* tuning and the Q4W
@@ -64,7 +64,7 @@ index c399bea6..d4b0130b 100644
  
  Print one line per attention module/cache-layer pair when the graph-captured decode path is
 diff --git a/exllamav3/modules/attention_fn/bc_attn.py b/exllamav3/modules/attention_fn/bc_attn.py
-index 489a9a0b..089ab257 100644
+index 97f7f670..e98964dc 100644
 --- a/exllamav3/modules/attention_fn/bc_attn.py
 +++ b/exllamav3/modules/attention_fn/bc_attn.py
 @@ -371,7 +371,9 @@ class BCAttn:

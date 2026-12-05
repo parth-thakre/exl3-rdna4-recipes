@@ -1,15 +1,15 @@
 # Patches
 
-All current patches target ExLlamaV3 `ba40190` (v1.6.9 plus 12 commits, `dev` on 2026-12-04). Earlier bases are in this repo's git history: `b053208` (v1.6.9 plus one commit) before 2026-12-04, v1.6.7 (`8c593e4`) before 2026-12-03, v1.6.6 (`bd1f519`) before 2026-11-17, v1.6.5 (`cdc785d`) before 2026-11-02, and `dev` `0f685aa` (v1.6.1 plus two days) before 2026-10-27. TabbyAPI needs no patch because it accepts ROCm GPUs natively since `2fd6cc7` (this recipe pins `4d49d47`).
+All current patches target ExLlamaV3 `ee128030` (v1.7.0 plus 15 commits, `dev` on 2026-12-05). Earlier bases are in this repo's git history: `ba40190` (v1.6.9 plus 12 commits) before 2026-12-06, `b053208` (v1.6.9 plus one commit) before 2026-12-04, v1.6.7 (`8c593e4`) before 2026-12-03, v1.6.6 (`bd1f519`) before 2026-11-17, v1.6.5 (`cdc785d`) before 2026-11-02, and `dev` `0f685aa` (v1.6.1 plus two days) before 2026-10-27. TabbyAPI needs no patch because it accepts ROCm GPUs natively since `2fd6cc7` (this recipe pins `4d49d47`).
 
 | File | Applied by `setup/build_exllamav3.sh` | Contents |
 |---|---|---|
-| `exllamav3-rdna4.patch` | Always | Full combined diff: `git diff ba40190 rdna4-ba401909`. |
+| `exllamav3-rdna4.patch` | Always | Full combined diff: `git diff ee128030 rdna4-ee128030`. |
 | `features/*.patch` | No | Same changes split into 17 commits for reading and review. |
 | `previous/exllamav3-rdna4-0662fac.patch` | Only if you select the previous base (`setup/versions.sh`) | Unchanged patch for the previous base (`0662fac`). |
 | `previous/pr423-dflash2-rejection-sampling-0662fac.patch` | Only with `WITH_PR423=1` on the previous base | Open upstream PR #423 by Rafa ([@rafatxf](https://github.com/rafatxf)), including review fixes. |
 
-`rdna4-ba401909` (tip `3af17edc`) is our working branch. Its first 16 commits on the previous base (`b053208`) are published as [`rdna4-up169`](https://github.com/parth-thakre/exllamav3/tree/rdna4-up169) at parth-thakre/exllamav3; `0017` is new on `ba40190`. The combined patch is the validated artifact that `setup/build_exllamav3.sh` compiles. It touches only source files, `doc/env_vars.md`, and five tests (`test_gemv32.py`, `test_greedy_equal.py`, `tests/kernels/attention/test_paged_decode_layout.py`, `tests/modules/draft/test_dflash2_looped.py`, `tests/modules/draft/test_dflash2_gated_residual.py`). The 17 files in `features/` are `git format-patch` output from `rdna4-ba401909`; applying them in order with `git am` on `ba40190` yields the same tree as `exllamav3-rdna4.patch`.
+`rdna4-ee128030` (tip `fb3f22ef`) is our working branch (rebased from [`rdna4-ba401909`](https://github.com/parth-thakre/exllamav3/tree/rdna4-ba401909) and [`rdna4-up169`](https://github.com/parth-thakre/exllamav3/tree/rdna4-up169) at parth-thakre/exllamav3). The combined patch is the validated artifact that `setup/build_exllamav3.sh` compiles. It touches only source files, `doc/env_vars.md`, and five tests (`test_gemv32.py`, `test_greedy_equal.py`, `tests/kernels/attention/test_paged_decode_layout.py`, `tests/modules/draft/test_dflash2_looped.py`, `tests/modules/draft/test_dflash2_gated_residual.py`). The 17 files in `features/` are `git format-patch` output from `rdna4-ee128030`; applying them in order with `git am` on `ee128030` yields the same tree as `exllamav3-rdna4.patch`.
 
 ## Commit breakdown
 
@@ -30,6 +30,12 @@ The commit messages in `features/` reflect our development history and occasiona
 - **0f685aa to v1.6.5 (2026-10-27).** Needed one manual edit in `0004`. Upstream `f0dd8f6` replaced per-row gate/up buffers in `BC_GatedMLP` with views of shared statics (`slot_pair_view`), matching what `0004` had done. We kept upstream's implementation and raised its limit from `MAX_BSZN` (8) to `MLP_MAX_ROWS` (32) with our stricter scratch-size check in the constructor (`0004`'s commit message still describes the views as its own change). The other 14 commits applied cleanly.
 - **v1.6.6 (2026-11-02) and v1.6.7 (2026-11-17).** All 15 commits applied without changes.
 - **b053208 (2026-12-03).** Needed manual edits in `0012`, `0014`, and `0015`. Upstream added per-query decode kernels for Inkling 2's relative-bias attention (`_paged_attn_decode_split_kernel_pq` and its combine kernel) alongside the plain split-decode kernel. We kept upstream's kernels for the per-query path; only the plain path selects our kernel by cache bits (Q4W for 4-bit caches), and the single-stage fallback (`0014`) wraps whichever split kernel was chosen. Upstream also moved split decode and its combine kernel to base-2 logarithms (`f49e6143`, `exp2` with the scale multiplied by `log2(e)`), so `0012`'s Q4W kernel now does the same, and its partial maxima feed upstream's combine kernel. An initial draft missed the base-2 change and picked the split kernel before cache bits were known; code review caught both, and the kernel tests pass with the recipe's settings ([`notes/measurements.md`](../notes/measurements.md#b053208-2026-12-03-to-2026-12-04)). The launch pick (`0015`) is also keyed on the chosen kernel name and per-query extents so the two paths never share a cached pick. The other 12 commits applied unchanged.
+
+- **ee128030 (2026-12-06).** All 17 commits applied cleanly onto `ee128030` (v1.7.0 plus 15 commits on `dev`) with zero conflicts. Three files were touched by both upstream (`ba40190..ee128030`) and our series, all in orthogonal sections:
+  - `exl3_gemm.cu`: upstream's multi-row FP32 streaming GEMV (`91c1a47`) is inside `#if !defined(USE_ROCM)`, while our `exl3_gemv_max_m()` dispatch is inside `#if defined(USE_ROCM)`.
+  - `bc_attn.py`: upstream's `QSA: Wire graphs for bsz>1` (`38eee31`) updates the `regime == 1` QSA builder, while our `0012`/`0014` stay in the plain GQA split-decode builder.
+  - `sparse_head.py`: upstream's int8 quantization (`91c1a47`) updates `argmax` / `update`, while our `0016` adds `head_softcap` to `_transform` and `topk`.
+  Verified `git apply` of `exllamav3-rdna4.patch` and `git am` of all 17 files in `features/` both reproduce `rdna4-ee128030` (`fb3f22ef`) byte-for-byte, and the rebuilt `gfx1201` extension passed all kernel, greedy parity, PPL, and Qwen4/Qwen3.8/Inkling API checks ([`notes/measurements.md`](../notes/measurements.md#ee128030-since-2026-12-06)).
 
 - **ba40190 (2026-12-04).** Needed one manual edit, in `0004`; the other 15 commits applied unchanged. Upstream #653 and its follow-ups (`c1eaef8`, `d377683`, `8aa9fe8`) fixed the ROCm load failure that our 32-row statics had also avoided on `b053208`: `MAX_BSZN` is now 32 on every backend, in both `mlp.h` and `modules/mlp.py` (which `block_sparse_mlp.py` imports), and the `GatedMLP` BC path is taken up to `DECODE_MAX_BSZ` rows (8 on ROCm). `0004` conflicted on that one condition. We kept upstream's `MAX_BSZN = 32` and gate on `_bc_mlp_max_rows` (default `MLP_MAX_ROWS` = 32, lowered by `EXL3_BC_MLP_MAX_ROWS`), so ROCm still graphs 9 to 32 rows. `MLP_MAX_ROWS` stays its own define: it sizes only `BC_GatedMLP`'s statics and its graph table (`[2][MLP_MAX_ROWS]` after `0008`). `0004`'s commit message and comments now describe the new upstream state, and `0007`'s doc says `8` matches upstream's ROCm limit instead of "the previous limit".
 
@@ -91,8 +97,8 @@ Enable it on the previous base with `WITH_PR423=1 setup/build_exllamav3.sh` (plu
 `setup/regen_patches.sh` generates the combined diff, per-commit files under `features/`, and mail patches from a local checkout carrying the work branch. The current files came from:
 
 ```bash
-setup/regen_patches.sh --repo "$WORK" ba4019097d2b117145d1830500af6686980c48e5 rdna4-ba401909
-setup/regen_patches.sh --features patches/features --repo "$WORK" ba4019097d2b117145d1830500af6686980c48e5 rdna4-ba401909
+setup/regen_patches.sh --repo "$WORK" ee1280300d383b956e2f85e7fa4faecd6c0df8b3 rdna4-ee128030
+setup/regen_patches.sh --features patches/features --repo "$WORK" ee1280300d383b956e2f85e7fa4faecd6c0df8b3 rdna4-ee128030
 ```
 
 After porting to a newer upstream commit, regenerate the patches and update `EXLLAMAV3_COMMIT` in `setup/versions.sh`.

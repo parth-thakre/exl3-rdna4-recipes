@@ -1,4 +1,4 @@
-From 724a76dca0f0a649f1ef7f0dc9b495a34ba5f6e3 Mon Sep 17 00:00:00 2001
+From e769954e4589d4c1f36a1ee426f71d461d25ed98 Mon Sep 17 00:00:00 2001
 From: local <local@localhost>
 Date: Tue, 6 Oct 2026 11:55:03 +0530
 Subject: [PATCH 01/17] ROCm: gfx12 WMMA multi-row GEMV (EXL3_GEMV_WMMA)

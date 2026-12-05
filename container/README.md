@@ -1,6 +1,6 @@
 # Container
 
-One image serves all three profiles with our RDNA4-patched ExLlamaV3 (`ba40190`) and TabbyAPI (`4d49d47`): **Qwen4-35B-A3B** (default) with RadixArk's DFlash2 drafter at 256k shared context (or `CTX=1m` for native 1M context, half or 240/256 of each layer's routed experts on the CPU), **Qwen3.8-27B** (`MODEL=qwen38`, alias `MODEL=qwen`) with DFlash2 at 96k (128k optional), or **Inkling 2 Mini** (`MODEL=inkling`) with inco.ai's DFlash2 drafter at 128k. Model weights download once into a host directory and mount read-only.
+One image serves all three profiles with our RDNA4-patched ExLlamaV3 (`ee128030`, v1.7.0 + 15) and TabbyAPI (`4d49d47`): **Qwen4-35B-A3B** (default) with RadixArk's DFlash2 drafter at 256k shared context (or `CTX=1m` for native 1M context, half or 240/256 of each layer's routed experts on the CPU), **Qwen3.8-27B** (`MODEL=qwen38`, alias `MODEL=qwen`) with DFlash2 at 96k (128k optional), or **Inkling 2 Mini** (`MODEL=inkling`) with inco.ai's DFlash2 drafter at 128k. Model weights download once into a host directory and mount read-only.
 
 ## Host requirements
 

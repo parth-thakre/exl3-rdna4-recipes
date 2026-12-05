@@ -1,4 +1,4 @@
-From e0ddf43ea8780953d758e0a9b8883085c63485df Mon Sep 17 00:00:00 2001
+From 3751074ef12706e13f2f164abdc29463432d25e6 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 19:58:30 +0530
 Subject: [PATCH 16/17] DFlash2: run on looped targets (Inkling 2 Mini) and
@@ -276,10 +276,10 @@ index d161d744..b7d4daf8 100644
          if self.post_scale != 1.0:
              x *= self.post_scale
 diff --git a/exllamav3/modules/sparse_head.py b/exllamav3/modules/sparse_head.py
-index e99fa431..abc66afe 100644
+index 39645036..fd868d7c 100644
 --- a/exllamav3/modules/sparse_head.py
 +++ b/exllamav3/modules/sparse_head.py
-@@ -496,12 +496,12 @@ class SparseHead:
+@@ -525,12 +525,12 @@ class SparseHead:
          return logits
  
  
@@ -294,8 +294,8 @@ index e99fa431..abc66afe 100644
              v = torch.tanh(v / lin.softcap) * lin.softcap
          if lin.post_scale != 1.0:
              v = v * lin.post_scale
-@@ -555,13 +555,16 @@ class SparseHead:
-         return (self.weight, self.bias, self.n_active, self.cols, self._scratch, lin.pre_scale, lin.softcap, lin.post_scale)
+@@ -592,13 +592,16 @@ class SparseHead:
+         )
  
  
 -    def topk(self, x: torch.Tensor, k: int, scale: float = 1.0, softcap: float = 0.0) -> tuple[torch.Tensor, torch.Tensor]:

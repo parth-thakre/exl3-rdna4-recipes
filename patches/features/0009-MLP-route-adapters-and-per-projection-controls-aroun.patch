@@ -1,4 +1,4 @@
-From 53ee43d5b98c83bd112059457ccc59e7990bd1c6 Mon Sep 17 00:00:00 2001
+From 78438350c76d284b207f3ef7aff7fbe422cc057f Mon Sep 17 00:00:00 2001
 From: local <local@localhost>
 Date: Tue, 6 Oct 2026 14:25:08 +0530
 Subject: [PATCH 09/17] MLP: route adapters and per-projection controls around

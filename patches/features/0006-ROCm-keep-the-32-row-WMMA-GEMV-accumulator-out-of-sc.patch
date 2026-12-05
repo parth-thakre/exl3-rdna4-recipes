@@ -1,4 +1,4 @@
-From af37fe5d6d510e66db095724b636a084bdc109ff Mon Sep 17 00:00:00 2001
+From 69446a13d99577b5d8257f2f60e4da149595154e Mon Sep 17 00:00:00 2001
 From: local <local@localhost>
 Date: Tue, 6 Oct 2026 13:42:26 +0530
 Subject: [PATCH 06/17] ROCm: keep the 32-row WMMA GEMV accumulator out of
