@@ -724,14 +724,21 @@ QSA / GDN `conv1d+SiLU` / `ba` epilogues, and ROCm RDNA4 ports `1aa6b900` + `e90
 `GatedResidual` decode `hc_apply` fold, and `bsz=2..8` GPU token-collision MoE decode) with 14 commits (`wt-rdna4-e900f844`
 at `81e554f2`), and TabbyAPI `main` `4d49d47` unchanged.
 
-- **ROCm MoE aux-stream stall (`EXL3_MOE_SHARED_STREAM`):** Upstream `aac7c0fc`/`1aa6b900` defaulted
-  `EXL3_MOE_SHARED_STREAM=1` on ROCm, running `shared_experts->run_bszN` (eager kernels on ROCm since `EXL3_GRAPHS`
-  defaults to 0) on a non-blocking aux stream with per-layer `hipEventRecord`/`hipStreamWaitEvent` fork/join barriers
-  (`blocksparse_mlp.cpp:80-179, 335-340`). On Parth's RX 9070 XT (`gfx1201`, Fedora 45 kernel 7.3.8) with `SPLIT=128`
-  CPU-split routed experts, toggling `EXL3_MOE_SHARED_STREAM=0` cut solo coding step time from `44.26 → 24.95 ms/step`
-  (`123.05 → 228.00 tok/s`, and `247.93 tok/s` / `23.47 ms/step` with `EXL3_DEC_Q4W=0`). Patch `0014` defaults
-  `EXL3_MOE_SHARED_STREAM=0` on ROCm (also exported in `setup/env.sh`), and `serve/run_tabby_qwen4.sh` defaults
-  `EXL3_DEC_Q4W=0` for Qwen4's fused QSA while keeping `EXL3_DEC_Q4W=1` for Qwen3.8/Inkling GQA.
+- **ROCm MoE aux-stream regression on CPU-split (`EXL3_MOE_SHARED_STREAM`, upstream [#706](https://github.com/turboderp-org/exllamav3/issues/706)):**
+  Upstream `1aa6b900` enabled `EXL3_MOE_SHARED_STREAM=1` on ROCm, running `shared_experts->run_bszN` (eager kernels on
+  ROCm since `EXL3_GRAPHS` defaults to 0) on a non-blocking aux stream (`blocksparse_mlp.cpp:80-179, 335-340`). An
+  alternated fresh-process A/B on unmodified `e900f844` on Parth's RX 9070 XT (`gfx1201`, Fedora 45 kernel 7.3.8,
+  `logs/shared_stream_ab_e900f844.json`, `logs/shared_fused_2x2_e900f844.json`) isolated the regression to CPU-split MoE:
+  - **Pure GPU (`moe_cpu_split=0`, 10 real Qwen4 MoE layers × 4, median of 3 runs):** `EXL3_MOE_SHARED_STREAM=1` is
+    **10.9–22.4% faster** (`1.12×–1.29×`) on `m.forward` (`2.95 vs 3.80 ms` at `bsz=1`, `8.03 vs 9.01 ms` at `bsz=8`)
+    and **11.3–15.3% faster** (`1.13×–1.18×`) on direct `bc.run_bszN`.
+  - **CPU-split (`moe_cpu_split=128`, 2×2 `SHARED_STREAM` × `EXL3_MOE_SPLIT_FUSED`):** `EXL3_MOE_SHARED_STREAM=1` slows
+    isolated 40-layer MoE **2.24×–3.39×** (`FUSED=1`, `4.93 → 16.68 ms` at `bsz=1`) and **2.22×–3.67×** (`FUSED=0`), and
+    cuts undrafted `Generator` decode **1.81×–2.61×** (`FUSED=1`: `81.9 → 31.3` at `bsz=1`, `359.6 → 198.9 tok/s` at
+    `bsz=8`) and **1.92×–2.65×** (`FUSED=0`).
+  - Patch `0014` defaults `EXL3_MOE_SHARED_STREAM=0` on ROCm (also exported in `setup/env.sh`; pure-GPU MoE models can
+    override with `EXL3_MOE_SHARED_STREAM=1`), and `serve/run_tabby_qwen4.sh` defaults `EXL3_DEC_Q4W=0` for Qwen4's fused
+    QSA while keeping `EXL3_DEC_Q4W=1` for Qwen3.8/Inkling GQA.
 - **Kernel & unit tests (`wt-rdna4-e900f844`):** `559 passed, 13 skipped` across `tests/kernels/moe/` (`311 passed, 12 skipped`),
   `tests/modules/hyperconnections/test_gated_residual.py`, `tests/kernels/attention/test_paged_decode_layout.py`, and
   `tests/modules/draft/test_dflash2_looped.py`.

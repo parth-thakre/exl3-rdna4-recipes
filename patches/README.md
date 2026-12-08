@@ -19,7 +19,7 @@ All current patches target ExLlamaV3 `e900f844` (v1.7.1 plus 10 commits, `dev` o
 4. `0008`: runs [inco.ai's DFlash2 drafter for Inkling 2 Mini](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2) on looped targets (`selector_softcap_mode: after_correction`, `head_raw_logits`, `tests/modules/draft/test_dflash2_looped.py`).
 5. `0009`–`0012`: GPU-owner tests (`test_gemv32.py`, `test_greedy_equal.py`) and layout-override / graph-mode test & doc updates.
 6. `0013`: `gfx12` WMMA multi-row GEMV for 2–32 rows (`EXL3_GEMV_WMMA`, two M tiles up to 32 rows, accumulator kept in registers), ported onto `e900f844` and extended to support upstream's sliced `n_stride_list`/`had_src_list` Attention QKV & GDN QKVZ paths.
-7. `0014`: defaults `EXL3_MOE_SHARED_STREAM=0` on ROCm (`#if defined(USE_ROCM)` in `blocksparse_mlp.cpp`) to avoid an observed `~19 ms/step` aux-stream decode stall on `gfx1201` with CPU-split routed MoE experts.
+7. `0014`: defaults `EXL3_MOE_SHARED_STREAM=0` on ROCm (`#if defined(USE_ROCM)` in `blocksparse_mlp.cpp`) to avoid the `1.8–2.6×` undrafted decode / `2.2–3.4×` layer slowdown on `gfx1201` with CPU-split routed MoE experts (reported upstream in [#706](https://github.com/turboderp-org/exllamav3/issues/706); pure-GPU MoE `moe_cpu_split=0` still benefits from `EXL3_MOE_SHARED_STREAM=1`).
 
 *(Dropped because merged upstream: Qwen4 `GatedResidual` DFlash2 `export_state`, previously `0017` from issue [#665](https://github.com/turboderp-org/exllamav3/issues/665), landed in ExLlamaV3 v1.7.1 via `#686`/`d3417c97`.)*
 
