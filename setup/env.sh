@@ -53,6 +53,9 @@ if [ "${EXL3_TUNING:-1}" = 0 ]; then
 else
     # gfx12 WMMA multi-row GEMV for draft verification.
     export EXL3_GEMV_WMMA=${EXL3_GEMV_WMMA:-1}
+    # Keep MoE shared experts on the main HIP stream (also the ROCm default in patch 0014): upstream's aux stream
+    # (aac7c0fc / 1aa6b900) adds ~19 ms/step of cross-stream hipEventRecord/hipStreamWaitEvent stalls on gfx1201.
+    export EXL3_MOE_SHARED_STREAM=${EXL3_MOE_SHARED_STREAM:-0}
     # Split-decode attention tuned for gfx1201: the whole GQA group per program, 4 warps, 16-token tiles.
     # 60k deep, 8-row verify: 1961 -> ~605 us per layer; 1-row decode 550 -> ~336 us (bench/bench_decode_attn.py).
     export EXL3_DEC_GROUP=${EXL3_DEC_GROUP:-1} EXL3_DEC_WARPS=${EXL3_DEC_WARPS:-4} EXL3_DEC_BLOCK_N=${EXL3_DEC_BLOCK_N:-16}

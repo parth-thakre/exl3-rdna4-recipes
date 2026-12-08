@@ -1,0 +1,41 @@
+From 9f6bfad3d668f4ab555eb42bf681274fb126c87a Mon Sep 17 00:00:00 2001
+From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 11:27:52 +0530
+Subject: [PATCH 14/14] ROCm: Default EXL3_MOE_SHARED_STREAM=0 to avoid
+ cross-stream HIP stalls on gfx12
+
+---
+ .../exllamav3_ext/libtorch/blocksparse_mlp.cpp      | 13 +++++++++----
+ 1 file changed, 9 insertions(+), 4 deletions(-)
+
+diff --git a/exllamav3/exllamav3_ext/libtorch/blocksparse_mlp.cpp b/exllamav3/exllamav3_ext/libtorch/blocksparse_mlp.cpp
+index ca185538..a235c365 100644
+--- a/exllamav3/exllamav3_ext/libtorch/blocksparse_mlp.cpp
++++ b/exllamav3/exllamav3_ext/libtorch/blocksparse_mlp.cpp
+@@ -73,17 +73,22 @@ std::tuple<at::Tensor, at::Tensor> blocksparse_mlp_routing(
+     }
+ }
+ 
+-// EXL3_MOE_SHARED_STREAM=1 (default) runs the shared expert on a dedicated non-blocking aux
+-// stream so it overlaps routing + routed MoE, joining on main_stream right before routed Kernel B
+-// (CUDA) or the shared-expert merge (ROCm). Set EXL3_MOE_SHARED_STREAM=0 to run on the single
+-// main stream.
++// EXL3_MOE_SHARED_STREAM runs the shared expert on a dedicated non-blocking aux stream so it
++// overlaps routing + routed MoE, joining on main_stream right before routed Kernel B (CUDA) or
++// the shared-expert merge (ROCm). Default on for CUDA, off for ROCm (on gfx1201, cross-stream
++// hipEventRecord/hipStreamWaitEvent around the graphed shared expert adds ~19 ms/step across
++// 40 layers). Set EXL3_MOE_SHARED_STREAM=1 or 0 to override explicitly.
+ static bool moe_shared_stream_enabled()
+ {
+     static int enabled = -1;
+     if (enabled < 0)
+     {
+         const char* e = std::getenv("EXL3_MOE_SHARED_STREAM");
++#if defined(USE_ROCM)
++        enabled = (e && *e == '1') ? 1 : 0;
++#else
+         enabled = (e && *e == '0') ? 0 : 1;
++#endif
+     }
+     return enabled != 0;
+ }

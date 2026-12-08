@@ -2,18 +2,18 @@
 
 Run **Qwen4-35B-A3B** (`3.65bpw_h5_ng8` + DFlash2) on a single 16 GB AMD RX 9070 XT (or RX 9070, `gfx1201`; only the **9070 XT** has been tested) + 32 GB RAM on Linux as a local OpenAI-compatible server:
 
-- **Default (`256k` daily driver):** 256k shared context, 4 parallel slots, vision & tools on — **127 tok/s** solo / **213 tok/s** (4×) coding, **1,900–1,950 tok/s** prefill.
+- **Default (`256k` daily driver):** 256k shared context, 4 parallel slots, vision & tools on — **140.3 e2e / 157.1 decode tok/s** solo coding (`+30.6–31.8%` over `ee128030`), **92.5 e2e / 98.9 decode tok/s** solo prose, **207.6 tok/s** (4×) coding, **1,900–2,677 tok/s** prefill.
 - **Native 1M toggle (`CTX=1m`):** full **1,048,576-token** Q4 KV cache on one free 16 GB GPU — flat **1,165–1,210 tok/s** fresh prefill (~14–15 min for 1M tokens), **101.5 tok/s** server (**104.8** client) code decode, **36.6–41.2 tok/s** prose decode, **~0.5 s** server (**1.8–1.9 s** wall) cached-prefix TTFT, and **3/3 needles recalled verbatim**, with **1.28 GiB VRAM** and **6.01 GiB RAM** still free.
 
 Also ships **Qwen3.8-27B** (`MODEL=qwen38`) and **Inkling 2 Mini** (`MODEL=inkling`) profiles for 16 GB RAM machines.
 
-Wraps upstream [ExLlamaV3](https://github.com/turboderp-org/exllamav3) (`ee128030`, `dev` v1.7.0 + 15) + our 17-commit RDNA4 patch and unmodified [TabbyAPI](https://github.com/theroyallab/tabbyAPI) (`4d49d47`). Independent project, not affiliated with or endorsed by ExLlamaV3, TabbyAPI, DFlash2, Qwen, Thinking Machines, ProCreations or RadixArk.
+Wraps upstream [ExLlamaV3](https://github.com/turboderp-org/exllamav3) (`e900f844`, `dev` v1.7.1 + 10) + our 14-commit RDNA4 patch and unmodified [TabbyAPI](https://github.com/theroyallab/tabbyAPI) (`4d49d47`). Independent project, not affiliated with or endorsed by ExLlamaV3, TabbyAPI, DFlash2, Qwen, Thinking Machines, ProCreations or RadixArk.
 
 ---
 
 ## Qwen4-35B-A3B: 256k daily driver or 1M native context
 
-One toggle switches between the 4-slot daily driver and native 1M context. Free-card `SPLIT=128` and `CTX=1m` baseline numbers below were measured on `ba40190` on Parth's RX 9070 XT (Ryzen 7 9700X with `avx512-vbmi` + DDR5, 32 GB RAM, Fedora 45, NVMe SSD, host install); rebasing onto `ee128030` (v1.7.0 + 15: `QSA` `bsz>1` graphs + `PLELayer` fast decode) moved a matched `SPLIT=144` A/B to **+7.6%** solo coding server decode (`132.7 → 142.8 tok/s`), **−1.0%** at 2× (`165.6 → 164.0`), **+7.0%** at 3× (`199.5 → 213.5`), **+3.5%** at 4× (`227.1 → 235.1` aggregate wall), and **+14.6–16.8%** sampled prose (`50.9–53.9 → 59.5–61.8 tok/s`, [`notes/measurements.md`](notes/measurements.md#ee128030-since-2026-12-06)). Concurrent requests **share** the context window.
+One toggle switches between the 4-slot daily driver and native 1M context. Free-card `SPLIT=128` and `CTX=1m` baseline numbers in the table below were measured on `ba40190` on Parth's RX 9070 XT (Ryzen 7 9700X with `avx512-vbmi` + DDR5, 32 GB RAM, Fedora 45, NVMe SSD, host install). Rebasing onto **`e900f844`** (`v1.7.1` + 10: upstreamed Qwen4 DFlash2 `GatedResidual` export `#686`, `gfx12` MoE prefill fix `#697`, ROCm GatedResidual decode fold + GDN `conv1d+SiLU` + `bsz=2..8` MoE decode `1aa6b900`/`e900f844`, plus our `EXL3_MOE_SHARED_STREAM=0` ROCm default and Qwen4 `EXL3_DEC_Q4W=0`) moved a matched free-card `SPLIT=128` A/B vs `ee128030` (`fb3f22ef`) to **+30.6% / +31.8%** solo coding (`107.4 → 140.3` e2e, `119.2 → 157.1` decode tok/s), **+30.9% / +32.0%** solo prose (`70.7 → 92.5` e2e, `74.9 → 98.9` decode tok/s), **+32.4%** 4× concurrent DFlash2 (`156.8 → 207.6` tok/s), **+20–41%** undrafted decode (`60.9 → 72.8–80.3` `bsz=1`, `167.9 → 236.0` `bsz=4`), and **+21–71%** prefill (`1,572 → 1,904–2,677` tok/s at 16k; [`notes/measurements.md`](notes/measurements.md#e900f844-since-2026-12-08)). Concurrent requests **share** the context window.
 
 | Mode | Command | Context / Slots | Code Decode | Prose Decode | Prefill | Peak VRAM / Host RAM (32 GB) |
 |---|---|---|---|---|---|---|
@@ -59,7 +59,7 @@ Build once and download Qwen4:
 ```bash
 setup/fetch_deps.sh          # check ROCm/Python headers (Fedora: unpacks missing ones into deps/)
 setup/make_venv.sh           # .venv/ with PyTorch 2.13 (ROCm 7.2 wheels)
-setup/build_exllamav3.sh     # clone ExLlamaV3 ee128030, apply patches/exllamav3-rdna4.patch, build for gfx1201
+setup/build_exllamav3.sh     # clone ExLlamaV3 e900f844, apply patches/exllamav3-rdna4.patch, build for gfx1201
 setup/install_tabby.sh       # clone TabbyAPI 4d49d47, copy default config and serve/templates/
 setup/download_models.sh     # Qwen4-35B-A3B 3.65 bpw (38.8 GB) + BF16 DFlash2 draft (0.79 GB) — keep on SSD
 ```
@@ -187,13 +187,14 @@ Listens on `127.0.0.1` only. For Tailscale access, set `network.host` in your pr
 
 ## What our patch adds
 
-17 commits on top of upstream ExLlamaV3 `ee128030` (details in [`patches/README.md`](patches/README.md)):
+14 commits on top of upstream ExLlamaV3 `e900f844` (details in [`patches/README.md`](patches/README.md)):
 
-- **WMMA multi-row GEMV (`gfx12`)** — 8-token draft verification drops from ~1.55× to ~1.16× of a 1-row decode (`0001`–`0003`, `0005`–`0006`).
-- **32-row graphed `GatedMLP`** — extends the one-call ROCm decode path from 8 to 32 rows (`0004`, `0007`–`0009`).
-- **GQA split-decode attention & Q4W cache kernel** — tuned for `gfx1201` long-context decode (`0012`–`0015`).
-- **DFlash2 for Inkling 2 Mini (`0016`)** and **Qwen4 `GatedResidual` (`0017`)** — Python-only draft integrations (upstream issue [#665](https://github.com/turboderp-org/exllamav3/issues/665); kernel summary [#666](https://github.com/turboderp-org/exllamav3/issues/666)).
-- *(Our earlier register-held DeltaNet scan was merged upstream into `dev` at `0f685aa` from issue [#505](https://github.com/turboderp-org/exllamav3/issues/505).)*
+- **WMMA multi-row GEMV (`gfx12`, 2–32 rows, incl. sliced QKV/GDN)** — 8–32-row draft verification (`0013`, tests `0009`–`0012`); `+32.8%` on 4-slot Qwen4 DFlash2 vs stock `e900f844`.
+- **ROCm `EXL3_MOE_SHARED_STREAM=0` default (`0014`)** — keeps MoE shared experts on the main HIP stream, eliminating a `+19 ms/step` cross-stream `hipEventRecord`/`hipStreamWaitEvent` stall on `gfx1201` (`+85%` on solo Qwen4 DFlash2).
+- **32-row graphed `GatedMLP`** — extends the one-call ROCm decode path from 8 to 32 rows (`0001`–`0004`).
+- **GQA split-decode attention & Q4W cache kernel** — tuned for `gfx1201` long-context GQA decode (`0005`–`0007`; Qwen4 defaults `EXL3_DEC_Q4W=0` in `serve/run_tabby_qwen4.sh` for upstream's fused QSA).
+- **DFlash2 for Inkling 2 Mini (`0008`)** — Python-only looped-target draft integration.
+- *(Merged upstream: our Qwen4 `GatedResidual` DFlash2 export fix from issue [#665](https://github.com/turboderp-org/exllamav3/issues/665) landed in v1.7.1 via `#686`/`d3417c97`; our earlier DeltaNet register-scan landed at `0f685aa` from issue [#505](https://github.com/turboderp-org/exllamav3/issues/505); kernel summary [#666](https://github.com/turboderp-org/exllamav3/issues/666).)*
 
 ---
 
@@ -206,7 +207,7 @@ Run `./triage.sh` (or `./triage.sh --print` to save a redacted report without la
 Neither has occurred on the test machine at stock clocks/voltage. The one reported case ([#2](https://github.com/parth-thakre/exl3-rdna4-recipes/issues/2)) came from a gaming-stable undervolt (-60 mV) that failed under sustained prefill load.
 
 1. **Reset clocks/voltage to stock** (LACT / CoreCtrl — verify after reboot; `run_tabby.sh` and `container/run.sh` warn if overdrive is active; `ALLOW_NOT_STOCK=1` skips the prompt).
-2. **Test upstream kernel defaults:** `EXL3_TUNING=0 serve/run_tabby_qwen4.sh` (or `serve/run_tabby.sh` / `container/run.sh`) — disables the RDNA4 kernel overrides (greedy output verified token-for-token against plain upstream `ee128030` on Qwen3.8; Python DFlash2 hooks `0016`/`0017` stay active).
+2. **Test upstream kernel defaults:** `EXL3_TUNING=0 serve/run_tabby_qwen4.sh` (or `serve/run_tabby.sh` / `container/run.sh`) — disables the RDNA4 kernel overrides (Inkling DFlash2 hook `0008` and ROCm `EXL3_MOE_SHARED_STREAM=0` default `0014` stay active; set `EXL3_MOE_SHARED_STREAM=1` to test upstream's aux stream).
 3. **Free the GPU:** move display to the iGPU or test headless over SSH.
 4. **Pinpoint a hanging shader:** `AMD_SERIALIZE_KERNEL=3 AMD_LOG_LEVEL=3 AMD_LOG_MASK=2097152` logs each `ShaderName` before a hang (decimal mask, slow — single repro only).
 
@@ -219,7 +220,7 @@ When opening an issue, attach `./triage.sh --print` (plus `sudo journalctl -k -b
 | File | Contents |
 |---|---|
 | [`notes/measurements.md`](notes/measurements.md) | Full benchmarks (Qwen4 256k & native 1M climb + prose, 3.05 bpw, Qwen3.8, Inkling 2 Mini), GPQA, kernel checks, limitations |
-| [`patches/README.md`](patches/README.md) | All 17 commits in `patches/exllamav3-rdna4.patch`, porting notes, previous base |
+| [`patches/README.md`](patches/README.md) | All 14 commits in `patches/exllamav3-rdna4.patch`, porting notes, previous base |
 | [`container/README.md`](container/README.md) | Container options, Podman/Docker/Omarchy notes, manual commands, image build |
 | [`serve/open-webui.md`](serve/open-webui.md) | Open WebUI setup and Qwen reasoning tips |
 | [`bench/README.md`](bench/README.md) | Speed, context, batching, GPQA and kernel test scripts |

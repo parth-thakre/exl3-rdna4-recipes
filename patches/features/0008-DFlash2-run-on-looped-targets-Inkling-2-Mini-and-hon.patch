@@ -1,7 +1,7 @@
-From 3751074ef12706e13f2f164abdc29463432d25e6 Mon Sep 17 00:00:00 2001
+From 4f4d8febd14227cd2c257709b261a491a479f117 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 19:58:30 +0530
-Subject: [PATCH 16/17] DFlash2: run on looped targets (Inkling 2 Mini) and
+Subject: [PATCH 08/14] DFlash2: run on looped targets (Inkling 2 Mini) and
  honor selector_softcap_mode
 
 Inkling-2-Mini-DFlash2 (inco.ai) counts its target_layer_ids in layer executions of the looped target and ends at

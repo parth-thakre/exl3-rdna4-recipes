@@ -166,6 +166,9 @@ fi
 grep -q '^  cpu_moe_split_experts: 0$' "$CONFIG" && unset EXL3_MOE_CPU_SPLIT
 # Explicit NGRAM_RAM=0 forces disk streaming even if EXL3_NGRAM_STREAM=0 or EXL3_NGRAM_LOCK=1 is inherited
 [ "${NGRAM_RAM:-}" = 0 ] && unset EXL3_NGRAM_STREAM EXL3_NGRAM_LOCK
+# Qwen4's fused QSA kernels on e900f844 (3961417d / bfd400a9) run ~16-27% faster with Q4W split-decode off on
+# short/medium contexts while keeping EXL3_DEC_Q4W=1 for Qwen3.8 and Inkling GQA profiles. Still overridable.
+export EXL3_DEC_Q4W=${EXL3_DEC_Q4W:-0}
 # run_tabby.sh would turn CTX and BATCH into command-line settings, which --config makes TabbyAPI ignore; the others
 # are this script's alone
 unset CTX BATCH SPLIT VISION DRAFT NGRAM_RAM PINNED

@@ -1,7 +1,7 @@
-From fab1453670fafe77e9fbc57aeb3c971581b201bf Mon Sep 17 00:00:00 2001
+From e15ac7a186b055509edc0fecc8f2f2799b831825 Mon Sep 17 00:00:00 2001
 From: local <local@localhost>
 Date: Tue, 6 Oct 2026 13:29:30 +0530
-Subject: [PATCH 05/17] Add GPU-owner tests for the 32-row GEMV and bs1 greedy
+Subject: [PATCH 09/14] Add GPU-owner tests for the 32-row GEMV and bs1 greedy
  equality
 
 test_gemv32.py (adapted from wt-tree's test_gemv16.py) checks rows 1-32 against

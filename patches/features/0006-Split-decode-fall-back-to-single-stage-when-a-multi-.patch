@@ -1,7 +1,7 @@
-From 722c3809b143d8c7fb07bbef6946400285c91e54 Mon Sep 17 00:00:00 2001
+From c8effc6c6d71e1a210bc378206dafde8e31d45d5 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 12 Oct 2026 02:07:58 +0530
-Subject: [PATCH 14/17] Split-decode: fall back to single-stage when a
+Subject: [PATCH 06/14] Split-decode: fall back to single-stage when a
  multi-stage tile overflows shared memory
 
 With EXL3_DEC_STAGES=2 and the Q4W kernel, the 128-row tile (16 q heads per kv head, 8-token verify,
@@ -19,10 +19,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 30 insertions(+), 8 deletions(-)
 
 diff --git a/exllamav3/modules/attention_fn/bc_attn.py b/exllamav3/modules/attention_fn/bc_attn.py
-index e98964dc..88e9a621 100644
+index 80379eac..1be058a4 100644
 --- a/exllamav3/modules/attention_fn/bc_attn.py
 +++ b/exllamav3/modules/attention_fn/bc_attn.py
-@@ -448,8 +448,15 @@ class BCAttn:
+@@ -450,8 +450,15 @@ class BCAttn:
                  SINK_ROWS = True, REL_EXTENT = rb.extent,
                  D_REL = d_rel, D_REL_PAD = d_rel_pad, T_W = t_w,
              )
@@ -77,10 +77,10 @@ index 9796061e..21f56262 100644
  
          if k is not None and kv_append_len:
 diff --git a/tests/kernels/attention/test_paged_decode_layout.py b/tests/kernels/attention/test_paged_decode_layout.py
-index 65f7a0f0..ea5469d8 100644
+index a10e92a6..0facba81 100644
 --- a/tests/kernels/attention/test_paged_decode_layout.py
 +++ b/tests/kernels/attention/test_paged_decode_layout.py
-@@ -69,3 +69,14 @@ def test_decode_layout_vs_prefill(device, head_dim, bits, q_len, group, num_spli
+@@ -56,3 +56,14 @@ def test_decode_layout_vs_prefill(device, head_dim, bits, q_len, group, num_spli
      o_dec = paged_attn_triton_decode(**common, num_splits = num_splits)
      o_pre = paged_attn_triton_prefill(**common)
      torch.testing.assert_close(o_dec, o_pre, rtol = 0, atol = 2e-3)

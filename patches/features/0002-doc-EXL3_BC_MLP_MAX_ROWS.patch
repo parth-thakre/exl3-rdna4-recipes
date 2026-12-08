@@ -1,7 +1,7 @@
-From b0db8479a041717b4af464db4d427191af33a652 Mon Sep 17 00:00:00 2001
+From d2d7f04417d4030fde2caa6c598f51e7e936a907 Mon Sep 17 00:00:00 2001
 From: local <local@localhost>
 Date: Tue, 6 Oct 2026 13:43:13 +0530
-Subject: [PATCH 07/17] doc: EXL3_BC_MLP_MAX_ROWS
+Subject: [PATCH 02/14] doc: EXL3_BC_MLP_MAX_ROWS
 
 (cherry picked from commit 60ac77b, without the EXL3_DRAFT_ROW_BUDGET and EXL3_GDN_REPLAY sections)
 (cherry picked from commit 29d63cb42ae65c68e7db9efcc42d189cae6a637a)
@@ -10,10 +10,10 @@ Subject: [PATCH 07/17] doc: EXL3_BC_MLP_MAX_ROWS
  1 file changed, 7 insertions(+)
 
 diff --git a/doc/env_vars.md b/doc/env_vars.md
-index 72f1de38..c399bea6 100644
+index 9e9b685d..8b287847 100644
 --- a/doc/env_vars.md
 +++ b/doc/env_vars.md
-@@ -129,6 +129,13 @@ Gated-delta-net (Qwen3-Next/3.5, KDA in GLM-5.3/Kimi Linear) counterpart of `EXL
+@@ -128,6 +128,13 @@ Gated-delta-net (Qwen3-Next/3.5, KDA in GLM-5.3/Kimi Linear) counterpart of `EXL
  the decode step of a linear-attention layer runs as one graph-captured C++ call. Set to `0` to
  force the torch path, for A/B testing.
  

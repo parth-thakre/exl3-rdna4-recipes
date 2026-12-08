@@ -148,7 +148,7 @@ checks, the 2026-12-03 Inkling 2 Mini runs and the 2026-12-04 Qwen4-35B-A3B runs
 is turboderp's plain 3.0 bpw quant except in "Current base" and "Self-calibrated 3.0 bpw" below and the rows marked SC H4 (the current
 default, about 3% slower on greedy code; that section). The batching section, the self-calibrated comparison and rows
 marked "new base" are on exllamav3 0662fac + our patches (the previous base) and TabbyAPI 2fd6cc7; "Current base"
-tracks each move from 9cc3bd1 through v1.6.5, v1.6.6, v1.6.7, `b053208` and `ba40190` to the current base `ee128030` (v1.7.0 + 15); the rest are on the old base (exllamav3 f1cf869 + the single-request
+tracks each move from 9cc3bd1 through v1.6.5, v1.6.6, v1.6.7, `b053208`, `ba40190`, and `ee128030` to the current base `e900f844` (v1.7.1 + 10); the rest are on the old base (exllamav3 f1cf869 + the single-request
 patches, TabbyAPI f07131c). Context sizes like "80k" mean the server's `max_seq_len`/`cache_size` (80k = 81,920
 tokens).
 
@@ -716,7 +716,38 @@ same chart: 0.0306.
 
 ### Current base (since 2026-10-12)
 
-#### ee128030 (since 2026-12-06)
+#### e900f844 (since 2026-12-08)
+
+Since 2026-12-08 the recipe builds `e900f844` (`dev`, v1.7.1 plus 10 commits: upstreamed Qwen4 DFlash2 `GatedResidual`
+export `#686`/`d3417c97`, `gfx12` fused MoE pipelined prefill fix `#697`, CPU MoE host affinity restore `#699`, fused
+QSA / GDN `conv1d+SiLU` / `ba` epilogues, and ROCm RDNA4 ports `1aa6b900` + `e900f844` with sliced multi-row GEMV,
+`GatedResidual` decode `hc_apply` fold, and `bsz=2..8` GPU token-collision MoE decode) with 14 commits (`wt-rdna4-e900f844`
+at `9f6bfad3`), and TabbyAPI `main` `4d49d47` unchanged.
+
+- **Root-caused ROCm cross-stream stall (`EXL3_MOE_SHARED_STREAM`):** Upstream `aac7c0fc`/`1aa6b900` defaulted
+  `EXL3_MOE_SHARED_STREAM=1` on ROCm, running `shared_experts->run_bszN` (a HIP graph) on a non-blocking aux stream with
+  `hipEventRecord`/`hipStreamWaitEvent` barriers across all 40 MoE layers. Profiling an 8-row Qwen4 DFlash2 verify pass
+  on Parth's RX 9070 XT (`gfx1201`) showed submodule sum `28.6 ms` vs `37.5 ms` unsynced (`+19.3 ms/step` of cross-stream
+  queue stalls); toggling `EXL3_MOE_SHARED_STREAM=0` jumped solo prompt `#11` from `123.05 → 228.00 tok/s` (`44.26 → 24.95 ms/step`,
+  and `247.93 tok/s` / `23.47 ms/step` with `EXL3_DEC_Q4W=0`). Patch `0014` defaults `EXL3_MOE_SHARED_STREAM=0` on ROCm
+  (also exported in `setup/env.sh`), and `serve/run_tabby_qwen4.sh` defaults `EXL3_DEC_Q4W=0` for Qwen4's fused QSA while
+  keeping `EXL3_DEC_Q4W=1` for Qwen3.8/Inkling GQA.
+- **Kernel & unit tests (`wt-rdna4-e900f844`):** `559 passed, 13 skipped` across `tests/kernels/moe/` (`311 passed, 12 skipped`),
+  `tests/modules/hyperconnections/test_gated_residual.py`, `tests/kernels/attention/test_paged_decode_layout.py`, and
+  `tests/modules/draft/test_dflash2_looped.py`.
+- **Qwen4-35B-A3B matched A/B (`SPLIT=128`, `PINNED=0`, 256k Q4 + DFlash2 BF16, free RX 9070 XT):**
+
+| Qwen4 (`SPLIT=128`, 256k, `3.65bpw`) | `ee128030` fork (`fb3f22ef`) | Stock `e900f844` (`SHARED=0`) | **`rdna4-e900f844` (`SHARED=0`, `Q4W=0`)** | vs `fb3f22ef` |
+|---|---:|---:|---:|---:|
+| Prefill 1K / 4K / 16K (warm) | 963 / 1,449 / 1,572 tok/s | 1,338 / 1,876 / 1,897 tok/s | **1,292–1,573 / 1,799–2,481 / 1,904–2,677 tok/s** | **+21–71%** |
+| Undrafted decode `bsz=1` / `2` / `4` | 60.9 / 104.1 / 167.9 tok/s | 75.5 / 141.9 / 211.3 tok/s | **72.8–80.3 / 141.5 / 236.0 tok/s** | **+20–41%** |
+| DFlash2 coding P1 (6× cold e2e) | 93.8 tok/s | 102.0 tok/s | **130.4 tok/s** | **+39.1%** |
+| DFlash2 coding P2 (6× warm e2e / dec) | 107.4 / 119.2 tok/s | 123.8 / 140.4 tok/s | **140.3 / 157.1 tok/s** | **+30.6% / +31.8%** |
+| DFlash2 prose (3× e2e / dec) | 70.7 / 74.9 tok/s | 82.0 / 86.4 tok/s | **92.5 / 98.9 tok/s** | **+30.9% / +32.0%** |
+| DFlash2 4× concurrent batch (agg) | 156.8 tok/s | 156.3 tok/s | **207.6 tok/s** | **+32.4%** |
+| Prose+code PPL / fresh JPEG vision | 2.5097 / PASS | 2.5139 / PASS | **2.5197 / PASS** | Parity |
+
+#### ee128030 (2026-12-06)
 
 Since 2026-12-06 the recipe builds `ee128030` (`dev`, v1.7.0 plus 15 commits: `QSA: Wire graphs for bsz>1` `38eee31`,
 `BlockSparseMLP` multi-token graphed MoE + `PLELayer` `seq=1..8` fast decode `80176f0`, Qwen4 literal control-token

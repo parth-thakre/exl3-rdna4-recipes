@@ -1,7 +1,7 @@
-From d8187b1edeeb2ccaebc5783c57e1584de30f8abe Mon Sep 17 00:00:00 2001
+From 7266a8fb3577cbdc7c2dcb84c48992384cb81882 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Sat, 10 Oct 2026 20:34:11 +0530
-Subject: [PATCH 12/17] Split-decode attention: EXL3_DEC_* tuning and the Q4W
+Subject: [PATCH 05/14] Split-decode attention: EXL3_DEC_* tuning and the Q4W
  kernel on the dense row layout
 
 Port of 0603ac1 onto dd39a01's dense (query, head) rows. EXL3_DEC_GROUP=1 raises the
@@ -26,10 +26,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 284 insertions(+), 11 deletions(-)
 
 diff --git a/doc/env_vars.md b/doc/env_vars.md
-index c399bea6..d4b0130b 100644
+index 8b287847..d9e167e8 100644
 --- a/doc/env_vars.md
 +++ b/doc/env_vars.md
-@@ -50,6 +50,33 @@ span-heads head norms, non-EXL3 projections, compander-enabled quant cache, ...)
+@@ -48,6 +48,33 @@ span-heads head norms, non-EXL3 projections, compander-enabled quant cache, ...)
  the regular dispatch path by design. Unexpected errors while building the path are raised, not
  swallowed. Set to `0` to disable the path entirely.
  
@@ -64,10 +64,10 @@ index c399bea6..d4b0130b 100644
  
  Print one line per attention module/cache-layer pair when the graph-captured decode path is
 diff --git a/exllamav3/modules/attention_fn/bc_attn.py b/exllamav3/modules/attention_fn/bc_attn.py
-index 97f7f670..e98964dc 100644
+index ae5a5069..80379eac 100644
 --- a/exllamav3/modules/attention_fn/bc_attn.py
 +++ b/exllamav3/modules/attention_fn/bc_attn.py
-@@ -371,7 +371,9 @@ class BCAttn:
+@@ -373,7 +373,9 @@ class BCAttn:
              _HAS_GATHER,
              combine_subtiles,
              decode_row_layout,
@@ -78,7 +78,7 @@ index 97f7f670..e98964dc 100644
              _paged_attn_decode_combine_kernel,
              _paged_attn_decode_split_kernel_pq,
              _paged_attn_decode_combine_kernel_pq,
-@@ -385,13 +387,19 @@ class BCAttn:
+@@ -387,13 +389,19 @@ class BCAttn:
          qh, kvh = self.num_q_heads, self.num_kv_heads
          group_size = qh // kvh
  
@@ -99,7 +99,7 @@ index 97f7f670..e98964dc 100644
          splits_cap = max(1, min(target // programs, 128))
          window_left, window_right = _normalize_window(self.window_size)
  
-@@ -418,7 +426,8 @@ class BCAttn:
+@@ -420,7 +428,8 @@ class BCAttn:
              SOFTCAP = float(self.softcap or 0.0), FINAL = False, HAS_SINKS = False,
              BLOCK_ROWS = block_rows, BLOCK_N = block_n,
          )
