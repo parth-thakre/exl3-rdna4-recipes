@@ -722,19 +722,61 @@ Since 2026-12-08 the recipe builds `e900f844` (`dev`, v1.7.1 plus 10 commits: up
 export `#686`/`d3417c97`, `gfx12` fused MoE pipelined prefill fix `#697`, CPU MoE host affinity restore `#699`, fused
 QSA / GDN `conv1d+SiLU` / `ba` epilogues, and ROCm RDNA4 ports `1aa6b900` + `e900f844` with sliced multi-row GEMV,
 `GatedResidual` decode `hc_apply` fold, and `bsz=2..8` GPU token-collision MoE decode) with 14 commits (`wt-rdna4-e900f844`
-at `9f6bfad3`), and TabbyAPI `main` `4d49d47` unchanged.
+at `81e554f2`), and TabbyAPI `main` `4d49d47` unchanged.
 
-- **Root-caused ROCm cross-stream stall (`EXL3_MOE_SHARED_STREAM`):** Upstream `aac7c0fc`/`1aa6b900` defaulted
-  `EXL3_MOE_SHARED_STREAM=1` on ROCm, running `shared_experts->run_bszN` (a HIP graph) on a non-blocking aux stream with
-  `hipEventRecord`/`hipStreamWaitEvent` barriers across all 40 MoE layers. Profiling an 8-row Qwen4 DFlash2 verify pass
-  on Parth's RX 9070 XT (`gfx1201`) showed submodule sum `28.6 ms` vs `37.5 ms` unsynced (`+19.3 ms/step` of cross-stream
-  queue stalls); toggling `EXL3_MOE_SHARED_STREAM=0` jumped solo prompt `#11` from `123.05 → 228.00 tok/s` (`44.26 → 24.95 ms/step`,
-  and `247.93 tok/s` / `23.47 ms/step` with `EXL3_DEC_Q4W=0`). Patch `0014` defaults `EXL3_MOE_SHARED_STREAM=0` on ROCm
-  (also exported in `setup/env.sh`), and `serve/run_tabby_qwen4.sh` defaults `EXL3_DEC_Q4W=0` for Qwen4's fused QSA while
-  keeping `EXL3_DEC_Q4W=1` for Qwen3.8/Inkling GQA.
+- **ROCm MoE aux-stream stall (`EXL3_MOE_SHARED_STREAM`):** Upstream `aac7c0fc`/`1aa6b900` defaulted
+  `EXL3_MOE_SHARED_STREAM=1` on ROCm, running `shared_experts->run_bszN` (eager kernels on ROCm since `EXL3_GRAPHS`
+  defaults to 0) on a non-blocking aux stream with per-layer `hipEventRecord`/`hipStreamWaitEvent` fork/join barriers
+  (`blocksparse_mlp.cpp:80-179, 335-340`). On Parth's RX 9070 XT (`gfx1201`, Fedora 45 kernel 7.3.8) with `SPLIT=128`
+  CPU-split routed experts, toggling `EXL3_MOE_SHARED_STREAM=0` cut solo coding step time from `44.26 → 24.95 ms/step`
+  (`123.05 → 228.00 tok/s`, and `247.93 tok/s` / `23.47 ms/step` with `EXL3_DEC_Q4W=0`). Patch `0014` defaults
+  `EXL3_MOE_SHARED_STREAM=0` on ROCm (also exported in `setup/env.sh`), and `serve/run_tabby_qwen4.sh` defaults
+  `EXL3_DEC_Q4W=0` for Qwen4's fused QSA while keeping `EXL3_DEC_Q4W=1` for Qwen3.8/Inkling GQA.
 - **Kernel & unit tests (`wt-rdna4-e900f844`):** `559 passed, 13 skipped` across `tests/kernels/moe/` (`311 passed, 12 skipped`),
   `tests/modules/hyperconnections/test_gated_residual.py`, `tests/kernels/attention/test_paged_decode_layout.py`, and
   `tests/modules/draft/test_dflash2_looped.py`.
+- **Full live TabbyAPI `256k default` sweep (`SPLIT=128`, `PINNED=0`, `VISION=1`, `BATCH=4`, DFlash2 BF16, free card 95 MiB idle):**
+  Measured with `qwen4/bench_e900f844_256k.py` (`qwen4/results/e900f844_256k_full/summary.json`, `tabby_256k.log`) using the
+  same coding, prose, Sybil PROTOCOL prefill/decode, and unmodified `needle.py` (139k/261k) workloads as the 2026-12-04
+  `ba40190` baseline:
+
+| `256k default` (`SPLIT=128`, `PINNED=0`) | `ba40190` (2026-12-04) | **`e900f844` (`81e554f2`, `SHARED=0`, `Q4W=0`)** | Delta |
+|---|---:|---:|---:|
+| load / card VRAM after load | 10.0 s / 13,962 MiB | 13.0 s / 14,163 MiB (RSS 3,323 MiB) | — |
+| coding, 6× sequential (mean server / wall) | 127.3 tok/s (121.0–133.4, 52.7% acc) | **179.9 / 167.3 tok/s** (164.4–193.3, 54.0% acc) | **+41.3%** |
+| coding, 2× concurrent (agg wall / per-slot) | 152.4 (78.1–83.7) | **186.3** (96.8–100.8, 52.5% acc) | **+22.3%** |
+| coding, 3× concurrent (agg wall / per-slot) | 180.3 (62.0–65.9) | **230.5** (79.8–82.1, 71.2% acc) | **+27.8%** |
+| coding, 4× concurrent (agg wall / per-slot) | 213.0 (55.0–57.3) | **252.0** (65.1–69.2, 75.1% acc) | **+18.3%** |
+| prose `T=0.7` / `T=0.8` (800 tok, server) | 55.3 / 51.5 tok/s (14.9% / 11.9% acc) | **65.6 / 59.4 tok/s** (14.3% / 12.3% acc) | **+18.6% / +15.3%** |
+| Sybil prefill 13.6k / 27.3k / 55.4k / 111.8k (med of 3) | 1,904 / 1,951 / 1,930 / 1,899 tok/s | 1,795 / 1,805 / 1,856 / **1,925 tok/s** (1,976 max) | −5.7% to +1.4% |
+| `needle.py` 139,080 tok (wall / server prefill) | PASS, 71.3 s (1,965 tok/s) | **PASS (`3780-1871`), 67.0 s (2,096 tok/s)** | **+6.7%** |
+| `needle.py` 260,951 tok (195,415 new, wall / server) | PASS, 105.9 s (1,859 tok/s) | **PASS (`2328-2869`), 93.9 s (2,099 tok/s)** | **+12.9%** |
+| Sybil decode C1 / C2 / C3 / C4 (agg med) | 70.6 / 81.6 / 102.7 / 127.5 tok/s | **88.0 / 98.3 / 127.5 / 146.1 tok/s** | **+14.6–24.6%** |
+| Sybil decode C1@32k (agg) | 68.6–80.2 tok/s | **105.5 tok/s** (226.1 W) | **+31.5–53.8%** |
+| peak card VRAM / `MemAvailable` drop / failed allocs | 14,790 MiB (1.48 GiB free) / 12.35 GiB / 0 | **15,106 MiB (1.17 GiB free) / 12.40 GiB / 0** | — |
+
+- **Full live TabbyAPI `1M native` climb + prose (`CTX=1m`, `SPLIT=240`, `PINNED=0`, `BATCH=1`, `VISION=0`, `sysmem_recurrent_cache: 1024`):**
+  Measured with `qwen4/bench_e900f844_1m.py` (`qwen4/results/e900f844_1m_full/climb_1m_results.json`, `bench_1m_prose.json`,
+  `tabby_1m_climb.log`, `tabby_1m_prose.log`; loaded in 9.1–9.2 s server / 13–14 s wall, `14,843 MiB` VRAM, 0 failed allocs):
+
+| Climb rung | prompt tokens | TTFT (client / server) | prefill (client / server) | code decode (320 tok Python, server / client) | needles (15% / 50% / 85%) | peak VRAM | min `MemAvailable` |
+|---|---:|---:|---:|---:|---|---:|---:|
+| 64k | 65,177 | 42.9 / 42.3 s | 1,520.6 / 1,540 tok/s | 85.3 (88.3) tok/s (56% acc) | 3/3 PASS | 15,284 MiB | 11.01 GiB |
+| 256k | 261,445 | 170.1 / 169.7 s | 1,536.9 / 1,540 tok/s | 100.8 (99.3) tok/s (61% acc) | 3/3 PASS | 15,324 MiB | 10.52 GiB |
+| 512k | 523,638 | 349.3 / 348.6 s | 1,499.2 / 1,502 tok/s | 102.0 (105.1) tok/s (63% acc) | 3/3 PASS | 15,326 MiB | 10.00 GiB |
+| **1M** | **1,024,373** | **711.1 / 709.7 s** (11m 50s) | **1,440.6 / 1,443 tok/s** | **98.2 (100.8) tok/s** (62% acc, 260/420) | **3/3 PASS** (`ALPHA-857787`, `OMEGA-178122`, `ZETA-477697`) | **15,326 MiB** (0.96 GiB free) | **9.68 GiB** |
+
+| 1M prose depth / mode | prompt tokens | prefill / TTFT (server / wall) | decode (server / client) | DFlash2 accepted | peak VRAM |
+|---|---:|---|---:|---:|---:|
+| short (`T=0.7`) | 69 | 0.92 s / 1.09 s (cold worker) | 38.1 (37.5) tok/s | 234/1,862 (13%) | 15,137 MiB |
+| short (`T=0.8`) | 71 | 0.25 s / 0.35 s | 38.3 (37.7) tok/s | 224/1,932 (12%) | 15,143 MiB |
+| short (`T=0.0`, greedy) | 66 | 0.25 s / 0.36 s | 44.3 (43.5) tok/s | 276/1,568 (18%) | 15,143 MiB |
+| 64k (`T=0.7`, fresh) | 64,791 | 41.5 s (1,562 tok/s) / 41.64 s | 42.1 (41.4) tok/s | 233/1,869 (12%) | 15,348 MiB |
+| 64k (`T=0.8`, cached) | 64,793 | 1.17 s / 1.34 s (1,305 new) | 38.8 (38.5) tok/s | 217/1,981 (11%) | 15,382 MiB |
+| **1M (`T=0.7`, fresh)** | **1,017,496** | **700.8 s (1,452 tok/s)** / 701.93 s | **36.0 (36.1) tok/s** | 225/1,925 (12%) | **15,382 MiB** (0.90 GiB free) |
+| **1M (`T=0.8`, cached)** | **1,017,498** | **0.38 s / 1.53 s** (154 new) | **37.9 (38.0) tok/s** | 236/1,848 (13%) | 15,381 MiB |
+| **1M (`T=0.0`, greedy cached)** | **1,017,493** | **0.38 s / 1.54 s** (149 new) | **40.1 (40.2) tok/s** | 262/1,666 (16%) | 15,381 MiB |
+
 - **Qwen4-35B-A3B matched A/B (`SPLIT=128`, `PINNED=0`, 256k Q4 + DFlash2 BF16, free RX 9070 XT):**
 
 | Qwen4 (`SPLIT=128`, 256k, `3.65bpw`) | `ee128030` fork (`fb3f22ef`) | Stock `e900f844` (`SHARED=0`) | **`rdna4-e900f844` (`SHARED=0`, `Q4W=0`)** | vs `fb3f22ef` |

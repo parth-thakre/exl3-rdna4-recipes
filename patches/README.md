@@ -9,7 +9,7 @@ All current patches target ExLlamaV3 `e900f844` (v1.7.1 plus 10 commits, `dev` o
 | `previous/exllamav3-rdna4-0662fac.patch` | Only if you select the previous base (`setup/versions.sh`) | Unchanged patch for the previous base (`0662fac`). |
 | `previous/pr423-dflash2-rejection-sampling-0662fac.patch` | Only with `WITH_PR423=1` on the previous base | Open upstream PR #423 by Rafa ([@rafatxf](https://github.com/rafatxf)), including review fixes. |
 
-`rdna4-e900f844` (tip `9f6bfad3`) is our working branch (ported from `rdna4-ee128030`). The combined patch is the validated artifact that `setup/build_exllamav3.sh` compiles. It touches only source files, `doc/env_vars.md`, and four tests (`test_gemv32.py`, `test_greedy_equal.py`, `tests/kernels/attention/test_paged_decode_layout.py`, `tests/modules/draft/test_dflash2_looped.py`). The 14 files in `features/` are `git format-patch` output from `rdna4-e900f844`; applying them in order with `git am` on `e900f844` yields the same tree as `exllamav3-rdna4.patch`.
+`rdna4-e900f844` (tip `81e554f2`) is our working branch (ported from `rdna4-ee128030`). The combined patch is the validated artifact that `setup/build_exllamav3.sh` compiles. It touches only source files, `doc/env_vars.md`, and four tests (`test_gemv32.py`, `test_greedy_equal.py`, `tests/kernels/attention/test_paged_decode_layout.py`, `tests/modules/draft/test_dflash2_looped.py`). The 14 files in `features/` are `git format-patch` output from `rdna4-e900f844`; applying them in order with `git am` on `e900f844` yields the same tree as `exllamav3-rdna4.patch`.
 
 ## Commit breakdown
 
@@ -19,7 +19,7 @@ All current patches target ExLlamaV3 `e900f844` (v1.7.1 plus 10 commits, `dev` o
 4. `0008`: runs [inco.ai's DFlash2 drafter for Inkling 2 Mini](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2) on looped targets (`selector_softcap_mode: after_correction`, `head_raw_logits`, `tests/modules/draft/test_dflash2_looped.py`).
 5. `0009`–`0012`: GPU-owner tests (`test_gemv32.py`, `test_greedy_equal.py`) and layout-override / graph-mode test & doc updates.
 6. `0013`: `gfx12` WMMA multi-row GEMV for 2–32 rows (`EXL3_GEMV_WMMA`, two M tiles up to 32 rows, accumulator kept in registers), ported onto `e900f844` and extended to support upstream's sliced `n_stride_list`/`had_src_list` Attention QKV & GDN QKVZ paths.
-7. `0014`: defaults `EXL3_MOE_SHARED_STREAM=0` on ROCm (`#if defined(USE_ROCM)` in `blocksparse_mlp.cpp`) to avoid a `+19 ms/step` cross-stream `hipEventRecord`/`hipStreamWaitEvent` stall around the graphed shared expert on `gfx1201`.
+7. `0014`: defaults `EXL3_MOE_SHARED_STREAM=0` on ROCm (`#if defined(USE_ROCM)` in `blocksparse_mlp.cpp`) to avoid an observed `~19 ms/step` aux-stream decode stall on `gfx1201` with CPU-split routed MoE experts.
 
 *(Dropped because merged upstream: Qwen4 `GatedResidual` DFlash2 `export_state`, previously `0017` from issue [#665](https://github.com/turboderp-org/exllamav3/issues/665), landed in ExLlamaV3 v1.7.1 via `#686`/`d3417c97`.)*
 

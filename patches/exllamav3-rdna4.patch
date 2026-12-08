@@ -240,7 +240,7 @@ index c48f7b9a..1fe041e4 100644
  
  class Inkling2DraftModel(Model):
 diff --git a/exllamav3/exllamav3_ext/libtorch/blocksparse_mlp.cpp b/exllamav3/exllamav3_ext/libtorch/blocksparse_mlp.cpp
-index ca185538..a235c365 100644
+index ca185538..54e59bc1 100644
 --- a/exllamav3/exllamav3_ext/libtorch/blocksparse_mlp.cpp
 +++ b/exllamav3/exllamav3_ext/libtorch/blocksparse_mlp.cpp
 @@ -73,17 +73,22 @@ std::tuple<at::Tensor, at::Tensor> blocksparse_mlp_routing(
@@ -253,9 +253,9 @@ index ca185538..a235c365 100644
 -// main stream.
 +// EXL3_MOE_SHARED_STREAM runs the shared expert on a dedicated non-blocking aux stream so it
 +// overlaps routing + routed MoE, joining on main_stream right before routed Kernel B (CUDA) or
-+// the shared-expert merge (ROCm). Default on for CUDA, off for ROCm (on gfx1201, cross-stream
-+// hipEventRecord/hipStreamWaitEvent around the graphed shared expert adds ~19 ms/step across
-+// 40 layers). Set EXL3_MOE_SHARED_STREAM=1 or 0 to override explicitly.
++// the shared-expert merge (ROCm). Default on for CUDA, off for ROCm (on gfx1201 with CPU-split
++// routed experts, running the shared expert on the aux stream adds ~19 ms/step on 8-row DFlash2
++// verification across 40 layers). Set EXL3_MOE_SHARED_STREAM=1 or 0 to override explicitly.
  static bool moe_shared_stream_enabled()
  {
      static int enabled = -1;
