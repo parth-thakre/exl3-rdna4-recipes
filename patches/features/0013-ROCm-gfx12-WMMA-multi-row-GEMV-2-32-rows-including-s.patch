@@ -1,4 +1,4 @@
-From ab1c6b7c5d2577f82c5da1b77896e128179db987 Mon Sep 17 00:00:00 2001
+From dd309fe4c5824dd5db7b3b0ce25771ae46e6776c Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Tue, 8 Dec 2026 10:56:09 +0530
 Subject: [PATCH 13/14] ROCm: gfx12 WMMA multi-row GEMV (2-32 rows, including
@@ -11,10 +11,10 @@ Subject: [PATCH 13/14] ROCm: gfx12 WMMA multi-row GEMV (2-32 rows, including
  3 files changed, 432 insertions(+), 10 deletions(-)
 
 diff --git a/exllamav3/exllamav3_ext/quant/exl3_gemm.cu b/exllamav3/exllamav3_ext/quant/exl3_gemm.cu
-index aebfd0d4..ab449a2c 100644
+index c8c9544b..e0e94e42 100644
 --- a/exllamav3/exllamav3_ext/quant/exl3_gemm.cu
 +++ b/exllamav3/exllamav3_ext/quant/exl3_gemm.cu
-@@ -200,9 +200,9 @@ int exl3_gemm_gr
+@@ -226,9 +226,9 @@ int exl3_gemm_gr
      }
  
  #if defined(USE_ROCM)
@@ -26,7 +26,7 @@ index aebfd0d4..ab449a2c 100644
          && (!half_k || exl3_rocm_half_gemv_enabled()))
      {
          if (exl3_gemv_multirow_try_launch
-@@ -700,8 +700,8 @@ int exl3_mgemm_gr
+@@ -727,8 +727,8 @@ int exl3_mgemm_gr
  
  #if defined(USE_ROCM)
      // RDNA: the plain-launch multi-matrix GEMVs (rocm/quant/exl3_gemv_multirow_rdna.cu, exl3_mgemv_rdna.cu)

@@ -1,4 +1,4 @@
-From f30d5539e3f55654b5b232e2f01a3959ddc24e9b Mon Sep 17 00:00:00 2001
+From c1f8b830841623239e7e45af27c9f975760c1fbf Mon Sep 17 00:00:00 2001
 From: local <local@localhost>
 Date: Tue, 6 Oct 2026 14:25:08 +0530
 Subject: [PATCH 04/14] MLP: route adapters and per-projection controls around
@@ -39,7 +39,7 @@ Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
  2 files changed, 61 insertions(+), 7 deletions(-)
 
 diff --git a/exllamav3/modules/block_sparse_mlp.py b/exllamav3/modules/block_sparse_mlp.py
-index 7f33fa51..e6bd8940 100644
+index e96b41a7..1d796cd3 100644
 --- a/exllamav3/modules/block_sparse_mlp.py
 +++ b/exllamav3/modules/block_sparse_mlp.py
 @@ -11,7 +11,7 @@ from .multilinear import MultiLinear

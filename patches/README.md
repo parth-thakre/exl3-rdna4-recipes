@@ -1,27 +1,26 @@
 # Patches
 
-All current patches target ExLlamaV3 `e900f844` (v1.7.1 plus 10 commits, `dev` on 2026-12-08). Earlier bases are in this repo's git history: `ee128030` (v1.7.0 plus 15 commits) before 2026-12-08, `ba40190` (v1.6.9 plus 12 commits) before 2026-12-06, `b053208` (v1.6.9 plus one commit) before 2026-12-04, v1.6.7 (`8c593e4`) before 2026-12-03, v1.6.6 (`bd1f519`) before 2026-11-17, v1.6.5 (`cdc785d`) before 2026-11-02, and `dev` `0f685aa` (v1.6.1 plus two days) before 2026-10-27. TabbyAPI needs no patch because it accepts ROCm GPUs natively since `2fd6cc7` (this recipe pins `4d49d47`).
+All current patches target ExLlamaV3 `889cdeb9` (v1.7.1 plus 29 commits, `dev` on 2026-12-09). Earlier bases are in this repo's git history: `e900f844` (v1.7.1 + 10) before 2026-12-09, `ee128030` (v1.7.0 plus 15 commits) before 2026-12-08, `ba40190` (v1.6.9 plus 12 commits) before 2026-12-06, `b053208` (v1.6.9 plus one commit) before 2026-12-04, v1.6.7 (`8c593e4`) before 2026-12-03, v1.6.6 (`bd1f519`) before 2026-11-17, v1.6.5 (`cdc785d`) before 2026-11-02, and `dev` `0f685aa` (v1.6.1 plus two days) before 2026-10-27. TabbyAPI needs no patch because it accepts ROCm GPUs natively since `2fd6cc7` (this recipe pins `4d49d47`).
 
 | File | Applied by `setup/build_exllamav3.sh` | Contents |
 |---|---|---|
-| `exllamav3-rdna4.patch` | Always | Full combined diff: `git diff e900f844 rdna4-e900f844`. |
+| `exllamav3-rdna4.patch` | Always | Full combined diff: `git diff 889cdeb9 rdna4-889cdeb9`. |
 | `features/*.patch` | No | Same changes split into 14 commits for reading and review. |
 | `previous/exllamav3-rdna4-0662fac.patch` | Only if you select the previous base (`setup/versions.sh`) | Unchanged patch for the previous base (`0662fac`). |
 | `previous/pr423-dflash2-rejection-sampling-0662fac.patch` | Only with `WITH_PR423=1` on the previous base | Open upstream PR #423 by Rafa ([@rafatxf](https://github.com/rafatxf)), including review fixes. |
 
-`rdna4-e900f844` (tip `81e554f2`) is our working branch (ported from `rdna4-ee128030`). The combined patch is the validated artifact that `setup/build_exllamav3.sh` compiles. It touches only source files, `doc/env_vars.md`, and four tests (`test_gemv32.py`, `test_greedy_equal.py`, `tests/kernels/attention/test_paged_decode_layout.py`, `tests/modules/draft/test_dflash2_looped.py`). The 14 files in `features/` are `git format-patch` output from `rdna4-e900f844`; applying them in order with `git am` on `e900f844` yields the same tree as `exllamav3-rdna4.patch`.
+`rdna4-889cdeb9` (tip `b94aac9e`) is our working branch (ported from `rdna4-e900f844`). The combined patch is the validated artifact that `setup/build_exllamav3.sh` compiles. It touches only source files, `doc/env_vars.md`, and four tests (`test_gemv32.py`, `test_greedy_equal.py`, `tests/kernels/attention/test_paged_decode_layout.py`, `tests/modules/draft/test_dflash2_looped.py`). The 14 files in `features/` are `git format-patch` output from `rdna4-889cdeb9`; applying them in order with `git am` on `889cdeb9` yields the same tree as `exllamav3-rdna4.patch`.
 
 ## Commit breakdown
 
 1. `0001`–`0003`: `GatedMLP` as a captured graph up to 32 rows (`EXL3_BC_MLP_MAX_ROWS`) on every backend, with graphs keyed by row count and output dtype, plus docs (`0002`).
-2. `0004`: routes LoRA adapters and per-projection controls onto the unfused MLP path, including shared experts and shared gate.
+2. `0004` + `0014`: routes LoRA adapters and per-projection controls onto the unfused MLP path, including shared experts and shared gate (`0014` guards optional `bc_sh_exp` / `shared_experts` on upstream's mock test layers).
 3. `0005`–`0007`: split-decode attention tuning on upstream's dense `(query, head)` row layout (`EXL3_DEC_*`, Q4W kernel for 4-bit caches, single-stage shared-memory fallback, single-split cache key).
 4. `0008`: runs [inco.ai's DFlash2 drafter for Inkling 2 Mini](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2) on looped targets (`selector_softcap_mode: after_correction`, `head_raw_logits`, `tests/modules/draft/test_dflash2_looped.py`).
 5. `0009`–`0012`: GPU-owner tests (`test_gemv32.py`, `test_greedy_equal.py`) and layout-override / graph-mode test & doc updates.
-6. `0013`: `gfx12` WMMA multi-row GEMV for 2–32 rows (`EXL3_GEMV_WMMA`, two M tiles up to 32 rows, accumulator kept in registers), ported onto `e900f844` and extended to support upstream's sliced `n_stride_list`/`had_src_list` Attention QKV & GDN QKVZ paths.
-7. `0014`: defaults `EXL3_MOE_SHARED_STREAM=0` on ROCm (`#if defined(USE_ROCM)` in `blocksparse_mlp.cpp`) to avoid the `1.8–2.6×` undrafted decode / `2.2–3.4×` layer slowdown on `gfx1201` with CPU-split routed MoE experts (reported upstream in [#706](https://github.com/turboderp-org/exllamav3/issues/706); pure-GPU MoE `moe_cpu_split=0` still benefits from `EXL3_MOE_SHARED_STREAM=1`).
+6. `0013`: `gfx12` WMMA multi-row GEMV for 2–32 rows (`EXL3_GEMV_WMMA`, two M tiles up to 32 rows, accumulator kept in registers), supporting upstream's sliced `n_stride_list`/`had_src_list` Attention QKV & GDN QKVZ paths.
 
-*(Dropped because merged upstream: Qwen4 `GatedResidual` DFlash2 `export_state`, previously `0017` from issue [#665](https://github.com/turboderp-org/exllamav3/issues/665), landed in ExLlamaV3 v1.7.1 via `#686`/`d3417c97`.)*
+*(Dropped because merged upstream: our ROCm `EXL3_MOE_SHARED_STREAM=0` default from [#706](https://github.com/turboderp-org/exllamav3/issues/706) landed in `7aba3edf` as `EXL3_MOE_SHARED_STREAM=auto`; Qwen4 `GatedResidual` DFlash2 `export_state` from [#665](https://github.com/turboderp-org/exllamav3/issues/665) landed in v1.7.1 via `#686`/`d3417c97`.)*
 
 The commit messages in `features/` reflect our development history and occasionally mention local checkout names (`wt-tree`, `$W/...`); `0011` removed those from test docstrings, and they do not affect the combined patch. All fixes from the code reviews ([`notes/reviews.md`](../notes/reviews.md)) are folded into these commits.
 
@@ -31,7 +30,9 @@ The commit messages in `features/` reflect our development history and occasiona
 - **v1.6.6 (2026-11-02) and v1.6.7 (2026-11-17).** All 15 commits applied without changes.
 - **b053208 (2026-12-03).** Needed manual edits in `0012`, `0014`, and `0015`. Upstream added per-query decode kernels for Inkling 2's relative-bias attention (`_paged_attn_decode_split_kernel_pq` and its combine kernel) alongside the plain split-decode kernel. We kept upstream's kernels for the per-query path; only the plain path selects our kernel by cache bits (Q4W for 4-bit caches), and the single-stage fallback (`0014`) wraps whichever split kernel was chosen. Upstream also moved split decode and its combine kernel to base-2 logarithms (`f49e6143`, `exp2` with the scale multiplied by `log2(e)`), so `0012`'s Q4W kernel now does the same, and its partial maxima feed upstream's combine kernel. An initial draft missed the base-2 change and picked the split kernel before cache bits were known; code review caught both, and the kernel tests pass with the recipe's settings ([`notes/measurements.md`](../notes/measurements.md#b053208-2026-12-03-to-2026-12-04)). The launch pick (`0015`) is also keyed on the chosen kernel name and per-query extents so the two paths never share a cached pick. The other 12 commits applied unchanged.
 
-- **e900f844 (2026-12-08).** Ported onto `e900f844` (v1.7.1 plus 10 commits on `dev`), dropping `0017` (merged upstream in `#686`/`d3417c97`, resolving `#665`), folding the 4 WMMA commits into `0013` with sliced `n_stride_list`/`had_src_list` support alongside upstream's `1aa6b900`/`e900f844` ROCm kernels, resolving `mlp.py`'s `_forward_chunk` move in `0001`/`0004`, and adding `0014` (`EXL3_MOE_SHARED_STREAM=0` default on ROCm). Verified `git apply --check` on clean `e900f844`, `559 passed, 13 skipped` across `tests/kernels/moe/`, `test_gated_residual.py`, `test_paged_decode_layout.py`, and `test_dflash2_looped.py`, plus full Qwen4-35B-A3B A/B and vision checks ([`notes/measurements.md`](../notes/measurements.md#e900f844-since-2026-12-08)).
+- **889cdeb9 (2026-12-09).** Ported onto `889cdeb9` (`dev`, v1.7.1 + 29 commits: upstream `7aba3edf` resolving `#706` via `EXL3_MOE_SHARED_STREAM=auto`, `069598ed` ROCm `hd_pad=256` attention tuning, `ace41b25` C++ GDN rewind jobs, `e7a7bf42` autotuner, `d5bac3c6` Triton FP fusion guard, `#705`/`#710` `cache_salt`). Dropped our old `0014` (`EXL3_MOE_SHARED_STREAM=0` default) and removed the env override from `setup/env.sh`; resolved a 5-line context conflict in `dflash.py` (`0008`, matching upstream TP `attached = self.attached_model()`) and added `0014` (`b94aac9e`, guarding optional `bc_sh_exp` / `shared_experts` on upstream's mock test layers). Verified `git apply` and `git am` reproduce `rdna4-889cdeb9` byte-for-byte, `674 passed, 13 skipped` across unit/kernel tests (including all 16 `test_shared_expert_schedule.py` tests), plus live TabbyAPI checks across Qwen4 256k, Inkling 128k, and Qwen3.8 64k ([`notes/measurements.md`](../notes/measurements.md#889cdeb9-since-2026-12-09)).
+
+- **e900f844 (2026-12-08).** Ported onto `e900f844` (v1.7.1 plus 10 commits on `dev`), dropping `0017` (merged upstream in `#686`/`d3417c97`, resolving `#665`), folding the 4 WMMA commits into `0013` with sliced `n_stride_list`/`had_src_list` support alongside upstream's `1aa6b900`/`e900f844` ROCm kernels, resolving `mlp.py`'s `_forward_chunk` move in `0001`/`0004`, and adding `0014` (`EXL3_MOE_SHARED_STREAM=0` default on ROCm). Verified `git apply --check` on clean `e900f844`, `559 passed, 13 skipped` across `tests/kernels/moe/`, `test_gated_residual.py`, `test_paged_decode_layout.py`, and `test_dflash2_looped.py`, plus full Qwen4-35B-A3B A/B and vision checks ([`notes/measurements.md`](../notes/measurements.md#e900f844-2026-12-08-to-2026-12-09)).
 
 - **ee128030 (2026-12-06).** All 17 commits applied cleanly onto `ee128030` (v1.7.0 plus 15 commits on `dev`) with zero conflicts. Three files were touched by both upstream (`ba40190..ee128030`) and our series, all in orthogonal sections:
   - `exl3_gemm.cu`: upstream's multi-row FP32 streaming GEMV (`91c1a47`) is inside `#if !defined(USE_ROCM)`, while our `exl3_gemv_max_m()` dispatch is inside `#if defined(USE_ROCM)`.
@@ -100,8 +101,8 @@ Enable it on the previous base with `WITH_PR423=1 setup/build_exllamav3.sh` (plu
 `setup/regen_patches.sh` generates the combined diff, per-commit files under `features/`, and mail patches from a local checkout carrying the work branch. The current files came from:
 
 ```bash
-setup/regen_patches.sh --repo "$WORK" e900f844f13616e818d686e6703232f64e9fdde9 rdna4-e900f844
-setup/regen_patches.sh --features patches/features --repo "$WORK" e900f844f13616e818d686e6703232f64e9fdde9 rdna4-e900f844
+setup/regen_patches.sh --repo "$WORK" 889cdeb9ed1b01da34793a521b56bc366b36ca83 rdna4-889cdeb9
+setup/regen_patches.sh --features patches/features --repo "$WORK" 889cdeb9ed1b01da34793a521b56bc366b36ca83 rdna4-889cdeb9
 ```
 
 After porting to a newer upstream commit, regenerate the patches and update `EXLLAMAV3_COMMIT` in `setup/versions.sh`.

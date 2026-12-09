@@ -1,4 +1,4 @@
-From 4f4d8febd14227cd2c257709b261a491a479f117 Mon Sep 17 00:00:00 2001
+From 4fedad8651a23bbd538ef31909dcdbeb3aa25e18 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 19:58:30 +0530
 Subject: [PATCH 08/14] DFlash2: run on looped targets (Inkling 2 Mini) and
@@ -232,7 +232,7 @@ index c48f7b9a..1fe041e4 100644
  
  class Inkling2DraftModel(Model):
 diff --git a/exllamav3/modules/arch_specific/dflash.py b/exllamav3/modules/arch_specific/dflash.py
-index 4c4ab06a..ad5c006f 100644
+index 231e7925..9253ac88 100644
 --- a/exllamav3/modules/arch_specific/dflash.py
 +++ b/exllamav3/modules/arch_specific/dflash.py
 @@ -12,6 +12,9 @@ class DFlashInputLayer(Module):
@@ -245,22 +245,22 @@ index 4c4ab06a..ad5c006f 100644
  
      def __init__(
          self,
-@@ -118,8 +121,14 @@ class DFlashInputLayer(Module):
-         bsz, seqlen = x.shape
+@@ -119,8 +122,14 @@ class DFlashInputLayer(Module):
          noise_mask = torch.full((bsz, self.native_draft_len - 1), self.mask_token_id, dtype = torch.long)
          x = torch.cat((x, noise_mask), dim = -1)
--        if not self.attached_model().loaded_tp:
-+        if not self.attached_model().loaded_tp and self.embed_modules == 1:
-             x = self.attached_model().modules[0].forward(x, params)
-+        elif not self.attached_model().loaded_tp:
+         attached = self.attached_model()
+-        if not attached.loaded_tp:
++        if not attached.loaded_tp and self.embed_modules == 1:
+             x = attached.modules[0].forward(x, params)
++        elif not attached.loaded_tp:
 +            # Table and norm may sit on different devices (autosplit); each takes its input over, with params of
 +            # its own, as the target's forward and the Inkling2 drafter's input do
 +            p = {}
-+            for m in self.attached_model().modules[:self.embed_modules]:
++            for m in attached.modules[:self.embed_modules]:
 +                x = m.forward(m.prepare_for_device(x, p), p)
          else:
-             x = self.attached_model().tp_producer.send(x)
-             x = self.attached_model().tp_dispatch_master(mp_model_forward_embedding, (x, params))
+             emb_mod = attached.tp_output_rank_modules()[0]
+             x = emb_mod.forward(emb_mod.prepare_for_device(x, params), params)
 diff --git a/exllamav3/modules/linear.py b/exllamav3/modules/linear.py
 index d161d744..b7d4daf8 100644
 --- a/exllamav3/modules/linear.py

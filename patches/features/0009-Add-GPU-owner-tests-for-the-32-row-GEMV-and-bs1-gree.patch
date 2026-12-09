@@ -1,4 +1,4 @@
-From e15ac7a186b055509edc0fecc8f2f2799b831825 Mon Sep 17 00:00:00 2001
+From 67dd79e7db2855ba6039bf7b32fd6e4e55cf1c5e Mon Sep 17 00:00:00 2001
 From: local <local@localhost>
 Date: Tue, 6 Oct 2026 13:29:30 +0530
 Subject: [PATCH 09/14] Add GPU-owner tests for the 32-row GEMV and bs1 greedy

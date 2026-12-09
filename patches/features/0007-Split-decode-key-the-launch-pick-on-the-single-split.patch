@@ -1,4 +1,4 @@
-From 0f0e8ae9d8506943355a54ba42a053f88a9fa34d Mon Sep 17 00:00:00 2001
+From 79d34c8d15041aafa5a0d6f72a66737ede5a16b3 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 12 Oct 2026 03:13:43 +0530
 Subject: [PATCH 07/14] Split-decode: key the launch pick on the single-split
@@ -18,10 +18,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 18 insertions(+), 8 deletions(-)
 
 diff --git a/exllamav3/modules/attention_fn/triton_paged.py b/exllamav3/modules/attention_fn/triton_paged.py
-index 21f56262..b59735e3 100644
+index beb88e25..ea3c713b 100644
 --- a/exllamav3/modules/attention_fn/triton_paged.py
 +++ b/exllamav3/modules/attention_fn/triton_paged.py
-@@ -2008,11 +2008,14 @@ def paged_attn_triton_decode(
+@@ -2014,11 +2014,14 @@ def paged_attn_triton_decode(
          _decode_sm_count[dev] = torch.cuda.get_device_properties(q.device).multi_processor_count
      target = decode_split_target(_decode_sm_count[dev], q_len)
  
@@ -39,7 +39,7 @@ index 21f56262..b59735e3 100644
          split_len = triton.cdiv(triton.cdiv(max_k_len, splits), block_n) * block_n
          if splits > 1:
              partial_o = torch.empty(programs * splits * block_rows * hd_pad, dtype = torch.float32, device = q.device)
-@@ -2034,8 +2037,11 @@ def paged_attn_triton_decode(
+@@ -2040,8 +2043,11 @@ def paged_attn_triton_decode(
          return args, splits, partial_o, partial_ml
  
      with torch.cuda.device(q.device):

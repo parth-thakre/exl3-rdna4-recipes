@@ -1,4 +1,4 @@
-From d396a6611e5c8ba00ff92faf978e18ba36f6c18f Mon Sep 17 00:00:00 2001
+From a55978626fc25c6dd852a0204c795b4623e67b90 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Sat, 10 Oct 2026 20:49:12 +0530
 Subject: [PATCH 12/14] Tests and docs after the rebase: layout override
@@ -24,7 +24,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  4 files changed, 26 insertions(+), 7 deletions(-)
 
 diff --git a/doc/env_vars.md b/doc/env_vars.md
-index d9e167e8..05b5326e 100644
+index ed4a7866..57fbbea5 100644
 --- a/doc/env_vars.md
 +++ b/doc/env_vars.md
 @@ -53,7 +53,8 @@ swallowed. Set to `0` to disable the path entirely.

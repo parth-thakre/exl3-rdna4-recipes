@@ -1,0 +1,29 @@
+From b94aac9e4407f61498fd4a59f5f301c49c8f8fe1 Mon Sep 17 00:00:00 2001
+From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 14:37:29 +0530
+Subject: [PATCH 14/14] BlockSparseMLP: guard optional bc_sh_exp/shared_experts
+ on mock layers
+
+---
+ exllamav3/modules/block_sparse_mlp.py | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/exllamav3/modules/block_sparse_mlp.py b/exllamav3/modules/block_sparse_mlp.py
+index 1d796cd3..8ee0305b 100644
+--- a/exllamav3/modules/block_sparse_mlp.py
++++ b/exllamav3/modules/block_sparse_mlp.py
+@@ -1163,9 +1163,11 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+ 
+         # The fused decode paths run the shared experts (and gate) inside BC_BlockSparseMLP, skipping their
+         # Linear.forward: LoRA and per-projection controls on them need the unfused path (see mlp._fusable)
+-        shared_fusable = not self.bc_sh_exp or (
+-            self.shared_experts.is_fusable(params) and
+-            (self.shared_gate is None or _fusable(params, (self.shared_gate,)))
++        shared_fusable = not getattr(self, "bc_sh_exp", False) or (
++            self.shared_experts is None or (
++                getattr(self.shared_experts, "is_fusable", lambda _p: True)(params) and
++                (self.shared_gate is None or _fusable(params, (self.shared_gate,)))
++            )
+         )
+ 
+         # Decode-sized step of a plain quantized layer: router and fused decode kernels as one call

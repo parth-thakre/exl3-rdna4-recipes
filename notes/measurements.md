@@ -148,7 +148,7 @@ checks, the 2026-12-03 Inkling 2 Mini runs and the 2026-12-04 Qwen4-35B-A3B runs
 is turboderp's plain 3.0 bpw quant except in "Current base" and "Self-calibrated 3.0 bpw" below and the rows marked SC H4 (the current
 default, about 3% slower on greedy code; that section). The batching section, the self-calibrated comparison and rows
 marked "new base" are on exllamav3 0662fac + our patches (the previous base) and TabbyAPI 2fd6cc7; "Current base"
-tracks each move from 9cc3bd1 through v1.6.5, v1.6.6, v1.6.7, `b053208`, `ba40190`, and `ee128030` to the current base `e900f844` (v1.7.1 + 10); the rest are on the old base (exllamav3 f1cf869 + the single-request
+tracks each move from 9cc3bd1 through v1.6.5, v1.6.6, v1.6.7, `b053208`, `ba40190`, `ee128030`, and `e900f844` to the current base `889cdeb9` (v1.7.1 + 29); the rest are on the old base (exllamav3 f1cf869 + the single-request
 patches, TabbyAPI f07131c). Context sizes like "80k" mean the server's `max_seq_len`/`cache_size` (80k = 81,920
 tokens).
 
@@ -716,7 +716,18 @@ same chart: 0.0306.
 
 ### Current base (since 2026-10-12)
 
-#### e900f844 (since 2026-12-08)
+#### 889cdeb9 (since 2026-12-09)
+
+Since 2026-12-09 the recipe builds `889cdeb9` (`dev`, v1.7.1 + 29 commits: upstream `7aba3edf` resolving [#706](https://github.com/turboderp-org/exllamav3/issues/706) via `EXL3_MOE_SHARED_STREAM=auto`, `069598ed` ROCm `hd_pad=256` attention tuning, `ace41b25` C++ GDN rewind jobs, `e7a7bf42` GEMM/GEMV autotuner, `d5bac3c6` Triton FP fusion guard, `#705`/`#710` `cache_salt`) with 14 commits (`wt-rdna4-889cdeb9` at `b94aac9e`, dropping our old `EXL3_MOE_SHARED_STREAM=0` patch and removing the `setup/env.sh` override), and TabbyAPI `main` `4d49d47` unchanged.
+
+- **Unit & kernel tests (`wt-rdna4-889cdeb9`):** `674 passed, 13 skipped` across `tests/modules/moe/test_shared_expert_schedule.py` (16/16), `tests/modules/draft/test_dflash2_looped.py`, `tests/modules/hyperconnections/test_gated_residual.py`, `tests/kernels/attention/test_paged_decode_layout.py`, `tests/kernels/recurrent/test_recurrent_rewind_batched.py`, `tests/generator/test_cache_salt.py`, and `tests/kernels/moe/`.
+- **Live 3-profile TabbyAPI (`4d49d47`) verification (`EXL3_MOE_SHARED_STREAM` unset → upstream `auto`, `logs/rebase_889cdeb9/tabby_889_results.json`):**
+  - **Qwen4 `256k` (`chunk_size: 2048`, `SPLIT=128`):** greedy coding **159.4 tok/s** (1×, 54.1% accept) / **201.2 tok/s** (4×), prose **81.8 / 71.5 tok/s** (`T=0.7`/`0.8`), 64k / 128k needles **2,544 / 2,643 tok/s** (both recalled), `15,016 MiB` peak VRAM, **0** alloc retries — confirms upstream `7aba3edf` fixes `#706` live.
+  - **Inkling 2 Mini `128k` (`chunk_size: 2048`, pure-GPU MoE):** greedy coding **163.9 tok/s** (1×, 47.3% accept — up +7.5% vs `152.5` on `e900f844` with `SHARED_STREAM=0`) / **187.0 tok/s** (3×), prose **84.1 / 96.9 tok/s**, 64k needle `2,012 tok/s` (cold Triton compile, recalled), `16,271 MiB` peak, 1 recovered retry.
+  - **Qwen3.8-27B `64k` (1 slot):** 30k needle prefill jumped to **1,461.4 tok/s** (up +8–12% vs `1,309–1,351` on `b053208`/`ee128030` from upstream `069598ed`, recalled), `13,765 MiB` peak, **0** alloc retries.
+- **Container smoke test (2026-12-09, Podman, `ghcr.io/parth-thakre/exl3-rdna4@sha256:c56097e8...`, built from `67bc5af` on `e900f844`):** Qwen4 `256k` (`chunk_size: 2048`) loaded in `68.6 s` (`14,135 MiB` VRAM, `avx512-vbmi`, 7 threads, 0 alloc retries), cold code `134.0 tok/s` (53.4% accept), effort alias `medium` → `410` with reasoning, `get_weather` tool call PASS, 25k needle `2,343.9 tok/s` recalled verbatim.
+
+#### e900f844 (2026-12-08 to 2026-12-09)
 
 Since 2026-12-08 the recipe builds `e900f844` (`dev`, v1.7.1 plus 10 commits: upstreamed Qwen4 DFlash2 `GatedResidual`
 export `#686`/`d3417c97`, `gfx12` fused MoE pipelined prefill fix `#697`, CPU MoE host affinity restore `#699`, fused

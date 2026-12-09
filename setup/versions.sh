@@ -3,16 +3,16 @@
 # environment, e.g. EXLLAMAV3_GIT_URL=/path/to/local/mirror setup/build_exllamav3.sh
 # (TABBY_URL, without GIT, is the running server's address in the bench scripts; it isn't used here.)
 
-# ExLlamaV3 dev at e900f844 (v1.7.1 plus 10 commits, 2026-12-08): Qwen4 GatedResidual DFlash2 export merged upstream
-# (#686 / d3417c97, resolving our issue #665), gfx12 MoE pipelined prefill fix (#697), CPU MoE host affinity restore
-# (#699), fused QSA / GDN conv1d+SiLU / ba epilogues, and ROCm RDNA4 ports (1aa6b900, e900f844: sliced multi-row GEMV,
-# GatedResidual decode hc_apply fold, bsz=2..8 GPU token-collision MoE decode).
-# Our patch is `git diff <commit> rdna4-e900f844`: 14 commits (down from 17; Qwen4 DFlash2 export is now upstream,
-# WMMA multi-row GEMV now also covers sliced QKV/GDN QKVZ, and EXL3_MOE_SHARED_STREAM defaults to 0 on ROCm to avoid
-# a +19 ms/step cross-stream HIP stall); see patches/README.md. The previous base is still available:
+# ExLlamaV3 dev at 889cdeb9 (2026-12-09, v1.7.1 + 29 commits): includes upstream's ROCm CPU-MoE aux-stream fix
+# (7aba3edf, resolving our #706 via EXL3_MOE_SHARED_STREAM=auto), ROCm hd_pad=256 sliced-staging attention tuning
+# (069598ed), C++ GDN rewind jobs (ace41b25), improved GEMM/GEMV autotuner (e7a7bf42), TRITON_DEFAULT_FP_FUSION
+# guard (d5bac3c6), and Job cache_salt (#705/#710), on top of e900f844 (#686 Qwen4 DFlash2 export, #697/#699, RDNA4 ports).
+# Our patch is `git diff <commit> rdna4-889cdeb9`: 14 commits (dropped our ROCm EXL3_MOE_SHARED_STREAM=0 patch now that
+# 7aba3edf is upstream; added a 5-line mock-layer guard in block_sparse_mlp.py for upstream's new schedule tests); see
+# patches/README.md. The previous base is still available:
 #   EXLLAMAV3_COMMIT=0662fac591992c6d5f11d041b1cf2136d62e536d EXLLAMAV3_PATCH=patches/previous/exllamav3-rdna4-0662fac.patch
 EXLLAMAV3_GIT_URL=${EXLLAMAV3_GIT_URL:-https://github.com/turboderp-org/exllamav3}
-EXLLAMAV3_COMMIT=${EXLLAMAV3_COMMIT:-e900f844f13616e818d686e6703232f64e9fdde9}
+EXLLAMAV3_COMMIT=${EXLLAMAV3_COMMIT:-889cdeb9ed1b01da34793a521b56bc366b36ca83}
 EXLLAMAV3_PATCH=${EXLLAMAV3_PATCH:-patches/exllamav3-rdna4.patch}   # paths are relative to the repo root
 
 # Optional: upstream PR #423 (DFlash2 rejection sampling, by @rafatxf), applied after the main patch. Off by default

@@ -1,5 +1,5 @@
 diff --git a/doc/env_vars.md b/doc/env_vars.md
-index 9e9b685d..05b5326e 100644
+index de3c1b60..57fbbea5 100644
 --- a/doc/env_vars.md
 +++ b/doc/env_vars.md
 @@ -48,6 +48,34 @@ span-heads head norms, non-EXL3 projections, compander-enabled quant cache, ...)
@@ -37,7 +37,7 @@ index 9e9b685d..05b5326e 100644
  ### `EXL3_BC_ATTN_TRACE` (default: `0`)
  
  Print one line per attention module/cache-layer pair when the graph-captured decode path is
-@@ -128,6 +156,13 @@ Gated-delta-net (Qwen3-Next/3.5, KDA in GLM-5.3/Kimi Linear) counterpart of `EXL
+@@ -137,6 +165,13 @@ Gated-delta-net (Qwen3-Next/3.5, KDA in GLM-5.3/Kimi Linear) counterpart of `EXL
  the decode step of a linear-attention layer runs as one graph-captured C++ call. Set to `0` to
  force the torch path, for A/B testing.
  
@@ -239,37 +239,6 @@ index c48f7b9a..1fe041e4 100644
  
  
  class Inkling2DraftModel(Model):
-diff --git a/exllamav3/exllamav3_ext/libtorch/blocksparse_mlp.cpp b/exllamav3/exllamav3_ext/libtorch/blocksparse_mlp.cpp
-index ca185538..54e59bc1 100644
---- a/exllamav3/exllamav3_ext/libtorch/blocksparse_mlp.cpp
-+++ b/exllamav3/exllamav3_ext/libtorch/blocksparse_mlp.cpp
-@@ -73,17 +73,22 @@ std::tuple<at::Tensor, at::Tensor> blocksparse_mlp_routing(
-     }
- }
- 
--// EXL3_MOE_SHARED_STREAM=1 (default) runs the shared expert on a dedicated non-blocking aux
--// stream so it overlaps routing + routed MoE, joining on main_stream right before routed Kernel B
--// (CUDA) or the shared-expert merge (ROCm). Set EXL3_MOE_SHARED_STREAM=0 to run on the single
--// main stream.
-+// EXL3_MOE_SHARED_STREAM runs the shared expert on a dedicated non-blocking aux stream so it
-+// overlaps routing + routed MoE, joining on main_stream right before routed Kernel B (CUDA) or
-+// the shared-expert merge (ROCm). Default on for CUDA, off for ROCm (on gfx1201 with CPU-split
-+// routed experts, running the shared expert on the aux stream adds ~19 ms/step on 8-row DFlash2
-+// verification across 40 layers). Set EXL3_MOE_SHARED_STREAM=1 or 0 to override explicitly.
- static bool moe_shared_stream_enabled()
- {
-     static int enabled = -1;
-     if (enabled < 0)
-     {
-         const char* e = std::getenv("EXL3_MOE_SHARED_STREAM");
-+#if defined(USE_ROCM)
-+        enabled = (e && *e == '1') ? 1 : 0;
-+#else
-         enabled = (e && *e == '0') ? 0 : 1;
-+#endif
-     }
-     return enabled != 0;
- }
 diff --git a/exllamav3/exllamav3_ext/libtorch/mlp.cpp b/exllamav3/exllamav3_ext/libtorch/mlp.cpp
 index 9ec9215a..f5818762 100644
 --- a/exllamav3/exllamav3_ext/libtorch/mlp.cpp
@@ -373,10 +342,10 @@ index 8cb75492..b3a1bbd7 100644
  
      void run_bszN_gr
 diff --git a/exllamav3/exllamav3_ext/quant/exl3_gemm.cu b/exllamav3/exllamav3_ext/quant/exl3_gemm.cu
-index aebfd0d4..ab449a2c 100644
+index c8c9544b..e0e94e42 100644
 --- a/exllamav3/exllamav3_ext/quant/exl3_gemm.cu
 +++ b/exllamav3/exllamav3_ext/quant/exl3_gemm.cu
-@@ -200,9 +200,9 @@ int exl3_gemm_gr
+@@ -226,9 +226,9 @@ int exl3_gemm_gr
      }
  
  #if defined(USE_ROCM)
@@ -388,7 +357,7 @@ index aebfd0d4..ab449a2c 100644
          && (!half_k || exl3_rocm_half_gemv_enabled()))
      {
          if (exl3_gemv_multirow_try_launch
-@@ -700,8 +700,8 @@ int exl3_mgemm_gr
+@@ -727,8 +727,8 @@ int exl3_mgemm_gr
  
  #if defined(USE_ROCM)
      // RDNA: the plain-launch multi-matrix GEMVs (rocm/quant/exl3_gemv_multirow_rdna.cu, exl3_mgemv_rdna.cu)
@@ -940,7 +909,7 @@ index 2b126654..d79289ef 100644
  int exl3_gemv_max_m();
  
 diff --git a/exllamav3/modules/arch_specific/dflash.py b/exllamav3/modules/arch_specific/dflash.py
-index 4c4ab06a..ad5c006f 100644
+index 231e7925..9253ac88 100644
 --- a/exllamav3/modules/arch_specific/dflash.py
 +++ b/exllamav3/modules/arch_specific/dflash.py
 @@ -12,6 +12,9 @@ class DFlashInputLayer(Module):
@@ -953,22 +922,22 @@ index 4c4ab06a..ad5c006f 100644
  
      def __init__(
          self,
-@@ -118,8 +121,14 @@ class DFlashInputLayer(Module):
-         bsz, seqlen = x.shape
+@@ -119,8 +122,14 @@ class DFlashInputLayer(Module):
          noise_mask = torch.full((bsz, self.native_draft_len - 1), self.mask_token_id, dtype = torch.long)
          x = torch.cat((x, noise_mask), dim = -1)
--        if not self.attached_model().loaded_tp:
-+        if not self.attached_model().loaded_tp and self.embed_modules == 1:
-             x = self.attached_model().modules[0].forward(x, params)
-+        elif not self.attached_model().loaded_tp:
+         attached = self.attached_model()
+-        if not attached.loaded_tp:
++        if not attached.loaded_tp and self.embed_modules == 1:
+             x = attached.modules[0].forward(x, params)
++        elif not attached.loaded_tp:
 +            # Table and norm may sit on different devices (autosplit); each takes its input over, with params of
 +            # its own, as the target's forward and the Inkling2 drafter's input do
 +            p = {}
-+            for m in self.attached_model().modules[:self.embed_modules]:
++            for m in attached.modules[:self.embed_modules]:
 +                x = m.forward(m.prepare_for_device(x, p), p)
          else:
-             x = self.attached_model().tp_producer.send(x)
-             x = self.attached_model().tp_dispatch_master(mp_model_forward_embedding, (x, params))
+             emb_mod = attached.tp_output_rank_modules()[0]
+             x = emb_mod.forward(emb_mod.prepare_for_device(x, params), params)
 diff --git a/exllamav3/modules/attention_fn/bc_attn.py b/exllamav3/modules/attention_fn/bc_attn.py
 index ae5a5069..1be058a4 100644
 --- a/exllamav3/modules/attention_fn/bc_attn.py
@@ -1034,10 +1003,10 @@ index ae5a5069..1be058a4 100644
          sig_c = {
              "partial_o": "*fp32:16", "partial_ml": "*fp32:16", "out": "*fp16:16", "h32": "*fp16:16",
 diff --git a/exllamav3/modules/attention_fn/triton_paged.py b/exllamav3/modules/attention_fn/triton_paged.py
-index bb1c3b21..b59735e3 100644
+index 2fe34e68..ea3c713b 100644
 --- a/exllamav3/modules/attention_fn/triton_paged.py
 +++ b/exllamav3/modules/attention_fn/triton_paged.py
-@@ -1371,6 +1371,205 @@ def _decode_split_body(
+@@ -1377,6 +1377,205 @@ def _decode_split_body(
              tl.store(partial_ml + ml_base + rows * 2 + 1, l)
  
  
@@ -1243,7 +1212,7 @@ index bb1c3b21..b59735e3 100644
  # The decode kernels as the graph paths launch them (bc_attn, bc_shared_kv: compiled from an explicit signature,
  # arguments by position, sinks last), and the per-query variants taking a relative bias table and per-query sinks
  @triton.jit
-@@ -1631,7 +1830,10 @@ def decode_row_layout(q_len: int, group_size: int, hd_pad: int) -> tuple[int, in
+@@ -1637,7 +1836,10 @@ def decode_row_layout(q_len: int, group_size: int, hd_pad: int) -> tuple[int, in
      32 rows pays off at every head_dim up to 256 on Ampere, Blackwell and RDNA3 alike, the fp32
      accumulator notwithstanding, since the tile loads dominate; at least 16 rows, the dots' minimum."""
      rows = q_len * group_size
@@ -1255,7 +1224,7 @@ index bb1c3b21..b59735e3 100644
      return block_rows, triton.cdiv(rows, block_rows)
  
  
-@@ -1649,6 +1851,39 @@ def combine_subtiles(block_rows: int, hd_pad: int) -> tuple[int, int]:
+@@ -1655,6 +1857,39 @@ def combine_subtiles(block_rows: int, hd_pad: int) -> tuple[int, int]:
  
  _decode_sm_count = {}
  
@@ -1295,7 +1264,7 @@ index bb1c3b21..b59735e3 100644
  def paged_attn_triton_decode(
      q: torch.Tensor,
      k: torch.Tensor | None,
-@@ -1669,8 +1904,8 @@ def paged_attn_triton_decode(
+@@ -1675,8 +1910,8 @@ def paged_attn_triton_decode(
      qc: tuple | None = None,            # (k_scales, v_scales, k_bits, v_bits): caches are packed int32
      pre_appended_len: int = 0,          # new tokens already written to the cache; count but don't append
      n_kv_heads_override: int | None = None,
@@ -1306,7 +1275,7 @@ index bb1c3b21..b59735e3 100644
      rel_bias: torch.Tensor | None = None,   # (bsz, q_len, q_heads, extent), see AttnArgs.rel_bias; sinks may
                                              # then also be per query, (bsz, q_len, q_heads)
  ) -> torch.Tensor:
-@@ -1729,7 +1964,6 @@ def paged_attn_triton_decode(
+@@ -1735,7 +1970,6 @@ def paged_attn_triton_decode(
      )
      per_query = sink_rows or rel_extent > 0
      d_rel_pad = max(16, triton.next_power_of_2(d_rel)) if d_rel > 0 else 16
@@ -1314,7 +1283,7 @@ index bb1c3b21..b59735e3 100644
  
      if qc is not None:
          k_scales, v_scales, qck, qcv = qc
-@@ -1737,9 +1971,11 @@ def paged_attn_triton_decode(
+@@ -1743,9 +1977,11 @@ def paged_attn_triton_decode(
      else:
          k_scales, v_scales, qck, qcv = q, q, 0, 0
          h32 = q
@@ -1328,7 +1297,7 @@ index bb1c3b21..b59735e3 100644
      cfg_block_n, cfg_warps, cfg_stages = attn_decode_config(q.device, hd_pad)
      if d_rel > 0 and q_len > 1 and not ROCM:
          # Multi-query factored bias gathers a (BLOCK_ROWS, T_W) fp16 slab: 8 warps / 1 stage avoids spills
-@@ -1748,7 +1984,12 @@ def paged_attn_triton_decode(
+@@ -1754,7 +1990,12 @@ def paged_attn_triton_decode(
          num_warps = cfg_warps
      if num_stages is None:
          num_stages = cfg_stages
@@ -1342,7 +1311,7 @@ index bb1c3b21..b59735e3 100644
  
      group_size = n_q_heads // n_kv_heads
      block_rows, h_blocks = decode_row_layout(q_len, group_size, hd_pad)
-@@ -1765,13 +2006,16 @@ def paged_attn_triton_decode(
+@@ -1771,13 +2012,16 @@ def paged_attn_triton_decode(
      dev = q.device.index
      if dev not in _decode_sm_count:
          _decode_sm_count[dev] = torch.cuda.get_device_properties(q.device).multi_processor_count
@@ -1363,7 +1332,7 @@ index bb1c3b21..b59735e3 100644
          split_len = triton.cdiv(triton.cdiv(max_k_len, splits), block_n) * block_n
          if splits > 1:
              partial_o = torch.empty(programs * splits * block_rows * hd_pad, dtype = torch.float32, device = q.device)
-@@ -1793,13 +2037,16 @@ def paged_attn_triton_decode(
+@@ -1799,13 +2043,16 @@ def paged_attn_triton_decode(
          return args, splits, partial_o, partial_ml
  
      with torch.cuda.device(q.device):
@@ -1385,7 +1354,7 @@ index bb1c3b21..b59735e3 100644
  
          if k is not None and kv_append_len:
 diff --git a/exllamav3/modules/block_sparse_mlp.py b/exllamav3/modules/block_sparse_mlp.py
-index 7f33fa51..e6bd8940 100644
+index e96b41a7..8ee0305b 100644
 --- a/exllamav3/modules/block_sparse_mlp.py
 +++ b/exllamav3/modules/block_sparse_mlp.py
 @@ -11,7 +11,7 @@ from .multilinear import MultiLinear
@@ -1406,15 +1375,17 @@ index 7f33fa51..e6bd8940 100644
              ):
                  self.bc_sh_exp = True
                  sh_exp_bc = self.shared_experts.bc
-@@ -1159,12 +1161,19 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -1159,12 +1161,21 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
          # Shape of the routed sum: the experts' width is the latent width in a latent MoE
          eshape = x.shape[:-1] + (self.expert_size,)
  
 +        # The fused decode paths run the shared experts (and gate) inside BC_BlockSparseMLP, skipping their
 +        # Linear.forward: LoRA and per-projection controls on them need the unfused path (see mlp._fusable)
-+        shared_fusable = not self.bc_sh_exp or (
-+            self.shared_experts.is_fusable(params) and
-+            (self.shared_gate is None or _fusable(params, (self.shared_gate,)))
++        shared_fusable = not getattr(self, "bc_sh_exp", False) or (
++            self.shared_experts is None or (
++                getattr(self.shared_experts, "is_fusable", lambda _p: True)(params) and
++                (self.shared_gate is None or _fusable(params, (self.shared_gate,)))
++            )
 +        )
 +
          # Decode-sized step of a plain quantized layer: router and fused decode kernels as one call
@@ -1427,7 +1398,7 @@ index 7f33fa51..e6bd8940 100644
                  not (params.get("activate_all_experts") or params.get("autosplit_measure") or
                       params.get("tp_warmup") or "capture_sens" in params)
              ):
-@@ -1183,7 +1192,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -1183,7 +1194,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
          # f_threshold-1 instead of MAX_BSZN). Expert-range shards (CPU split, TP) are masked
          # inside the kernel (out-of-range picks contribute exact zeros). Shared experts run
          # through BC_GatedMLP's own multi-row graph ahead of the kernel (see mlp.py)
@@ -1436,7 +1407,7 @@ index 7f33fa51..e6bd8940 100644
  
          # Routing
          if self.router_pre_norm:
-@@ -1286,7 +1295,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -1286,7 +1297,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
  
          # Torch/C++/fused path
          elif (
