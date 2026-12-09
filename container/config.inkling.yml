@@ -29,12 +29,14 @@ model:
   # cache on wiki2 rows of 2,048 tokens (8-bit: 0.0014; the 3.6 bpw weights themselves: 0.0085 from BF16), and a
   # 124k-token prompt still recalls its code (notes/measurements.md). "8,8" with max_batch_size 1 and the MTP head
   # (DRAFT=mtp) is the setting the local-ai registry recipe was measured with (recipe commit b6f0904).
-  # Prefill chunks of 1,024 tokens: with 2,048, a 106k-token prompt ran out of memory at 3.1 bpw.
+  # Prefill chunks of 2,048 tokens: on e900f844 (sc_3.60bpw Q4 KV) this raises 64k/124k prefill from 1,887/1,943 to
+  # 2,499/2,230 tok/s (+32.5% / +14.8%) with 16,276 MiB peak VRAM and 2 recovered alloc retries at 124k (vs 7 at 1,024).
+  # Lower back to 1024 if sharing the card with a light desktop leaves too little load headroom (~350 MiB static scratch).
   cache_mode: Q4
-  chunk_size: 1024
+  chunk_size: 2048
   # Up to 3 requests decode together (agent subagents, parallel tool calls); more wait their turn. They share the
-  # cache_size tokens above: one request can use all 128k, or several split it. Six coding prompts through the API,
-  # greedy: 83 tok/s for one request at a time, 166 combined for three at once (the MTP head: 64 and 122).
+  # cache_size tokens above: one request can use all 128k, or several split it. Six coding prompts through the API on
+  # e900f844, greedy: 152.5 tok/s for one request at a time, 217.1 combined for three at once.
   max_batch_size: 3
   gpu_split_auto: true
   autosplit_reserve: [768]

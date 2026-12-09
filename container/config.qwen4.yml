@@ -40,9 +40,10 @@ model:
   # (CTX=128k container/run.sh, CTX=1m container/run.sh, or -e CTX=1m).
   max_seq_len: 261888
   cache_size: 262144
-  # 4-bit keys and values and prefill chunks of 1,024 tokens, as in the other profiles.
+  # 4-bit keys and values and prefill chunks of 2,048 tokens (+26-51% prefill over 1,024 at 256k and +30% at 1M,
+  # peaking at 14,802-14,983 MiB at 256k and 15,319 MiB at 1M with 0 allocation retries).
   cache_mode: Q4
-  chunk_size: 1024
+  chunk_size: 2048
   # Up to 4 requests decode together (agent subagents, parallel tool calls); more wait their turn. They share the
   # cache_size tokens above: one request can use all 256k, or several split it. BATCH=<n> for another count
   # (-e BATCH=1).

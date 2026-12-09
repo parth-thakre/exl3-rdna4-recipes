@@ -737,7 +737,8 @@ at `81e554f2`), and TabbyAPI `main` `4d49d47` unchanged.
     cuts undrafted `Generator` decode **1.81×–2.61×** (`FUSED=1`: `81.9 → 31.3` at `bsz=1`, `359.6 → 198.9 tok/s` at
     `bsz=8`) and **1.92×–2.65×** (`FUSED=0`).
   - Patch `0014` defaults `EXL3_MOE_SHARED_STREAM=0` on ROCm (also exported in `setup/env.sh`; pure-GPU MoE models can
-    override with `EXL3_MOE_SHARED_STREAM=1`), and `serve/run_tabby_qwen4.sh` defaults `EXL3_DEC_Q4W=0` for Qwen4's fused
+    override with `EXL3_MOE_SHARED_STREAM=1`; upstream `dev` later resolved `#706` at `7aba3edf` with
+    `EXL3_MOE_SHARED_STREAM=auto`), and `serve/run_tabby_qwen4.sh` defaults `EXL3_DEC_Q4W=0` for Qwen4's fused
     QSA while keeping `EXL3_DEC_Q4W=1` for Qwen3.8/Inkling GQA.
 - **Kernel & unit tests (`wt-rdna4-e900f844`):** `559 passed, 13 skipped` across `tests/kernels/moe/` (`311 passed, 12 skipped`),
   `tests/modules/hyperconnections/test_gated_residual.py`, `tests/kernels/attention/test_paged_decode_layout.py`, and
@@ -795,6 +796,36 @@ at `81e554f2`), and TabbyAPI `main` `4d49d47` unchanged.
 | DFlash2 prose (3× e2e / dec) | 70.7 / 74.9 tok/s | 82.0 / 86.4 tok/s | **92.5 / 98.9 tok/s** | **+30.9% / +32.0%** |
 | DFlash2 4× concurrent batch (agg) | 156.8 tok/s | 156.3 tok/s | **207.6 tok/s** | **+32.4%** |
 | Prose+code PPL / fresh JPEG vision | 2.5097 / PASS | 2.5139 / PASS | **2.5197 / PASS** | Parity |
+
+##### `chunk_size: 2048`, `sparse_draft_head` A/B, and Inkling 2 Mini on `e900f844` (2026-12-09)
+
+Measured live through unmodified TabbyAPI `4d49d47` + `e900f844` (`81e554f2`-equivalent runtime, free RX 9070 XT at 57–95 MiB idle, `logs/recipe_update_verify/results.json` & `results_part2.json`). Raising `chunk_size` from `1024` to `2048` delivered +26–51% prefill on Qwen4 256k, +22–30% prefill on Qwen4 `CTX=1m` (cutting a fresh 1,032k prompt from ~11m 50s to **~9m 15s** total with 0 allocation retries), and +14.8–32.5% prefill on Inkling 2 Mini (with *fewer* allocator retries at 124k: 2 vs 7). `sparse_draft_head: 4096` regressed solo decode on both models and was left off (`0`).
+
+| Profile / setting | Code 1× (6× seq greedy) | Code max batch (agg wall) | Prose (`T=0.7` / `T=0.8`) | Fresh prefill (tok/s) | Peak VRAM / alloc retries |
+|---|---:|---:|---:|---|---:|
+| **Qwen4 `256k`, `chunk_size: 2048`** (`SPLIT=128`, `sdh=0`) | **158.0** (134.6–169.5, 53.2% acc) | **225.6** (4×, 57.5–59.7/slot) | **84.3 / 69.6** (79.1 / 85.2 run 1) | **2,632–2,768** @ 16k, **2,808** @ 64k, **2,641–2,777** @ 128k, **2,644** @ 252k (recalled) | **14,802–14,983 MiB** / **0** |
+| Qwen4 `256k`, `chunk_size: 2048`, `sdh=4096` *(rejected)* | 72.4 *(vs 112.0 reasoning-on baseline)* | 161.2 *(vs 197.8)* | 60.5 / 66.5 *(vs 79.1 / 85.2)* | — | 14,805 MiB (+172 MiB load) / 0 |
+| **Qwen4 `CTX=1m`, `chunk_size: 2048`** (`SPLIT=240`, `VISION=0`) | — | — *(63.5 tok/s on 1M 3-needle+code)* | — | **1,887** @ 64k, **1,924** @ 256k, **1,908** @ 512k, **1,880** @ **1,031.6k** (~9m 15s wall, **3/3 needles verbatim**) | **15,319–15,398 MiB** (8.89–10.13 GiB RAM free) / **0** |
+| **Inkling 2 Mini `128k`, `chunk_size: 2048`** (`d7`, `sdh=0`) | **152.5** (128.5–187.9, 42.5% acc) | **217.1** (3×, 73.4–77.3/slot) | **81.6 / 86.6** | **2,499** @ 64k, **2,230** @ 124k (recalled verbatim) | **16,276 MiB** (15,497 load) / **2** recovered |
+| Inkling 2 Mini `128k`, `chunk_size: 1024` (`d7`, `sdh=0`) | 152.6 (128.6–187.9, 42.5% acc) | 216.9 (3×, 73.8–77.4/slot) | 86.1 / 95.3 | 1,887 @ 64k, 1,943 @ 124k (recalled) | 16,292 MiB (15,150 load) / 7 recovered |
+| Inkling 2 Mini `128k`, `sdh=4096` (`d7` / `d4` `c2048`, *rejected*) | 137.2 (`d7`) / 151.6 (`d4`) | 224.5 (`d7`) / 220.5 (`d4`) | 85.9 / 85.9 (`d7`); 92.7 / 95.1 (`d4`) | 2,505 @ 64k, 2,224 @ 124k (`d4 c2048`) | 15,791 / 16,234 MiB (+143 MiB load) / 0–2 |
+
+##### Radiance 2.6.0 vs ExLlamaV3 head-to-head (2026-12-08)
+
+Literal 1-to-1 comparison on Parth's same RX 9070 XT + Ryzen 7 9700X + 32 GB DDR5 (Fedora 45, KDE desktop ~1.0–1.1 GB idle, `logs/radiance_h2h/h2h_summary.md`), running both the `willeyh-git/moe-offload-bench` (`llm-bench`) greedy protocol and matched proper sampling (`code T=0.6`, `prose T=0.7`, `top_p=0.95`, `top_k=20`, 512 tokens, thinking off) against [Radiance 2.6.0](https://github.com/StillDeadcode/radiance) (`stilldeadcode/radiance@sha256:faa9d6fd...`, rootless Podman with `--security-opt seccomp=unconfined` and raised `RLIMIT_MEMLOCK`). Different quant formats and drafters (EXL3 `3.65bpw_h5_ng8` + DFlash2 BF16 vs `.rad` `iq4r-v4` / `iq3r-v4` + bundled adaptive 3-token DFlash2; not quality-matched):
+
+| Metric (Qwen4-35B-A3B, 256k Q4/i4r KV unless noted) | ExLlamaV3 `e900f844` (`SPLIT=128`, `0 mlock`) | Radiance 2.6.0 `iq4r-v4` (`18.5 GiB mlock`) | Radiance 2.6.0 `iq3r-v4` (`18.5 GiB mlock`) |
+|---|---:|---:|---:|
+| Prefill (`llm-bench`, 4k / 64k / 128k) | 2,436 / 2,611 / 2,583 tok/s | 7,037 / 7,368 / 7,360 tok/s | 9,051 / 8,906 / 8,670 tok/s |
+| Prefill (proper 252k / native 1M) | 2,554 / 1,880* tok/s | 7,117 / 5,100 tok/s | 8,508 / 6,032 tok/s |
+| Code decode (`T=0.6`: short / 64k / 128k / 252k) | 127.4 / 128.1 / 129.0 / 135.3 tok/s | 247.9 / 178.6 / 144.6 / 136.8 tok/s | 260.8 / 214.9 / 204.5 / 158.0 tok/s |
+| Prose decode (`T=0.7`: short / 64k / 128k / 252k) | 68.0 / 68.6 / 67.6 / 68.9 tok/s | 156.8 / 127.6 / 118.6 / 89.1 tok/s | 165.1 / 149.9 / 136.4 / 127.3 tok/s |
+| Native 1M decode (code / prose; 3/3 needles on all) | **98.2** / 36.0–37.9 tok/s | 62.5 / 45.2 tok/s | 73.2 / 51.8 tok/s |
+| 4× concurrency (`T=0.6` short agg / 4×32k e2e wall) | 154–170 tok/s / 62.7 s (32.7 e2e) | 541–581 tok/s / 24.9 s (82.4 e2e) | 603–653 tok/s / 23.0 s (88.9 e2e) |
+| Warm prefix-cache TTFT (128k / 252k) | **0.40 s** (128,000 hit) / **0.28 s** (251,648 hit) | 0.59 s (124,928 hit) / 0.65 s (247,808 hit) | 0.43 s (124,928 hit) / 0.52 s (247,808 hit) |
+| System-wide host RAM used (`MemTotal − MemAvailable`) / `mlock` | **16.6–19.5 GiB** / **0 GiB** | 24.5–26.2 GiB / 18.5 GiB (+1.4 GiB swap @ 1M) | 24.5–25.9 GiB / 18.5 GiB (+1.4 GiB swap @ 1M) |
+
+*\*ExLlamaV3 1M prefill reflects the 2026-12-09 `chunk_size: 2048` run above (`1,880 tok/s`, vs `1,443–1,452` at `chunk_size: 1024`); 256k `h2h` runs used `chunk_size: 4096` (within ~3–5% of `2048`).*
 
 #### ee128030 (2026-12-06)
 
