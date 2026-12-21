@@ -35,10 +35,9 @@ Rootless Podman on Fedora 44 and 45 used the RX 9070 XT. The full 256k and 1M sw
   Cold code ran at 134.0 tok/s and 25k needle recall at 2,344 tok/s, with 0 allocation retries.
   The `medium` effort alias returned `410` and the `get_weather` tool call passed.
 - **Qwen4 at native 1M** also passed a [Podman smoke test](../notes/measurements.md#qwen4-35b-a3b-2026-12-04) on an earlier build.
-- **Muse-Glimmer-1.5** and **NemoChonk-Nano-95B-A7B** were benchmarked on a host install; container launches require an image built with `container/config.glimmer.yml` / `container/config.nemochonk.yml` (`run.sh` automatically pulls an updated image if your local tag predates it).
+- **Every model** loaded and answered a short coding prompt through `run.sh` on the image pinned in [`image.sh`](image.sh) (`v1.7.5`, 2026-12-22), next to a light desktop: Qwen4 with `SPLIT=144`, Qwen3.8 at its defaults, Inkling and Muse-Glimmer 3.0 bpw at `BATCH=1 CTX=64k`, Muse-Glimmer 3.5 bpw at `BATCH=1 CTX=32k`, and NemoChonk at `BATCH=1 CTX=32k VISION=0`. Full-context Muse-Glimmer and NemoChonk runs used a host install.
 - **Docker**, the Omarchy default, supports rootful and rootless use. Both paths remain untested.
 
-For `v1.7.5` (`603c31c4`) and TabbyAPI `d6c644d`, use an image built after this update.
 `install.sh`, `container/run.sh` and `entrypoint.sh download` default to Qwen4 (~39.6 GB, 32 GB RAM).
 Existing Qwen3.8 users can pass `MODEL=qwen38` or `MODEL=qwen`.
 
@@ -152,4 +151,10 @@ podman build -f container/Dockerfile --build-arg RECIPE_COMMIT="$(git rev-parse 
 
 The build stage runs this repo's `setup/` scripts on AMD's ROCm 7.2.4 Ubuntu 24.04 image, so it compiles the extension the same way a host install does. The runtime stage is plain Ubuntu 24.04 with Python 3.12, `gcc`, and `python3.12-dev` (needed by Triton at runtime); the extension's ROCm shared libraries come from the PyTorch ROCm wheel. The finished image is about 17 GB, mostly from that wheel. A build takes 30 to 60 minutes and needs no GPU.
 
-`.github/workflows/container.yml` builds and publishes `ghcr.io/parth-thakre/exl3-rdna4` with a GitHub build attestation.
+### Publishing an image
+
+`run.sh` serves the build pinned by digest in [`image.sh`](image.sh), so updating the recipe also updates the image. CI fails when the pinned image was built from different code than the branch has. To move the pin:
+
+1. Push the change and run `gh workflow run container.yml --ref <branch>`. It publishes the image under the commit's hash as its tag, with a GitHub build attestation.
+2. Smoke-test it on a GPU: `IMAGE=ghcr.io/parth-thakre/exl3-rdna4@sha256:<digest> container/run.sh`.
+3. Put the digest and the commit it was built from in `image.sh`. Keep that commit reachable (its PR is enough), since CI compares against it. After the merge, CI points `latest` at that digest.

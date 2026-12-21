@@ -25,8 +25,8 @@
 # pass CTX=128k SPLIT=352 explicitly for the faster 128k split]), CHUNK (NemoChonk prefill chunk size, 256-8192, default 2048), BALANCE=0|1 (NemoChonk heterogeneous
 # split balancing when expert stats exist, default 1), NGRAM_RAM=1 (Qwen4: load the n-gram table into system RAM instead
 # of reading it from disk; needs 48-64 GB RAM), PINNED=1 (Qwen4/NemoChonk: pinned host arena on bare-metal hosts;
-# default 0 uses MADV_HUGEPAGE hugepages, faster coding decode on stock kernels and container-safe), IMAGE (default below),
-# MODELS (default ~/.cache/exl3-rdna4/models), PORT (default 8096),
+# default 0 uses MADV_HUGEPAGE hugepages, faster coding decode on stock kernels and container-safe),
+# IMAGE (default: the build pinned in container/image.sh), MODELS (default ~/.cache/exl3-rdna4/models), PORT (default 8096),
 # CT=docker|podman (default: whichever works, Docker first), NO_TRIAGE=1 (don't offer ./triage.sh on failure),
 # ALLOW_NOT_STOCK=1 (don't ask before serving on an undervolted or power-limited card),
 # EXL3_QC_STAGING=0 (~0.2 GB less VRAM at 128k for 17-28% slower long-prompt prefill; notes/measurements.md).
@@ -34,7 +34,9 @@
 # AMD_LOG_MASK, AMD_SERIALIZE_KERNEL, AMD_SERIALIZE_COPY and HIP_LAUNCH_BLOCKING are passed into the container too
 # (README, "GPU hangs and wrong output").
 set -euo pipefail
-IMAGE=${IMAGE:-ghcr.io/parth-thakre/exl3-rdna4:latest}
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+source "$ROOT/container/image.sh"
+IMAGE=${IMAGE:-$IMAGE_REPO@$IMAGE_DIGEST}
 MODELS=${MODELS:-${XDG_CACHE_HOME:-$HOME/.cache}/exl3-rdna4/models}
 PORT=${PORT:-8096}
 MODEL_RAW=${MODEL:-qwen4}
@@ -47,7 +49,6 @@ case $MODEL in
     *) echo "run.sh: MODEL should be qwen4, nemochonk, qwen38 (or qwen), inkling, glimmer or glimmer35, not $MODEL_RAW" >&2; exit 2 ;;
 esac
 NAME=exl3-rdna4
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
 die() {
     echo "run.sh: $*" >&2
@@ -210,21 +211,19 @@ mkdir -p "$MODELS" || die "can't create $MODELS"
 if [ -d "$MODELS/Qwen3.8-27B-DFlash2-EXL3-3.0bpw" ] && [ ! -e "$MODELS/draft/Qwen3.8-27B-DFlash2-EXL3-3.0bpw" ]; then
     mkdir -p "$MODELS/draft" && mv "$MODELS/Qwen3.8-27B-DFlash2-EXL3-3.0bpw" "$MODELS/draft/" || die "can't move the draft into $MODELS/draft"
 fi
-# Ensure the image is present locally with visible progress before capability probes (which silence stdout/stderr),
-# so a first-run ~17 GB pull isn't hidden and a freshly pulled image isn't pulled twice.
+# Pull the image before anything else uses it: the capability probes below hide their output, and a running server
+# shouldn't be stopped until its new image is here
 image_pulled=false
-ensure_image() {
-    if ! "$CT" image inspect "$IMAGE" >/dev/null 2>&1; then
-        echo "pulling $IMAGE (~7 GB download, ~17 GB unpacked)"
-        "$CT" pull "$IMAGE" || die "couldn't pull $IMAGE"
-        image_pulled=true
-    fi
-}
+if ! "$CT" image inspect "$IMAGE" >/dev/null 2>&1; then
+    echo "pulling $IMAGE (~7 GB download, ~17 GB unpacked)"
+    "$CT" pull "$IMAGE" || die "couldn't pull $IMAGE"
+    image_pulled=true
+    echo "older versions stay on disk (~17 GB each); see them with: $CT images $IMAGE_REPO"
+fi
 if [ "$MODEL" = inkling ]; then
     # Images published before 2026-12-03 know only Qwen: they'd download and serve Qwen whatever MODEL says. Those
     # from 2026-12-03 serve Inkling with its MTP head and don't download the DFlash2 drafter. Pull once if the local
     # image is either.
-    ensure_image
     has_inkling() {
         local err rc=0
         err=$("$CT" run --rm --entrypoint sh "$IMAGE" -c '[ -f "$1" ] && grep -q Inkling-2-Mini-DFlash2 "$1"' has_inkling \
@@ -255,7 +254,6 @@ elif [ "$MODEL" = qwen4 ]; then
     # Images published before Qwen4 support refuse MODEL=qwen4, or (before 2026-12-03) ignore it and download and serve
     # Qwen3.8; those from before the 3.65 bpw DFlash2 profile or CTX=1m/VISION support lack those features. Pull once if
     # the local image is missing or older than what this run asks for.
-    ensure_image
     need_1m_flags=false
     if [ "${CTX:-}" = 1m ] || [ "${CTX:-}" = 1M ] || [ -n "${VISION:-}" ]; then need_1m_flags=true; fi
     has_qwen4() {
@@ -310,7 +308,6 @@ elif [ "$MODEL" = qwen4 ]; then
 elif [ "$MODEL" = glimmer ] || [ "$MODEL" = glimmer35 ]; then
     # Images published before Muse-Glimmer support refuse MODEL=glimmer and can't download it. Pull once if the local
     # image is missing or older.
-    ensure_image
     has_glimmer() {
         local err rc=0
         err=$("$CT" run --rm --entrypoint sh "$IMAGE" -c '[ -f "$1" ] && [ -f "$2" ] && grep -q "^  draft_model_name: Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed$" "$1"' \
@@ -354,7 +351,6 @@ elif [ "$MODEL" = nemochonk ]; then
         echo "warning: this machine has ${mem_gib} GiB of RAM; NemoChonk keeps 368/512 experts in RAM (~24-28.5 GiB RSS)" \
              "and requires 32 GB RAM minimum. Use MODEL=glimmer, MODEL=qwen38 or MODEL=inkling on 16 GB RAM." >&2
     fi
-    ensure_image
     has_nemochonk() {
         local err rc=0
         err=$("$CT" run --rm --entrypoint sh "$IMAGE" -c \

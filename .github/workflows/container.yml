@@ -2,11 +2,7 @@
 # GitHub build attestation (gh attestation verify oci://ghcr.io/<owner>/exl3-rdna4@sha256:<digest> --owner <owner>).
 name: container
 on:
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: tag to publish alongside the digest
-        default: latest
+  workflow_dispatch:   # tagged by commit; checks.yml moves latest once container/image.sh pins the digest
 permissions:
   contents: read
   packages: write
@@ -40,7 +36,7 @@ jobs:
             MAX_JOBS=2
           push: true
           provenance: mode=max
-          tags: ghcr.io/${{ github.repository_owner }}/exl3-rdna4:${{ inputs.tag }}
+          tags: ghcr.io/${{ github.repository_owner }}/exl3-rdna4:${{ github.sha }}
       - uses: actions/attest-build-provenance@v2
         with:
           subject-name: ghcr.io/${{ github.repository_owner }}/exl3-rdna4
