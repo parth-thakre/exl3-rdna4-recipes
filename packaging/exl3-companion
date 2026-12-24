@@ -1,0 +1,27 @@
+#!/bin/bash
+# EXL3 Companion's command, the same in the AppImage, the .rpm, the .deb and a checkout:
+#   exl3-companion open | daemon | tray | stop [--all] | status
+# This part only cleans the environment and finds a Python; launcher.py next to it does the work.
+set -euo pipefail
+here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+
+# An AppImage's libraries and Python settings break system programs such as Podman and the browser. They may come from
+# another AppImage too, such as the terminal this was typed in.
+unset LD_LIBRARY_PATH PYTHONHOME PYTHONPATH
+# APPIMAGE is only ours if we run from that image's mount
+if [ -n "${APPIMAGE:-}" ]; then
+    mount=$(readlink -f "${APPDIR:-/nonexistent}" || true)
+    [ -n "$mount" ] && [ "${here#"$mount"/}" != "$here" ] || unset APPIMAGE
+fi
+unset APPDIR ARGV0 OWD
+
+# The AppImage brings its own Python; the packages and a checkout use the system's
+for python in "$here/../python/bin/python3" /usr/bin/python3 python3 python3.14 python3.13 python3.12 python3.11; do
+    if "$python" -I -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+        exec "$python" -I -B "$here/launcher.py" "$@"
+    fi
+done
+message="EXL3 Companion needs Python 3.11 or newer. Install it, or use the AppImage, which includes it."
+echo "exl3-companion: $message" >&2
+[ -t 2 ] || notify-send "EXL3 Companion" "$message" 2>/dev/null || true
+exit 1

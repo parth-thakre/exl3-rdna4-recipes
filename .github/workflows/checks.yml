@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Shell
-        run: git ls-files -z '*.sh' | xargs -0 shellcheck -s bash -S error
+        run: git ls-files -z '*.sh' packaging/exl3-companion packaging/AppRun | xargs -0 shellcheck -s bash -S error
       - name: PowerShell
         shell: pwsh
         run: |
@@ -21,7 +21,19 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/install.ps1", [ref]$null, [ref]$errs)
           if ($errs) { $errs; exit 1 }
       - name: Python
-        run: python3 -m compileall -q bench kernels .github/scripts
+        run: python3 -m compileall -q bench kernels packaging serve .github/scripts
+      - name: Dashboard and telemetry
+        run: |
+          python3 dashboard/scripts/validate_data.py
+          python3 dashboard/scripts/contract_test.py
+          python3 serve/test_tabby_telemetry.py
+      - name: Companion
+        run: |
+          python3 serve/test_controller.py
+          python3 serve/test_apps.py
+          python3 packaging/test_packaging.py
+      - name: Tray icon
+        run: cd packaging/tray && cargo test --locked
       - name: Links and configs
         run: |
           python3 -m venv "$RUNNER_TEMP/venv" && "$RUNNER_TEMP/venv/bin/pip" install -q PyYAML==6.0.3

@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light dark">
+  <title>EXL3 Companion</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <div id="workspace">
+    <aside id="sidebar" aria-label="Companion">
+      <div class="brand">
+        <span data-icon="chip"></span>EXL3
+        <span class="badge" id="demo" hidden>Demo</span>
+        <button class="quiet mobile" id="close-menu" aria-label="Close sidebar" data-icon="close"></button>
+      </div>
+      <nav aria-label="Main">
+        <a href="#models"><span data-icon="models"></span>Models</a>
+        <a href="#apps"><span data-icon="apps"></span>Apps</a>
+        <a href="#settings"><span data-icon="health"></span>Health</a>
+      </nav>
+      <section id="shortcuts" aria-label="Quick open" hidden>
+        <h2>Quick open</h2>
+        <div id="links"></div>
+      </section>
+      <div class="sidebar-foot">
+        <a href="https://github.com/parth-thakre/exl3-rdna4-recipes#readme" target="_blank" rel="noopener noreferrer">Docs <span data-icon="external"></span></a>
+        <div class="segments" role="group" aria-label="Theme">
+          <button data-action="theme" data-id="system" aria-label="System" title="System" data-icon="screen"></button>
+          <button data-action="theme" data-id="dark" aria-label="Dark" title="Dark" data-icon="moon"></button>
+          <button data-action="theme" data-id="light" aria-label="Light" title="Light" data-icon="sun"></button>
+        </div>
+      </div>
+    </aside>
+    <div id="canvas">
+      <header>
+        <button id="menu" class="mobile quiet" aria-label="Open sidebar" aria-haspopup="dialog" data-icon="menu"></button>
+        <h1>Models</h1>
+        <div id="toolbar"></div>
+      </header>
+      <main id="content" tabindex="-1">
+        <div id="connection" role="status"></div>
+        <p class="notice" id="readonly" hidden>Read only. Launch EXL3 Companion from your app menu to make changes.</p>
+        <div id="alerts" role="alert"></div>
+        <div id="view"><progress aria-label="Checking hardware"></progress></div>
+      </main>
+    </div>
+  </div>
+  <footer>
+    <div id="jobs"></div>
+    <div class="usage">
+      <div class="server">
+        <span id="server-state" class="dot"></span><strong id="model-name">Connecting…</strong>
+        <span id="speed">—</span>
+      </div>
+      <div class="hour">
+        <div id="chart" role="group" aria-label="Tokens per five minutes, oldest first. Use left and right arrows to explore."></div>
+        <span id="totals">—</span>
+      </div>
+      <div class="metrics">
+        <span id="uptime"></span>
+        <a href="#settings" class="hardware" title="GPU memory and temperature · Health"><span data-icon="chip"></span><span id="memory"></span></a>
+        <div id="quick"></div>
+      </div>
+    </div>
+    <div role="status" id="feedback"></div>
+  </footer>
+  <div role="status" id="announcement" class="sr"></div>
+  <dialog id="modal" aria-labelledby="dialog-title"></dialog>
+  <dialog id="drawer" aria-label="Navigation"></dialog>
+</body>
+</html>

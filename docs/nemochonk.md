@@ -26,7 +26,7 @@ From an existing clone, run `MODEL=nemochonk container/run.sh`. See [container/R
 
 ### Host install
 
-After running the [host build steps](../README.md#host-install) (`v1.7.5` + TabbyAPI `d6c644d`), download the weights and launch:
+After running the [host build steps](../README.md#host-install) (ExLlamaV3 `62258151` + TabbyAPI `e0a192d8`), download the weights and launch:
 
 ```bash
 setup/download_models.sh nemochonk     # ~34.1 GB / 31.8 GiB (MTP head + Pixtral vision included)
@@ -47,6 +47,7 @@ Stop any running TabbyAPI instance with `serve/stop_tabby.sh` first. Query the [
 | `BATCH` | Concurrent slots sharing the KV cache (default `2`). |
 | `DRAFT` | `mtp` (default: `dyn3 c=0.55 + sparse_draft_head: 65536`), `mtp-d2` (fixed 2), `mtp-d1` (peak 2-slot concurrency), `dflash2` (local 4.0 bpw EXL3 requant), `dflash2-bf16` (1.84 GB BF16), or `none`. |
 | `VISION` | `1` (default: Pixtral vision offloaded to host RAM) or `0` (saves `~1.2 GiB` host RAM). |
+| `EXL3_EMBED_STREAM` | `1` (default: read the 1.5 GiB token embedding table from disk as needed) or `0` (keep it in host RAM). |
 | `PINNED` | `0` (default: pageable `MADV_HUGEPAGE`, fast AVX-512 decode and container-safe) or `1` (pinned host arena). |
 | `BALANCE` | `1` (default: `EXL3_MOE_SPLIT_BALANCE=1` heterogeneous GPU/CPU split when expert stats exist) or `0` (uniform). |
 
@@ -108,7 +109,8 @@ Three sequential 768-token streamed coding requests followed by two concurrent 7
 
 ### Memory & Pixtral Vision
 
-- **Default host RAM:** `24.0–24.3 GiB` RSS without vision; up to **`28.45 GiB`** RSS with Pixtral vision offloaded (`vision_offload: true`, keeping full `256k` Q4 KV in VRAM with 0 retries). On 32 GB machines, close memory-heavy browsers/IDEs before loading, or set `VISION=0` to save `~1.2 GiB` RAM.
+- **Default host RAM:** `24.0–24.3 GiB` RSS without vision; up to **`28.45 GiB`** RSS with Pixtral vision offloaded (`vision_offload: true`, keeping full `256k` Q4 KV in VRAM with 0 retries). Those figures kept the token embedding table in RAM; the launchers now read it from disk (`EXL3_EMBED_STREAM=1`), which saves up to `1.5 GiB`.
+- **On 32 GB machines:** `SPLIT=368` with vision and `256k` needs about `25.2 GiB` of `MemAvailable` to load. With `25.2`–`25.4 GiB` free it left at least `2.1 GiB` at the lowest point and passed an image, a 26k-token prompt and three parallel requests at `91.0–102.7 tok/s` on code. With the table in RAM it stopped while loading. `SPLIT=400` didn't load with `25.4 GiB`; about `27 GiB` is an estimate. Close memory-heavy browsers/IDEs first, or set `VISION=0` to save `~1.2 GiB`.
 - **GPU-resident Pixtral Vision (`vision_offload: false`):** occupies `~1.1 GiB` VRAM and runs cleanly with **0 retries** at **`128k` Q4 KV** + DFlash2 `4.0 bpw` (`110.5` solo / `146.3` 2-slot) or **`96k` Q4 KV** + `MTP d2` (`110.2` solo / `152.3` 2-slot).
 - **Sharing with a desktop:** raise `SPLIT` to `384` or `400` (each `+16` CPU experts frees `~0.5–0.6 GiB` VRAM) or drop `CTX=128k`.
 

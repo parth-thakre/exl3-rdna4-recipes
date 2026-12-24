@@ -1,7 +1,7 @@
-From 348968fc73d06b90a695a4c6cd7fe63e5ce222a5 Mon Sep 17 00:00:00 2001
+From 3f09de6e6a0ce59049ed62261c20cb01f3cb5653 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 13:36:23 +0530
-Subject: [PATCH 25/28] Phase 5: harden StagePool, fused RMSNorm, CPU-split
+Subject: [PATCH 25/30] Phase 5: harden StagePool, fused RMSNorm, CPU-split
  fault/abort paths, and GDN/DS3 guards
 
 Resolves all 15 consolidated Astra 6.3 + Fable 5.2 audit findings on feat/rdna4-v175-neon-turbo:
@@ -43,10 +43,10 @@ Resolves all 15 consolidated Astra 6.3 + Fable 5.2 audit findings on feat/rdna4-
  26 files changed, 1693 insertions(+), 485 deletions(-)
 
 diff --git a/exllamav3/exllamav3_ext/bindings.cpp b/exllamav3/exllamav3_ext/bindings.cpp
-index 3deb9390..02059149 100644
+index 5e201353..a8c4b375 100644
 --- a/exllamav3/exllamav3_ext/bindings.cpp
 +++ b/exllamav3/exllamav3_ext/bindings.cpp
-@@ -258,7 +258,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+@@ -259,7 +259,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
      m.def("exl3_moe_cpu_forward", &exl3_moe_cpu_forward, "exl3_moe_cpu_forward",
            py::call_guard<py::gil_scoped_release>());
      m.def("exl3_moe_cpu_has_avx2", &exl3_moe_cpu_has_avx2, "exl3_moe_cpu_has_avx2");
@@ -56,7 +56,7 @@ index 3deb9390..02059149 100644
      m.def("exl3_moe_flag_wait", &exl3_moe_flag_wait, "exl3_moe_flag_wait");
      m.def("exl3_moe_split_issue_fused", &exl3_moe_split_issue_fused, "exl3_moe_split_issue_fused");
      m.def("exl3_moe_split_collect_fused", &exl3_moe_split_collect_fused, "exl3_moe_split_collect_fused");
-@@ -273,6 +274,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+@@ -274,6 +275,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
      m.def("exl3_moe_cpu_set_memops", &exl3_moe_cpu_set_memops, "exl3_moe_cpu_set_memops");
      m.def("exl3_moe_cpu_set_prof", &exl3_moe_cpu_set_prof, "exl3_moe_cpu_set_prof");
      m.def("exl3_moe_cpu_pool_stress", &exl3_moe_cpu_pool_stress, "exl3_moe_cpu_pool_stress");
@@ -536,7 +536,7 @@ index c0ebeded..a534c61b 100644
  // count; empty when EXL3_MOE_CPU_PIN=0.
  std::pair<std::vector<int64_t>, int64_t> exl3_moe_cpu_core_order();
 diff --git a/exllamav3/exllamav3_ext/gdn.cu b/exllamav3/exllamav3_ext/gdn.cu
-index 8acb13f8..ae63790b 100644
+index 9fba0591..1c224963 100644
 --- a/exllamav3/exllamav3_ext/gdn.cu
 +++ b/exllamav3/exllamav3_ext/gdn.cu
 @@ -1534,15 +1534,18 @@ void cuda_recurrent_gated_delta_rule_gr
@@ -667,7 +667,7 @@ index f4744eed..24d8963a 100644
      TORCH_CHECK(s.configured, "BC_GatedDeltaNetSplit::run_bszN: slot not configured");
  
 diff --git a/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_kernel_rdna.cuh b/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_kernel_rdna.cuh
-index 32a40c88..1f313ab1 100644
+index 026237fa..71bd6320 100644
 --- a/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_kernel_rdna.cuh
 +++ b/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_kernel_rdna.cuh
 @@ -631,7 +631,17 @@ __device__ __forceinline__ void exl3_gemv_had_in_128
@@ -963,7 +963,7 @@ index 1005135c..77bab3e6 100644
  }
  
 diff --git a/exllamav3/generator/generator.py b/exllamav3/generator/generator.py
-index fa6b9cc6..04ee341d 100644
+index 5264ccc5..cd640cd3 100644
 --- a/exllamav3/generator/generator.py
 +++ b/exllamav3/generator/generator.py
 @@ -739,6 +739,24 @@ class Generator:
@@ -1198,7 +1198,7 @@ index fa6b9cc6..04ee341d 100644
          }
          self._upload_arena(arena, batch_size, max_pages_batch, use_offsets, params)
          if self.prev_ids:
-@@ -2579,6 +2612,8 @@ class Generator:
+@@ -2609,6 +2642,8 @@ class Generator:
              )
          if job in self.active_jobs:
              self.active_jobs.remove(job)
@@ -1208,10 +1208,10 @@ index fa6b9cc6..04ee341d 100644
              "job": job,
              "serial": job.serial_number,
 diff --git a/exllamav3/generator/job.py b/exllamav3/generator/job.py
-index a71e7a40..529c5cfa 100644
+index a4a57b6d..0a04396a 100644
 --- a/exllamav3/generator/job.py
 +++ b/exllamav3/generator/job.py
-@@ -1667,6 +1667,7 @@ class Job:
+@@ -1669,6 +1669,7 @@ class Job:
                      gen.pipeline.prefill(prefill_ids, params, self, to_output, then)
                  else:
                      if to_output:
@@ -1220,10 +1220,10 @@ index a71e7a40..529c5cfa 100644
                      else:
                          gen.model.prefill(input_ids = prefill_ids, params = params)
 diff --git a/exllamav3/model/model_ls.py b/exllamav3/model/model_ls.py
-index dad32bcd..9038f278 100644
+index c92570d3..276a0dc2 100644
 --- a/exllamav3/model/model_ls.py
 +++ b/exllamav3/model/model_ls.py
-@@ -678,7 +678,9 @@ class Model_LSMixin(ABC):
+@@ -718,7 +718,9 @@ class Model_LSMixin(ABC):
          x: torch.Tensor,
          params: dict,
      ):
@@ -1234,7 +1234,7 @@ index dad32bcd..9038f278 100644
              h.begin_pass()
          end = len(self.fwd_modules)
          if params.get("skip_lm_head"):
-@@ -693,7 +695,14 @@ class Model_LSMixin(ABC):
+@@ -733,7 +735,14 @@ class Model_LSMixin(ABC):
          pending = params.pop("resid_pending", None)
          if pending is not None:
              x += pending
@@ -2141,10 +2141,10 @@ index d4e4adb0..f58885da 100644
              perm = sorted(range(self.num_experts), key = lambda e: -counts[e])
              self._split_perm = perm
 diff --git a/exllamav3/modules/block_sparse_mlp_routing.py b/exllamav3/modules/block_sparse_mlp_routing.py
-index 56fb7893..23864dc3 100644
+index e04ac226..bb198af4 100644
 --- a/exllamav3/modules/block_sparse_mlp_routing.py
 +++ b/exllamav3/modules/block_sparse_mlp_routing.py
-@@ -253,7 +253,8 @@ def routing_ds3(bsz, cfg, y, params):
+@@ -255,7 +255,8 @@ def routing_ds3(bsz, cfg, y, params):
      if bsz == 1:
          _gate_t(cfg)
          dev = y.device
@@ -2154,17 +2154,17 @@ index 56fb7893..23864dc3 100644
          if sid == 0:
              if cfg.router_logits_f32_bsz1 is None:
                  cfg.router_logits_f32_bsz1 = torch.empty((1, E), dtype = torch.float, device = dev)
-@@ -262,7 +263,7 @@ def routing_ds3(bsz, cfg, y, params):
+@@ -264,7 +265,7 @@ def routing_ds3(bsz, cfg, y, params):
          else:
              _, selected_experts, routing_weights = _routing_buffers(cfg, 1, dev)
-             logits = g_tensor_cache.get_bucketed(dev, E, torch.float, "moe_route_logits_f32").view(1, E)
+             logits = g_tensor_cache.get(dev, (ROUTING_CACHE_ROWS, E), torch.float, "moe_route_logits_f32")[:1]
 -        if _ds3_bsz1_fused and cfg.n_group == 1 and cfg.topk_group == 1 and y.dtype == torch.half:
 +        if _ds3_bsz1_fused and not capturing and cfg.n_group == 1 and cfg.topk_group == 1 and y.dtype == torch.half:
              y1 = y.view(-1)
              ext.routing_ds3_bsz1_fused(
                  y1 if y1.is_contiguous() else y1.contiguous(), cfg.gate_tensor_t, logits.view(-1),
-@@ -279,7 +280,8 @@ def routing_ds3(bsz, cfg, y, params):
-         logits = g_tensor_cache.get_bucketed(y.device, bsz * E, torch.float, "moe_route_logits_f32").view(bsz, E)
+@@ -281,7 +282,8 @@ def routing_ds3(bsz, cfg, y, params):
+         logits = g_tensor_cache.get(y.device, (ROUTING_CACHE_ROWS, E), torch.float, "moe_route_logits_f32")[:bsz]
          y2 = y.view(-1, y.shape[-1])
          y2 = y2 if y2.is_contiguous() else y2.contiguous()
 -        if _ds3_bsz1_fused and bsz <= _DS3_FUSED_MAX_ROWS and cfg.n_group == 1 and cfg.topk_group == 1:
@@ -2174,7 +2174,7 @@ index 56fb7893..23864dc3 100644
              ext.routing_ds3_bsz1_fused(
                  y2, cfg.gate_tensor_t, logits, cfg.e_score_bias_f32, selected_experts, routing_weights,
 diff --git a/exllamav3/modules/hyperconnections.py b/exllamav3/modules/hyperconnections.py
-index 5c445744..cb7246b0 100644
+index 5f2092cb..cdaee680 100644
 --- a/exllamav3/modules/hyperconnections.py
 +++ b/exllamav3/modules/hyperconnections.py
 @@ -74,13 +74,15 @@ def _warn_hc_pending_mismatch(pend, streams: torch.Tensor):
@@ -2425,10 +2425,10 @@ index 24320dee..432e8eaa 100644
 +            f"EXL3_ROCM_MOE_DECODE=1 bs1 vs bsN mismatch: {(o_rdna_b1 - o_def_bn).abs().max().item():.3e}"
 +        )
 diff --git a/tests/kernels/recurrent/test_gated_delta_rule.py b/tests/kernels/recurrent/test_gated_delta_rule.py
-index 429d1237..319ad384 100644
+index bc18d20f..4e12b8bb 100644
 --- a/tests/kernels/recurrent/test_gated_delta_rule.py
 +++ b/tests/kernels/recurrent/test_gated_delta_rule.py
-@@ -445,3 +445,107 @@ def test_rejects_non_contiguous(device, which):
+@@ -450,3 +450,107 @@ def test_rejects_non_contiguous(device, which):
      with pytest.raises(RuntimeError, match = "must be contiguous"):
          ext.cuda_recurrent_gated_delta_rule(t["mixed_qkv"], t["g"], t["beta"], t["state"], t["out"], nk, nv, dk, dv,
                                              None, False)

@@ -1,7 +1,7 @@
-From f3ae176682effcd3c66fc570987177d178e08c3a Mon Sep 17 00:00:00 2001
+From 3e51f9a728a626d35b56ddc25bba151f5ad5f819 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 05:44:11 +0530
-Subject: [PATCH 23/28] moe_cpu: fuse routed_latent_norm RMSNorm into CPU-split
+Subject: [PATCH 23/30] moe_cpu: fuse routed_latent_norm RMSNorm into CPU-split
  collect kernel
 
 ---
@@ -16,10 +16,10 @@ Subject: [PATCH 23/28] moe_cpu: fuse routed_latent_norm RMSNorm into CPU-split
  8 files changed, 363 insertions(+), 5 deletions(-)
 
 diff --git a/exllamav3/exllamav3_ext/bindings.cpp b/exllamav3/exllamav3_ext/bindings.cpp
-index 096139bc..3deb9390 100644
+index 2a35316e..5e201353 100644
 --- a/exllamav3/exllamav3_ext/bindings.cpp
 +++ b/exllamav3/exllamav3_ext/bindings.cpp
-@@ -262,6 +262,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+@@ -263,6 +263,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
      m.def("exl3_moe_flag_wait", &exl3_moe_flag_wait, "exl3_moe_flag_wait");
      m.def("exl3_moe_split_issue_fused", &exl3_moe_split_issue_fused, "exl3_moe_split_issue_fused");
      m.def("exl3_moe_split_collect_fused", &exl3_moe_split_collect_fused, "exl3_moe_split_collect_fused");
@@ -404,10 +404,10 @@ index 764696e8..156272f9 100644
          """Terminal discard op for an uncollected fused handle (called on exception/unwind):
          waits for worker done_flag then publishes consumed_flag without touching outputs. If the
 diff --git a/exllamav3/modules/block_sparse_mlp.py b/exllamav3/modules/block_sparse_mlp.py
-index 49fa7e95..bdff184a 100644
+index 38d69932..105a5ccc 100644
 --- a/exllamav3/modules/block_sparse_mlp.py
 +++ b/exllamav3/modules/block_sparse_mlp.py
-@@ -2085,11 +2085,34 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -2102,11 +2102,34 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
              shared_hidden_states = self.shared_experts.forward(x, params)
  
          # CPU tail partial folds in before the post norms (nonlinear: they must see the
@@ -443,7 +443,7 @@ index 49fa7e95..bdff184a 100644
          else:
              final_hidden_states = self.cpu_split_combine(
                  final_hidden_states, cpu_partial, cpu_pending, eshape
-@@ -2098,8 +2121,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -2115,8 +2138,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
  
          # Latent MoE: optional RMSNorm on the routed latent sum before projecting back to residual width
          latent_reduced = False

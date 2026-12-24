@@ -1,7 +1,7 @@
-From 255886efa2c630994ea83ef117794719b294ef97 Mon Sep 17 00:00:00 2001
+From 3f782faf4a294f7598290b80073496e6a2881862 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 23:20:52 +0530
-Subject: [PATCH 07/28] WideResidual: fused site kernel (deferred write + reads
+Subject: [PATCH 07/30] WideResidual: fused site kernel (deferred write + reads
  + RMSNorm in one launch)
 
 NemoChonk's 3-stream Wide Residual ran each site as a chain of small eager
@@ -40,10 +40,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 tests/kernels/hyperconnections/test_wr_site.py
 
 diff --git a/exllamav3/exllamav3_ext/bindings.cpp b/exllamav3/exllamav3_ext/bindings.cpp
-index 90485dfc..a544e31d 100644
+index 5f038767..de1d3752 100644
 --- a/exllamav3/exllamav3_ext/bindings.cpp
 +++ b/exllamav3/exllamav3_ext/bindings.cpp
-@@ -120,6 +120,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+@@ -121,6 +121,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
          py::arg("constant_bias"), py::arg("constant_scale"), py::arg("span_heads"),
          py::arg("add_residual"), py::arg("w_groups") = 1);
      m.def("rms_norm_res_in", &rms_norm_res_in, "rms_norm_res_in");
@@ -333,7 +333,7 @@ index 1833dd1e..7296ef2e 100644
 +    bool norm1
 +);
 diff --git a/exllamav3/modules/hyperconnections.py b/exllamav3/modules/hyperconnections.py
-index 32a69102..a1a6735b 100644
+index 3f52ca72..0abe06f8 100644
 --- a/exllamav3/modules/hyperconnections.py
 +++ b/exllamav3/modules/hyperconnections.py
 @@ -33,6 +33,13 @@ _hc_fold = HC_FOLD
@@ -364,7 +364,7 @@ index 32a69102..a1a6735b 100644
          x, y, post, comb = p
          b, s, H, D = x.shape
          R = b * s
-@@ -1227,19 +1239,96 @@ class WideResidual(Module):
+@@ -1228,19 +1240,96 @@ class WideResidual(Module):
          self.write_logit = None
          self.retention_logit = None
          self._alpha = None
@@ -461,7 +461,7 @@ index 32a69102..a1a6735b 100644
  
      @override
      def load(self, device: torch.device, **kwargs):
-@@ -1256,6 +1345,7 @@ class WideResidual(Module):
+@@ -1257,6 +1346,7 @@ class WideResidual(Module):
          super().unload()
          self.read_logit = self.write_logit = self.retention_logit = None
          self._alpha = self._w = self._gamma = None
@@ -469,7 +469,7 @@ index 32a69102..a1a6735b 100644
  
      @override
      def get_tensors(self):
-@@ -1285,11 +1375,22 @@ class WideResidual(Module):
+@@ -1286,11 +1376,22 @@ class WideResidual(Module):
          return []
  
      def mix_norm(self, streams: torch.Tensor, params: dict, norm):
@@ -492,7 +492,7 @@ index 32a69102..a1a6735b 100644
      def apply_(
          self,
          x: torch.Tensor,
-@@ -1300,6 +1401,14 @@ class WideResidual(Module):
+@@ -1301,6 +1402,14 @@ class WideResidual(Module):
      ):
          if "hc_pending" in params:
              hc_flush(params)
@@ -507,7 +507,7 @@ index 32a69102..a1a6735b 100644
          delta = post * y.float().unsqueeze(2)
          if "quant_preserve" in params or "capture" in params:
              return x * comb + delta
-@@ -1309,6 +1418,10 @@ class WideResidual(Module):
+@@ -1310,6 +1419,10 @@ class WideResidual(Module):
      @override
      def forward(self, x: torch.Tensor, params: dict, out_dtype: torch.dtype | None = None):
          assert not self.use_write, "site-form WideResidual is consumed via mix_norm()/apply_()"
@@ -519,7 +519,7 @@ index 32a69102..a1a6735b 100644
              hc_flush(params)
          out = (x * self._alpha).sum(dim = 2)
 diff --git a/exllamav3/modules/transformer.py b/exllamav3/modules/transformer.py
-index b4586cf1..0da3d5f9 100644
+index 1b3f1e0a..2c5ccb9c 100644
 --- a/exllamav3/modules/transformer.py
 +++ b/exllamav3/modules/transformer.py
 @@ -201,24 +201,37 @@ class TransformerBlock(Module):

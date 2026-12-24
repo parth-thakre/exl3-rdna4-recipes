@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=EXL3 Companion
+GenericName=Local AI models
+Comment=Run local models on your Radeon graphics card
+Exec=exl3-companion open
+Icon=exl3-companion
+Terminal=false
+Categories=Utility;Development;
+Keywords=AI;LLM;chat;model;EXL3;
+StartupNotify=true

@@ -187,5 +187,7 @@ export EXL3_DEC_Q4W=${EXL3_DEC_Q4W:-0}
 # is present in ~/.cache/exllamav3/expert_stats (falls back cleanly to uniform split on a fresh install).
 export EXL3_MOE_CPU_SWAP=${EXL3_MOE_CPU_SWAP:-0}
 export EXL3_MOE_SPLIT_BALANCE=${BALANCE:-${EXL3_MOE_SPLIT_BALANCE:-1}}
+# Read the 1.5 GB token table from disk as needed: with image input it doesn't fit in 32 GB of RAM as well. Same speed.
+export EXL3_EMBED_STREAM=${EXL3_EMBED_STREAM:-1}
 unset CTX BATCH SPLIT CHUNK VISION DRAFT PINNED BALANCE
 exec "$ROOT/serve/run_tabby.sh" --config "$CONFIG"

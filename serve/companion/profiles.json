@@ -1,0 +1,230 @@
+{
+  "card_mib": 16304,
+  "profiles": [
+    {
+      "id": "qwen4-256k",
+      "name": "Qwen4 35B",
+      "tagline": "Best all-rounder",
+      "context": 261888,
+      "slots": 4,
+      "vision": true,
+      "tools": true,
+      "min_ram_gb": 32,
+      "download_gb": 39.6,
+      "speed_tps": 162,
+      "vram_peak_mib": 15175,
+      "served_model": "Qwen4-35B-A3B-EXL3-3.65bpw",
+      "container_model": "qwen4",
+      "env": {"MODEL": "qwen4"},
+      "requires": {"ram_gib": 28, "available_gib": 16, "ssd": true, "avx2": true},
+      "modes": {
+        "desktop": {"max_held_mib": 2200, "fit": "good", "env": {"SPLIT": "160"}, "speed_tps": 117.4, "note": "Keeps 160 of 256 experts per layer in RAM, which leaves about 2 GB for your desktop"},
+        "full_gpu": {"max_held_mib": 900, "fit": "good", "env": {"SPLIT": "128"}, "note": "Keeps 128 of 256 experts per layer in RAM and uses the rest of the card"}
+      },
+      "overrides": {
+        "SPLIT": {"label": "Experts per layer in RAM", "min": 128, "max": 255},
+        "CTX": {"label": "Context", "values": ["64k", "128k", "256k"]},
+        "BATCH": {"label": "Requests at once", "min": 1, "max": 4},
+        "VISION": {"label": "Image input", "values": ["0", "1"]},
+        "DRAFT": {"label": "Speculative decoding", "values": ["dflash2", "mtp", "none"]}
+      },
+      "presets": [
+        {"id": "light-desktop", "name": "Next to a light desktop", "overrides": {"SPLIT": "144"}}
+      ],
+      "files": [
+        {"dir": "Qwen4-35B-A3B-EXL3-3.65bpw", "bytes": 38803126416, "marker": "turboderp/Qwen4-35B-A3B-exl3@4e07bf6fa3dcf1a1d9cd6d7c0a05e37854e2e493", "needs": ["config.json", "ngram_embedding.safetensors"]},
+        {"dir": "draft/Qwen4-35B-A3B-DFlash2-bf16", "bytes": 790333844, "marker": "RadixArk/Qwen4-35B-A3B-Dflash2@cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7", "needs": ["config.json"], "unless_draft": ["mtp", "none"]}
+      ]
+    },
+    {
+      "id": "qwen4-1m",
+      "name": "Qwen4 35B, 1M context",
+      "tagline": "For very long documents and codebases",
+      "context": 1048320,
+      "slots": 1,
+      "vision": false,
+      "tools": true,
+      "min_ram_gb": 32,
+      "download_gb": 39.6,
+      "speed_tps": 98.2,
+      "vram_peak_mib": 15398,
+      "served_model": "Qwen4-35B-A3B-EXL3-3.65bpw",
+      "container_model": "qwen4",
+      "env": {"MODEL": "qwen4", "CTX": "1m"},
+      "requires": {"ram_gib": 28, "available_gib": 20, "ssd": true, "avx2": true},
+      "modes": {
+        "desktop": {"fit": "none", "env": {}, "note": "1M context needs the full GPU"},
+        "full_gpu": {"max_held_mib": 150, "fit": "good", "env": {"CTX": "1m", "SPLIT": "240"}, "note": "Tested only with the card free"}
+      },
+      "overrides": {
+        "SPLIT": {"label": "Experts per layer in RAM", "min": 240, "max": 255}
+      },
+      "presets": [],
+      "files": [
+        {"dir": "Qwen4-35B-A3B-EXL3-3.65bpw", "bytes": 38803126416, "marker": "turboderp/Qwen4-35B-A3B-exl3@4e07bf6fa3dcf1a1d9cd6d7c0a05e37854e2e493", "needs": ["config.json", "ngram_embedding.safetensors"]},
+        {"dir": "draft/Qwen4-35B-A3B-DFlash2-bf16", "bytes": 790333844, "marker": "RadixArk/Qwen4-35B-A3B-Dflash2@cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7", "needs": ["config.json"]}
+      ]
+    },
+    {
+      "id": "glimmer-256k",
+      "name": "Muse-Glimmer 1.5 30B",
+      "tagline": "Coding and images with long context, in 16 GB of RAM",
+      "context": 261888,
+      "slots": 2,
+      "vision": true,
+      "tools": true,
+      "min_ram_gb": 16,
+      "download_gb": 16.3,
+      "speed_tps": 128.2,
+      "vram_peak_mib": 16243,
+      "served_model": "Muse-Glimmer-1.5-30B-EXL3-3.0bpw",
+      "container_model": "glimmer",
+      "env": {"MODEL": "glimmer"},
+      "requires": {"ram_gib": 14, "available_gib": 6},
+      "modes": {
+        "desktop": {"max_held_mib": 950, "fit": "tight", "env": {"CTX": "128k"}, "context": 130816, "speed_tps": null, "note": "Uses 128k context to leave about 950 MB for your desktop"},
+        "full_gpu": {"max_held_mib": 100, "fit": "tight", "env": {"CTX": "256k"}, "note": "Fills the card at full context"}
+      },
+      "overrides": {
+        "CTX": {"label": "Context", "values": ["64k", "128k", "256k"]},
+        "BATCH": {"label": "Requests at once", "min": 1, "max": 2},
+        "VISION": {"label": "Image input", "values": ["0", "1"]},
+        "DRAFT": {"label": "Speculative decoding", "values": ["dflash2", "none"]}
+      },
+      "presets": [],
+      "files": [
+        {"dir": "Muse-Glimmer-1.5-30B-EXL3-3.0bpw", "bytes": 14630000000, "marker": "Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw@43024710a25b9aafbe4f226686bf0855ae89421f", "needs": ["config.json"]},
+        {"dir": "draft/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed", "bytes": 1710000000, "marker": "aktor-lab/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed@8412b274ab5db8d7e8ef2603a87ad240fed26adb", "needs": ["config.json"], "unless_draft": ["none"]}
+      ]
+    },
+    {
+      "id": "glimmer-128k",
+      "name": "Muse-Glimmer 1.5 30B, higher precision",
+      "tagline": "Closer to the original weights, with 128k context",
+      "context": 130816,
+      "slots": 2,
+      "vision": true,
+      "tools": true,
+      "min_ram_gb": 16,
+      "download_gb": 18.2,
+      "speed_tps": 126.8,
+      "vram_peak_mib": 15905,
+      "served_model": "Muse-Glimmer-1.5-30B-EXL3-3.5bpw",
+      "container_model": "glimmer35",
+      "env": {"MODEL": "glimmer35"},
+      "requires": {"ram_gib": 14, "available_gib": 6},
+      "modes": {
+        "desktop": {"max_held_mib": 950, "fit": "tight", "env": {"CTX": "64k"}, "context": 65280, "speed_tps": null, "note": "Uses 64k context to leave about 950 MB for your desktop"},
+        "full_gpu": {"max_held_mib": 100, "fit": "good", "env": {"CTX": "128k"}, "note": "Tested only with the card free"}
+      },
+      "overrides": {
+        "CTX": {"label": "Context", "values": ["64k", "128k"]},
+        "BATCH": {"label": "Requests at once", "min": 1, "max": 2},
+        "VISION": {"label": "Image input", "values": ["0", "1"]},
+        "DRAFT": {"label": "Speculative decoding", "values": ["dflash2", "none"]}
+      },
+      "presets": [],
+      "files": [
+        {"dir": "Muse-Glimmer-1.5-30B-EXL3-3.5bpw", "bytes": 16500000000, "marker": "Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw@60b5857589f3b9b815dc2023ad496fcc088e0741", "needs": ["config.json"]},
+        {"dir": "draft/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed", "bytes": 1710000000, "marker": "aktor-lab/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed@8412b274ab5db8d7e8ef2603a87ad240fed26adb", "needs": ["config.json"], "unless_draft": ["none"]}
+      ]
+    },
+    {
+      "id": "qwen38-96k",
+      "name": "Qwen3.8 27B",
+      "tagline": "Safest next to a busy desktop, in 16 GB of RAM",
+      "context": 98048,
+      "slots": 3,
+      "vision": true,
+      "tools": true,
+      "min_ram_gb": 16,
+      "download_gb": 14.3,
+      "speed_tps": 162.3,
+      "vram_peak_mib": 14769,
+      "served_model": "Qwen3.8-27B-EXL3-SC3.0bpw-H4",
+      "container_model": "qwen",
+      "env": {"MODEL": "qwen38"},
+      "requires": {"ram_gib": 14, "available_gib": 6},
+      "modes": {
+        "desktop": {"max_held_mib": 2100, "fit": "good", "env": {"CTX": "96k"}, "note": "Leaves about 2 GB for your desktop"},
+        "full_gpu": {"max_held_mib": 1000, "fit": "good", "env": {"CTX": "128k"}, "context": 130816, "speed_tps": 155.0, "note": "Uses 128k context, which fits next to a light desktop at most"}
+      },
+      "overrides": {
+        "CTX": {"label": "Context", "values": ["64k", "96k", "128k"]},
+        "BATCH": {"label": "Requests at once", "min": 1, "max": 3}
+      },
+      "presets": [],
+      "files": [
+        {"dir": "Qwen3.8-27B-EXL3-SC3.0bpw-H4", "bytes": 13482568175, "marker": null, "needs": []},
+        {"dir": "draft/Qwen3.8-27B-DFlash2-EXL3-3.0bpw", "bytes": 932083920, "marker": null, "needs": []}
+      ]
+    },
+    {
+      "id": "inkling-128k",
+      "name": "Inkling 2 Mini",
+      "tagline": "Smallest download, and fast at reading long prompts",
+      "context": 130816,
+      "slots": 3,
+      "vision": true,
+      "tools": true,
+      "min_ram_gb": 16,
+      "download_gb": 13.3,
+      "speed_tps": 152.5,
+      "vram_peak_mib": 16276,
+      "served_model": "Inkling-2-Mini-EXL3-3.6bpw",
+      "container_model": "inkling",
+      "env": {"MODEL": "inkling"},
+      "requires": {"ram_gib": 14, "available_gib": 6},
+      "modes": {
+        "desktop": {"max_held_mib": 1000, "fit": "tight", "env": {"BATCH": "1", "DRAFT": "mtp"}, "slots": 1, "speed_tps": null, "note": "Slower drafting and one request at a time, to leave room for your desktop"},
+        "full_gpu": {"max_held_mib": 100, "fit": "good", "env": {"BATCH": "3", "DRAFT": "dflash2"}, "note": "Three requests at once with the faster drafter"}
+      },
+      "overrides": {
+        "CTX": {"label": "Context", "values": ["64k", "128k"]},
+        "BATCH": {"label": "Requests at once", "min": 1, "max": 3},
+        "DRAFT": {"label": "Speculative decoding", "values": ["dflash2", "mtp"]}
+      },
+      "presets": [],
+      "files": [
+        {"dir": "Inkling-2-Mini-EXL3-3.6bpw", "bytes": 12677058300, "marker": null, "needs": []},
+        {"dir": "draft/Inkling-2-Mini-DFlash2-EXL3-8.0bpw", "bytes": 600732000, "marker": null, "needs": []}
+      ]
+    },
+    {
+      "id": "nemochonk-256k",
+      "name": "NemoChonk Nano 95B",
+      "tagline": "Highest quality; close other apps first",
+      "context": 261888,
+      "slots": 2,
+      "vision": true,
+      "tools": true,
+      "min_ram_gb": 32,
+      "download_gb": 34.1,
+      "speed_tps": 97,
+      "vram_peak_mib": 16136,
+      "served_model": "NemoChonk-Nano-95B-A7B-EXL3-SC2.60bpw",
+      "container_model": "nemochonk",
+      "env": {"MODEL": "nemochonk"},
+      "requires": {"ram_gib": 28, "available_gib": 25.2, "avx2": true},
+      "modes": {
+        "desktop": {"max_held_mib": 1100, "fit": "tight", "available_gib": 27, "env": {"SPLIT": "400"}, "speed_tps": null, "note": "Keeps 400 of 512 experts per layer in RAM to leave room for your desktop. That needs more RAM than most 32 GB computers have free"},
+        "full_gpu": {"max_held_mib": 100, "fit": "tight", "env": {"SPLIT": "368"}, "note": "Keeps 368 of 512 experts per layer in RAM and fills the card, so keep other apps closed"}
+      },
+      "overrides": {
+        "SPLIT": {"label": "Experts per layer in RAM", "min": 352, "max": 511},
+        "CTX": {"label": "Context", "values": ["64k", "128k", "256k"]},
+        "BATCH": {"label": "Requests at once", "min": 1, "max": 2},
+        "CHUNK": {"label": "Prompt chunk size", "values": ["1024", "2048", "4096"]},
+        "VISION": {"label": "Image input", "values": ["0", "1"]},
+        "DRAFT": {"label": "Speculative decoding", "values": ["mtp", "mtp-d2", "mtp-d1", "none"]}
+      },
+      "presets": [
+        {"id": "fast", "name": "Faster, with 128k context", "overrides": {"CTX": "128k", "SPLIT": "352"}},
+        {"id": "less-ram", "name": "Less RAM, no image input", "overrides": {"VISION": "0"}}
+      ],
+      "files": [
+        {"dir": "NemoChonk-Nano-95B-A7B-EXL3-SC2.60bpw", "bytes": 34100000000, "marker": "turboderp/NemoChonk-Nano-95B-A7B-Preview-exl3@e92fe3db7ecb052d952d619c8f533dbe530f6a40", "needs": ["config.json"]}
+      ]
+    }
+  ]
+}

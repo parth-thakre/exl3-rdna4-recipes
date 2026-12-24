@@ -1,0 +1,85 @@
+# Build EXL3 Companion's AppImage, .rpm and .deb. A companion-v* tag also publishes them as a GitHub release; a manual
+# run only keeps them as an artifact.
+name: companion-release
+on:
+  push:
+    tags: ['companion-v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TRAY_TARGET: x86_64-unknown-linux-musl  # static, so exl3-tray doesn't need this runner's glibc
+      NFPM_URL: https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_x86_64.tar.gz
+      NFPM_SHA256: 494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag matches the version
+        if: github.ref_type == 'tag'
+        run: |
+          source packaging/common.sh
+          [ "$GITHUB_REF_NAME" = "companion-v$VERSION" ] ||
+              { echo "$GITHUB_REF_NAME was pushed, but VERSION in serve/tabby_telemetry.py is $VERSION" >&2; exit 1; }
+      - name: Tools
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends rpm  # to look into the .rpm below
+          rustup toolchain install stable --profile minimal --target "$TRAY_TARGET"
+          rustup default stable
+          mkdir -p "$RUNNER_TEMP/nfpm"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/nfpm.tar.gz" "$NFPM_URL"
+          echo "$NFPM_SHA256  $RUNNER_TEMP/nfpm.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/nfpm.tar.gz" -C "$RUNNER_TEMP/nfpm" nfpm
+          echo "$RUNNER_TEMP/nfpm" >> "$GITHUB_PATH"
+      - name: Test
+        run: |
+          (cd packaging/tray && cargo test --locked)
+          python3 packaging/test_packaging.py
+          python3 serve/test_controller.py
+          python3 serve/test_apps.py
+          python3 serve/test_tabby_telemetry.py
+      - name: Build
+        run: |
+          packaging/build_appimage.sh
+          packaging/build_packages.sh
+          cd packaging/dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+      - name: Try the packages
+        run: |
+          source packaging/common.sh
+          file "$TRAY" | grep -E 'static(ally|-pie) linked'
+          [ "$(packaging/dist/EXL3-Companion-x86_64.AppImage --appimage-extract-and-run --version)" = "$VERSION" ]
+          sudo apt-get install -y --no-install-recommends ./packaging/dist/*.deb
+          [ "$(exl3-companion --version)" = "$VERSION" ]
+          rpm -qp --requires packaging/dist/*.rpm | grep -Fx 'python3 >= 3.11'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exl3-companion
+          path: packaging/dist/
+          if-no-files-found: error
+  release:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: exl3-companion
+          path: dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          (cd dist && sha256sum --check SHA256SUMS)
+          # companion-v1.2.0-rc1, -beta or -alpha: the download page keeps offering the last stable version
+          case $GITHUB_REF_NAME in
+              companion-v*-*) kind=(--prerelease --latest=false) ;;
+              *) kind=(--latest) ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes "${kind[@]}" \
+              --title "EXL3 Companion ${GITHUB_REF_NAME#companion-v}"

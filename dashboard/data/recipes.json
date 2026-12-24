@@ -1,0 +1,1388 @@
+{
+  "meta": {
+    "repo": "parth-thakre/exl3-rdna4-recipes",
+    "repo_url": "https://github.com/parth-thakre/exl3-rdna4-recipes",
+    "updated_date": "2026-12-24",
+    "exllamav3_commit": "622581511f8c06dbf4392d07084910752101bb58",
+    "exllamav3_short": "62258151",
+    "exllamav3_version": "v1.7.5+53",
+    "patch_commit_count": 30,
+    "tabby_commit": "e0a192d84d636be6ed29437994440dcd1c3649f1",
+    "tabby_short": "e0a192d8",
+    "endpoint_default": "http://127.0.0.1:8096/v1",
+    "note": "Every numeric benchmark value in this file is measured on Parth's RX 9070 XT (gfx1201, 16,304 MiB) + Ryzen 7 9700X (avx512-vbmi) + 32 GB DDR5 on native Fedora 45 Linux. Each dataset cites its exact repo/log source and notes where separate runs or harnesses differ. The recipe ships ExLlamaV3 62258151 (v1.7.5 + 53 commits) with 30 patches; figures from earlier bases name the base they were measured on."
+  },
+  "hardware": {
+    "gpu": "AMD Radeon RX 9070 XT (16 GB, gfx1201, 16,304 MiB)",
+    "cpu": "AMD Ryzen 7 9700X (8C/16T Zen 5, avx512-vbmi, 7 MoE worker threads)",
+    "ram": "32 GB DDR5",
+    "storage": "NVMe SSD (required for Qwen4 20.8 GB disk-backed n-gram table)",
+    "os": "Fedora 45 Linux (kernel 7.3.6–7.3.8, native /dev/kfd + ROCm 7.2 wheels + PyTorch 2.13)"
+  },
+  "serving": {
+    "api_base_default": "http://127.0.0.1:8096/v1",
+    "auth": {
+      "header": "Authorization: Bearer <key>",
+      "alt_header": "x-api-key: <key>",
+      "key_file": "tabbyAPI/api_tokens.yml",
+      "key_cmd": "awk '/^api_key:/{print $2}' tabbyAPI/api_tokens.yml",
+      "host_install": "Auth on: TabbyAPI writes a random api_key to tabbyAPI/api_tokens.yml on first start (serve/config*.yml: disable_auth: false).",
+      "container": "Auth off on localhost (container/config*.yml: disable_auth: true); any non-empty key such as none works."
+    },
+    "families": {
+      "qwen4": {
+        "served_model": "Qwen4-35B-A3B-EXL3-3.65bpw",
+        "draft_model": "Qwen4-35B-A3B-DFlash2-bf16",
+        "config": "serve/config.qwen4.yml",
+        "tool_format": "qwen3_coder",
+        "reasoning": true,
+        "reasoning_efforts": [
+          "off",
+          "low",
+          "high",
+          "xhigh",
+          "none",
+          "minimal",
+          "medium",
+          "max"
+        ],
+        "reasoning_effort_suggested": "medium",
+        "reasoning_note": "qwen4-effort-aliases template: none/minimal/medium/max map to off/low/high/xhigh; all eight names verified (200) through TabbyAPI.",
+        "source": "serve/config.qwen4.yml, serve/templates/qwen4-effort-aliases.jinja, notes/measurements.md (reasoning_effort through qwen4-effort-aliases)",
+        "prompt_template": "qwen4-effort-aliases"
+      },
+      "qwen38": {
+        "served_model": "Qwen3.8-27B-EXL3-SC3.0bpw-H4",
+        "draft_model": "Qwen3.8-27B-DFlash2-EXL3-3.0bpw",
+        "config": "serve/config.example.yml",
+        "tool_format": "qwen3_coder",
+        "reasoning": true,
+        "reasoning_efforts": [
+          "medium",
+          "xhigh"
+        ],
+        "reasoning_effort_suggested": "medium",
+        "reasoning_note": "Default effort is xhigh; medium plus the anti-spiral system prompt is the recommended setting for hard questions. Only medium and xhigh are measured here.",
+        "source": "serve/config.example.yml, notes/measurements.md#recommended-request-settings"
+      },
+      "inkling": {
+        "served_model": "Inkling-2-Mini-EXL3-3.6bpw",
+        "draft_model": "Inkling-2-Mini-DFlash2-EXL3-8.0bpw",
+        "config": "serve/config.inkling.yml",
+        "tool_format": "inkling",
+        "reasoning": true,
+        "reasoning_efforts": [],
+        "reasoning_effort_suggested": null,
+        "reasoning_note": "TabbyAPI parses Inkling's own reasoning format; no reasoning_effort values are measured for Inkling here, so none are sent.",
+        "source": "serve/config.inkling.yml"
+      },
+      "glimmer": {
+        "served_model": "Muse-Glimmer-1.5-30B-EXL3-3.0bpw",
+        "draft_model": "Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed",
+        "config": "serve/config.glimmer.yml",
+        "tool_format": "muse_glimmer",
+        "reasoning": true,
+        "reasoning_efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "reasoning_effort_suggested": "medium",
+        "reasoning_note": "low, medium, high and xhigh all work through the model's own chat template.",
+        "source": "serve/config.glimmer.yml, notes/measurements.md#muse-glimmer-15-30b-2026-12-19"
+      },
+      "glimmer35": {
+        "served_model": "Muse-Glimmer-1.5-30B-EXL3-3.5bpw",
+        "draft_model": "Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed",
+        "config": "serve/config.glimmer.yml",
+        "tool_format": "muse_glimmer",
+        "reasoning": true,
+        "reasoning_efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "reasoning_effort_suggested": "medium",
+        "reasoning_note": "low, medium, high and xhigh all work through the model's own chat template.",
+        "source": "serve/run_tabby_glimmer.sh (QUANT=3.5 over serve/config.glimmer.yml), notes/measurements.md#muse-glimmer-15-30b-2026-12-19",
+        "launcher": "serve/run_tabby_glimmer.sh"
+      },
+      "nemochonk": {
+        "served_model": "NemoChonk-Nano-95B-A7B-EXL3-SC2.60bpw",
+        "draft_model": "NemoChonk-Nano-95B-A7B-DFlash2-EXL3-4.0bpw",
+        "draft_mode": "mtp",
+        "draft_options": {
+          "dynamic_draft": true,
+          "draft_confidence": 0.55,
+          "sparse_draft_head": 65536
+        },
+        "config": "serve/config.nemochonk.yml",
+        "tool_format": "mistral",
+        "reasoning": true,
+        "reasoning_efforts": [
+          "low",
+          "medium",
+          "high",
+          "max",
+          "none",
+          "minimal",
+          "off",
+          "xhigh"
+        ],
+        "reasoning_effort_suggested": "low",
+        "reasoning_note": "Use low, the recipe's default: at high the model ran into the 61k-65k token cap on hard tasks. none, minimal and off map to low, xhigh to max; medium is experimental.",
+        "prompt_template": "nemochonk-low-default",
+        "source": "serve/config.nemochonk.yml, serve/templates/nemochonk-low-default.jinja, docs/nemochonk.md#reasoning-effort-use-low"
+      }
+    }
+  },
+  "profiles": [
+    {
+      "id": "qwen4-256k-default",
+      "name": "Qwen4-35B-A3B · 256k Daily Driver",
+      "badge": "Default",
+      "family": "qwen4",
+      "model": "Qwen4-35B-A3B",
+      "quant": "EXL3 3.65bpw_h5_ng8 (turboderp, Apache-2.0)",
+      "context_label": "256k",
+      "context_tokens": 262144,
+      "max_seq_len": 261888,
+      "kv_cache": "Q4 (4-bit)",
+      "chunk_size": 2048,
+      "max_batch_size": 4,
+      "drafter": "DFlash2 BF16 (RadixArk, 7 tokens, 16 rows)",
+      "cpu_split": "SPLIT=128 (128/256 experts on CPU, PINNED=0, avx512-vbmi)",
+      "vision": true,
+      "tools": true,
+      "vram_after_load_mib": 14193,
+      "vram_peak_mib": 15175,
+      "min_ram_gb": 32,
+      "max_desktop_vram_gb": 1.0,
+      "disk_gb": 39.6,
+      "workloads": [
+        "coding",
+        "agents",
+        "prose",
+        "vision"
+      ],
+      "metrics": {
+        "code_1x_tps": 162.0,
+        "code_1x_range": "158–180 across builds (162.0 on 40631551); 102.6 in the v1.7.5 container check",
+        "code_max_batch_tps": 204.5,
+        "code_max_batch_range": "226–252 on e900f844, 204.5 on 40631551; 160.5 in the v1.7.5 container check (4x)",
+        "prose_tps": "66.8–81.5 (40631551)",
+        "prefill_tps": "2,953–2,968 @ 64k–128k (40631551)",
+        "prefill_252k_tps": 2644,
+        "alloc_retries": "0 (v1.7.5 container, 240k-token needle)"
+      },
+      "summary": "4 parallel slots, 256k shared context, vision, qwen3_coder tools and OpenAI effort names. The pinned v1.7.5 container peaked at 15,175 MiB over a 240k-token needle with 0 retries, reading it at 2,884 tok/s.",
+      "caveats": [
+        "Needs 32 GB host RAM and an SSD (20.8 GB n-gram table streams from disk).",
+        "Headline speeds come from greedy coding prompts on 40631551; the v1.7.5 container check used a different prompt set and ran at 102.6 tok/s solo and 160.5 across 4 slots. Direct ExLlamaV3 on v1.7.5 measured 137.5 solo and 209.0 at batch 4.",
+        "On ~1.9 GB desktops, switch to SPLIT=144 or SPLIT=160."
+      ],
+      "commands": {
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | bash",
+        "container": "container/run.sh",
+        "host": "serve/run_tabby_qwen4.sh"
+      },
+      "source": "README.md#models, container/README.md#tested-configurations, notes/measurements.md#nemochonk-nano-95b-a7b-2026-12-21 (secondary models) & #e900f844-2026-12-08-to-2026-12-09, logs/levelup_40631551/qwen4_clean_load_40631551.log"
+    },
+    {
+      "id": "qwen4-256k-desktop",
+      "name": "Qwen4-35B-A3B · 256k Desktop Coexistence",
+      "badge": "Desktop-Safe",
+      "family": "qwen4",
+      "model": "Qwen4-35B-A3B",
+      "quant": "EXL3 3.65bpw_h5_ng8 (turboderp, Apache-2.0)",
+      "context_label": "256k",
+      "context_tokens": 262144,
+      "max_seq_len": 261888,
+      "kv_cache": "Q4 (4-bit)",
+      "chunk_size": 2048,
+      "max_batch_size": 4,
+      "drafter": "DFlash2 BF16 (RadixArk, 7 tokens, 16 rows)",
+      "cpu_split": "SPLIT=160 (160/256 experts on CPU, PINNED=0; SPLIT=144 faster/tighter)",
+      "vision": true,
+      "tools": true,
+      "vram_after_load_mib": 11996,
+      "vram_peak_mib": 15173,
+      "min_ram_gb": 32,
+      "max_desktop_vram_gb": 1.9,
+      "disk_gb": 39.6,
+      "workloads": [
+        "coding",
+        "agents",
+        "prose",
+        "vision"
+      ],
+      "metrics": {
+        "code_1x_tps": 117.4,
+        "code_1x_range": "117.4 (s160) / 135.3 (s144) on ba40190",
+        "code_max_batch_tps": 178.8,
+        "code_max_batch_range": "178.8 (s160) / 187.2 (s144) on ba40190 (4x)",
+        "prose_tps": "59.5–61.8 (s144 on ee128030)",
+        "prefill_tps": "1,430 (33k s160 ba40190) / 1,568 (128k s144 ee128030)",
+        "prefill_252k_tps": null,
+        "alloc_retries": "0"
+      },
+      "summary": "Leaves 1,131 MiB VRAM headroom alongside a 1,900 MiB held desktop at SPLIT=160 (or use SPLIT=144 for 135.3 tok/s with 303 MiB spare at 33k).",
+      "caveats": [
+        "The desktop matrix was measured on ba40190 (and SPLIT=144 on ee128030) at chunk_size 1024, not on v1.7.5.",
+        "MemAvailable drops ~13.1 GB at SPLIT=160 (~12.0 GB at SPLIT=144) on 32 GB hosts."
+      ],
+      "commands": {
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | SPLIT=160 bash",
+        "container": "SPLIT=160 container/run.sh",
+        "host": "SPLIT=160 serve/run_tabby_qwen4.sh"
+      },
+      "source": "docs/qwen4.md#sharing-the-gpu, notes/measurements.md#split-next-to-a-desktop-pinned0"
+    },
+    {
+      "id": "qwen4-1m-native",
+      "name": "Qwen4-35B-A3B · Native 1M Context",
+      "badge": "1,048,576 tok",
+      "family": "qwen4",
+      "model": "Qwen4-35B-A3B",
+      "quant": "EXL3 3.65bpw_h5_ng8 (turboderp, Apache-2.0)",
+      "context_label": "1M (1024k)",
+      "context_tokens": 1048576,
+      "max_seq_len": 1048320,
+      "kv_cache": "Q4 (4-bit) + fp16 QSA indexer",
+      "chunk_size": 2048,
+      "max_batch_size": 1,
+      "drafter": "DFlash2 BF16 (RadixArk, 7 tokens, 16 rows)",
+      "cpu_split": "SPLIT=240 (240/256 experts on CPU, PINNED=0, sysmem_recurrent_cache=1024)",
+      "vision": false,
+      "tools": true,
+      "vram_after_load_mib": 14932,
+      "vram_peak_mib": 15319,
+      "min_ram_gb": 32,
+      "max_desktop_vram_gb": 0.1,
+      "disk_gb": 39.6,
+      "workloads": [
+        "coding",
+        "agents",
+        "prose"
+      ],
+      "metrics": {
+        "code_1x_tps": 98.2,
+        "code_1x_range": "98.2 (c1024 320-tok climb) / 63.5 (c2048 1,032k run)",
+        "code_max_batch_tps": 98.2,
+        "code_max_batch_range": "1 slot",
+        "prose_tps": "36.0–40.1 @ 1.017M (c1024)",
+        "prefill_tps": "1,880 @ 1,032k (c2048, ~9m 15s wall)",
+        "prefill_252k_tps": 1924,
+        "alloc_retries": "0"
+      },
+      "summary": "Full 1M-token Q4 KV cache on a single 16 GB RX 9070 XT. 1,032k fresh prefill finishes in ~9m 15s (1,880 tok/s, c2048) with 3/3 needles recalled verbatim and 0.38 s server cached-prefix TTFT (c1024 prose sweep).",
+      "caveats": [
+        "Needs a dedicated/free GPU (tested from 57–95 MiB idle on e900f844; will not fit next to a ~1.9 GB desktop).",
+        "Disables vision (VISION=0) and limits to 1 slot (BATCH=1); decode is CPU-bound at 240/256 offloaded experts."
+      ],
+      "commands": {
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | CTX=1m bash",
+        "container": "CTX=1m container/run.sh",
+        "host": "CTX=1m serve/run_tabby_qwen4.sh"
+      },
+      "source": "docs/qwen4.md#native-1m-scaling, notes/measurements.md#e900f844-2026-12-08-to-2026-12-09 & logs/recipe_update_verify/results_part2.json"
+    },
+    {
+      "id": "nemochonk-256k",
+      "name": "NemoChonk-Nano-95B-A7B · 256k",
+      "badge": "Quality flagship",
+      "family": "nemochonk",
+      "model": "NemoChonk-Nano-95B-A7B",
+      "quant": "EXL3 SC 2.60 bpw (turboderp, Mistral 5 licence)",
+      "context_label": "256k",
+      "context_tokens": 262144,
+      "max_seq_len": 261888,
+      "kv_cache": "Q4 (4-bit)",
+      "chunk_size": 2048,
+      "max_batch_size": 2,
+      "drafter": "Built-in MTP head (3 tokens, 16 rows, adaptive)",
+      "cpu_split": "SPLIT=368 (368/512 experts on CPU, PINNED=0, avx512-vbmi)",
+      "vision": true,
+      "tools": true,
+      "vram_after_load_mib": 15072,
+      "vram_peak_mib": 16136,
+      "min_ram_gb": 32,
+      "max_desktop_vram_gb": 0.1,
+      "disk_gb": 34.1,
+      "workloads": [
+        "coding",
+        "agents",
+        "prose",
+        "vision"
+      ],
+      "metrics": {
+        "code_1x_tps": 117.4,
+        "code_1x_range": "103.0 / 120.1 / 129.0 live at 256k; 118–120 with CTX=128k SPLIT=352",
+        "code_max_batch_tps": 139.6,
+        "code_max_batch_range": "139.6 (2x, 256k); 142–150 with CTX=128k SPLIT=352; 99.8 in the container check",
+        "prose_tps": "not measured",
+        "prefill_tps": "1,730–1,742 @ 32k–128k (MTP); up to 2,682 without a drafter and CHUNK=8192",
+        "prefill_252k_tps": null,
+        "alloc_retries": "0"
+      },
+      "summary": "Scored highest of the 15 model and effort combinations in this repo's evaluation (8.87/10 at low effort). Keeps 368 of 512 experts per layer in system RAM.",
+      "caveats": [
+        "Uses 24.0–28.5 GiB of RAM: close browsers and IDEs first on a 32 GB machine, or set VISION=0 to save about 1.2 GiB.",
+        "Needs a free card (peak 16,136 MiB). Raise SPLIT to 384–400 or lower CTX next to a desktop.",
+        "Keep reasoning effort at low, the default here. Load VRAM is from a direct ExLlamaV3 run without vision."
+      ],
+      "commands": {
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=nemochonk bash",
+        "container": "MODEL=nemochonk container/run.sh",
+        "host": "serve/run_tabby_nemochonk.sh"
+      },
+      "source": "docs/nemochonk.md#benchmarks, notes/measurements.md#nemochonk-nano-95b-a7b-2026-12-21, container/README.md#tested-configurations, logs/nemochonk_neon_turbo/nc_s368_mtp_dyn3_sh64k.json"
+    },
+    {
+      "id": "glimmer-256k",
+      "name": "Muse-Glimmer-1.5-30B · 256k (3.0 bpw)",
+      "badge": "16 GB RAM · 3.0 bpw",
+      "family": "glimmer",
+      "model": "Muse-Glimmer-1.5-30B",
+      "quant": "EXL3 3.0 bpw mul1 (Honkware, Apache-2.0)",
+      "context_label": "256k",
+      "context_tokens": 262144,
+      "max_seq_len": 261888,
+      "kv_cache": "Q4 (4-bit)",
+      "chunk_size": 1024,
+      "max_batch_size": 2,
+      "drafter": "DFlash2 EXL3 4.0 bpw mixed (15 tokens, 16 rows)",
+      "cpu_split": "100% GPU (dense 30B, no CPU MoE offload)",
+      "vision": true,
+      "tools": true,
+      "vram_after_load_mib": 15102,
+      "vram_peak_mib": 16243,
+      "min_ram_gb": 16,
+      "max_desktop_vram_gb": 0.1,
+      "disk_gb": 16.3,
+      "workloads": [
+        "coding",
+        "agents",
+        "prose",
+        "vision"
+      ],
+      "metrics": {
+        "code_1x_tps": 128.2,
+        "code_1x_range": "120.1–143.3 (xhigh); 105.3 in the v1.7.5 container check",
+        "code_max_batch_tps": 207.5,
+        "code_max_batch_range": "207.5 (2x, xhigh); 183.8 in the v1.7.5 container check",
+        "prose_tps": "53.5–106.2 (essay T=0.7, story T=0.8)",
+        "prefill_tps": "1,223–2,133 @ 32k–248k",
+        "prefill_252k_tps": 1222.8,
+        "alloc_retries": "0"
+      },
+      "summary": "Dense 30B coding and vision model with 256k context in 16 GB of system RAM. Recalled the needle at every depth up to 253,916 tokens.",
+      "caveats": [
+        "Needs a free card: a 248k prompt peaked 61 MiB below the card's limit, and it wasn't tested next to a desktop. Lower CTX first if the display shares the GPU.",
+        "Speeds and peak memory were measured on 40631551 at chunk_size 2,048 with the December 19 weights, which Honkware has since replaced; the v1.7.5 container check used a different prompt set."
+      ],
+      "commands": {
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=glimmer bash",
+        "container": "MODEL=glimmer container/run.sh",
+        "host": "serve/run_tabby_glimmer.sh"
+      },
+      "source": "docs/glimmer.md#benchmarks, notes/measurements.md#muse-glimmer-15-30b-2026-12-19, container/README.md#tested-configurations"
+    },
+    {
+      "id": "glimmer35-128k",
+      "name": "Muse-Glimmer-1.5-30B · 128k (3.5 bpw)",
+      "badge": "16 GB RAM · 3.5 bpw",
+      "family": "glimmer35",
+      "model": "Muse-Glimmer-1.5-30B",
+      "quant": "EXL3 3.5 bpw mul1 (Honkware, Apache-2.0)",
+      "context_label": "128k",
+      "context_tokens": 131072,
+      "max_seq_len": 130816,
+      "kv_cache": "Q4 (4-bit)",
+      "chunk_size": 1024,
+      "max_batch_size": 2,
+      "drafter": "DFlash2 EXL3 4.0 bpw mixed (15 tokens, 16 rows)",
+      "cpu_split": "100% GPU (dense 30B, no CPU MoE offload)",
+      "vision": true,
+      "tools": true,
+      "vram_after_load_mib": 15150,
+      "vram_peak_mib": 15905,
+      "min_ram_gb": 16,
+      "max_desktop_vram_gb": 0.1,
+      "disk_gb": 18.2,
+      "workloads": [
+        "coding",
+        "agents",
+        "prose",
+        "vision"
+      ],
+      "metrics": {
+        "code_1x_tps": 126.8,
+        "code_1x_range": "111.8–137.2 (xhigh); 104.8 in the v1.7.5 container check",
+        "code_max_batch_tps": 197.9,
+        "code_max_batch_range": "197.9 (2x, xhigh); 172.3 in the v1.7.5 container check",
+        "prose_tps": "50.8–114.3 (essay T=0.7, story T=0.8)",
+        "prefill_tps": "1,465–1,874 @ 32k–124k",
+        "prefill_252k_tps": null,
+        "alloc_retries": "0"
+      },
+      "summary": "The higher-precision Muse-Glimmer quant: lower KL divergence than 3.0 bpw (0.0187 against 0.0331) in exchange for 128k context.",
+      "caveats": [
+        "Needs a free card: 399 MiB was left at 124k, and it wasn't tested next to a desktop.",
+        "Speeds were measured on 40631551 with the December 19 weights, which Honkware has since replaced; the v1.7.5 container check used a different prompt set."
+      ],
+      "commands": {
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=glimmer35 bash",
+        "container": "MODEL=glimmer35 container/run.sh",
+        "host": "QUANT=3.5 EXL3_INT8_SLICE_N=2048 serve/run_tabby_glimmer.sh"
+      },
+      "source": "docs/glimmer.md#benchmarks, notes/measurements.md#muse-glimmer-15-30b-2026-12-19, container/README.md#tested-configurations"
+    },
+    {
+      "id": "qwen38-96k",
+      "name": "Qwen3.8-27B · 96k (16 GB RAM)",
+      "badge": "16 GB RAM · 88.4% GPQA",
+      "family": "qwen38",
+      "model": "Qwen3.8-27B",
+      "quant": "EXL3 SC_3.00bpw_H4 (turboderp, self-calibrated)",
+      "context_label": "96k",
+      "context_tokens": 98304,
+      "max_seq_len": 98048,
+      "kv_cache": "Q4 (4-bit)",
+      "chunk_size": 1024,
+      "max_batch_size": 3,
+      "drafter": "DFlash2 EXL3 3.0 bpw (7 tokens)",
+      "cpu_split": "100% GPU (dense 27B, no CPU MoE offload)",
+      "vision": true,
+      "tools": true,
+      "vram_after_load_mib": 13942,
+      "vram_peak_mib": 14769,
+      "min_ram_gb": 16,
+      "max_desktop_vram_gb": 1.9,
+      "disk_gb": 14.3,
+      "workloads": [
+        "coding",
+        "agents",
+        "prose",
+        "vision"
+      ],
+      "metrics": {
+        "code_1x_tps": 162.3,
+        "code_1x_range": "~160 (162.3 on b053208); 76.6 in the v1.7.5 container check",
+        "code_max_batch_tps": 199.0,
+        "code_max_batch_range": "194–199 (3x on 0662fac)",
+        "prose_tps": "64.5 (40631551 64k) / 66.7 (b053208 96k)",
+        "prefill_tps": "1,100–1,350 @ 8k–90k",
+        "prefill_252k_tps": null,
+        "alloc_retries": "0"
+      },
+      "summary": "Dense 27B 100% in VRAM for 16 GB host RAM machines. Fits 96k next to a ~1.9 GB desktop. Verified 88.4% on full 198-question GPQA Diamond at xhigh.",
+      "caveats": [
+        "Load VRAM is from b053208. The v1.7.5 container peaked at 14,769 MiB over a 90k-token needle (1,079 tok/s) and, with a different prompt set, decoded 76.6 tok/s solo.",
+        "For 128k context on a free card or light desktop (~1 GB), see Qwen3.8-27B · 128k."
+      ],
+      "commands": {
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=qwen38 bash",
+        "container": "MODEL=qwen38 container/run.sh",
+        "host": "serve/run_tabby.sh"
+      },
+      "source": "README.md#models, docs/models.md#qwen38-27b, container/README.md#tested-configurations, notes/measurements.md#accuracy-gpqa-diamond"
+    },
+    {
+      "id": "qwen38-128k",
+      "name": "Qwen3.8-27B · 128k (16 GB RAM)",
+      "badge": "16 GB RAM · 128k",
+      "family": "qwen38",
+      "model": "Qwen3.8-27B",
+      "quant": "EXL3 SC_3.00bpw_H4 (turboderp, self-calibrated)",
+      "context_label": "128k",
+      "context_tokens": 131072,
+      "max_seq_len": 130816,
+      "kv_cache": "Q4 (4-bit)",
+      "chunk_size": 1024,
+      "max_batch_size": 3,
+      "drafter": "DFlash2 EXL3 3.0 bpw (7 tokens)",
+      "cpu_split": "100% GPU (dense 27B, no CPU MoE offload)",
+      "vision": true,
+      "tools": true,
+      "vram_after_load_mib": 14464,
+      "vram_peak_mib": 15098,
+      "min_ram_gb": 16,
+      "max_desktop_vram_gb": 1.0,
+      "disk_gb": 14.3,
+      "workloads": [
+        "coding",
+        "agents",
+        "prose",
+        "vision"
+      ],
+      "metrics": {
+        "code_1x_tps": 155.0,
+        "code_1x_range": "155.0 (9cc3bd1); 106.6 @ 127.8k depth",
+        "code_max_batch_tps": 199.0,
+        "code_max_batch_range": "194–199 (3x on 0662fac)",
+        "prose_tps": "62.6 (9cc3bd1)",
+        "prefill_tps": "1,225–1,251 @ 8k–30k; 903 @ 127.8k (9cc3bd1)",
+        "prefill_252k_tps": null,
+        "alloc_retries": "0"
+      },
+      "summary": "128k shared context for 16 GB RAM machines on a free GPU or light KDE desktop (~1.14 GB passed all 6 registry gates).",
+      "caveats": [
+        "128k VRAM (14,464 load / 15,098 peak on free card) is from b053208; fails to load alongside a ~1.9 GB desktop (use 96k default instead)."
+      ],
+      "commands": {
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=qwen38 CTX=128k bash",
+        "container": "MODEL=qwen38 CTX=128k container/run.sh",
+        "host": "CTX=128k serve/run_tabby.sh"
+      },
+      "source": "notes/measurements.md#context-and-other-vram-use-the-default-is-96k & #b053208-2026-12-03-to-2026-12-04"
+    },
+    {
+      "id": "inkling-128k",
+      "name": "Inkling 2 Mini · 128k (16 GB RAM)",
+      "badge": "Pure-GPU MoE · PR #713",
+      "family": "inkling",
+      "model": "Inkling 2 Mini",
+      "quant": "EXL3 sc_3.60bpw (turboderp, KLD 0.0085)",
+      "context_label": "128k",
+      "context_tokens": 131072,
+      "max_seq_len": 130816,
+      "kv_cache": "Q4 (4-bit)",
+      "chunk_size": 2048,
+      "max_batch_size": 3,
+      "drafter": "DFlash2 EXL3 8.0 bpw (7 tokens, 16 rows — upstream PR #713)",
+      "cpu_split": "100% GPU (looped MoE, no CPU offload)",
+      "vision": true,
+      "tools": true,
+      "vram_after_load_mib": 15287,
+      "vram_peak_mib": 16266,
+      "min_ram_gb": 16,
+      "max_desktop_vram_gb": 0.1,
+      "disk_gb": 13.3,
+      "workloads": [
+        "coding",
+        "agents",
+        "prose",
+        "vision"
+      ],
+      "metrics": {
+        "code_1x_tps": 152.5,
+        "code_1x_range": "128.5–187.9 (e900f844); 146.0 in the v1.7.5 container check",
+        "code_max_batch_tps": 217.1,
+        "code_max_batch_range": "217.1 on e900f844, 217.0 in the v1.7.5 container (3x)",
+        "prose_tps": "81.6–86.6 (e900f844)",
+        "prefill_tps": "2,230–2,499 @ 64k–124k (e900f844)",
+        "prefill_252k_tps": null,
+        "alloc_retries": "2 recovered at a 124k prompt (e900f844)"
+      },
+      "summary": "Smallest download (13.3 GB) for 16 GB RAM machines, with fast prompt processing. Runs entirely on the GPU, so it needs the card to itself.",
+      "caveats": [
+        "128k with 3 slots needs a free card: peak 16,266–16,276 MiB on earlier builds, 15,966 MiB in the v1.7.5 container check.",
+        "40631551 measured 153.8 solo and 167.1 across 3 slots with another prompt set.",
+        "Next to a light desktop (~1 GB VRAM), use BATCH=1 CTX=64k or DRAFT=mtp BATCH=1."
+      ],
+      "commands": {
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=inkling bash",
+        "container": "MODEL=inkling container/run.sh",
+        "host": "serve/run_tabby_inkling.sh"
+      },
+      "source": "README.md#models, docs/models.md#inkling-2-mini, container/README.md#tested-configurations"
+    },
+    {
+      "id": "inkling-64k-desktop",
+      "name": "Inkling 2 Mini · 64k Light Desktop",
+      "badge": "16 GB RAM · ~1 GB Desktop",
+      "family": "inkling",
+      "model": "Inkling 2 Mini",
+      "quant": "EXL3 sc_3.60bpw (turboderp)",
+      "context_label": "64k",
+      "context_tokens": 65536,
+      "max_seq_len": 65280,
+      "kv_cache": "Q4 (4-bit)",
+      "chunk_size": 2048,
+      "max_batch_size": 1,
+      "drafter": "DFlash2 EXL3 8.0 bpw (or DRAFT=mtp BATCH=1 for 128k)",
+      "cpu_split": "100% GPU",
+      "vision": true,
+      "tools": true,
+      "vram_after_load_mib": 13687,
+      "vram_peak_mib": 14194,
+      "min_ram_gb": 16,
+      "max_desktop_vram_gb": 1.0,
+      "disk_gb": 13.3,
+      "workloads": [
+        "coding",
+        "agents",
+        "prose",
+        "vision"
+      ],
+      "metrics": {
+        "code_1x_tps": 74.7,
+        "code_1x_range": "74.7 (b053208 2,000-tok code check)",
+        "code_max_batch_tps": 74.7,
+        "code_max_batch_range": "1 slot",
+        "prose_tps": "not measured (64k < 92k gate)",
+        "prefill_tps": "not measured on 64k desktop preset",
+        "prefill_252k_tps": null,
+        "alloc_retries": "0"
+      },
+      "summary": "Light-desktop (~1 GB VRAM) Inkling preset when you have 16 GB host RAM and share the GPU with a display. Swap to DRAFT=mtp BATCH=1 to keep 128k next to a ~1 GB desktop.",
+      "caveats": [
+        "Measured on b053208 with 1,000 MiB held (load, chat, reasoning, tools, code 74.7 tok/s, and test image passed; long-context speed gate requires >64k); not re-measured on v1.7.5.",
+        "~1.9 GB desktops do not fit Inkling at any tested context."
+      ],
+      "commands": {
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=inkling BATCH=1 CTX=64k bash",
+        "container": "MODEL=inkling BATCH=1 CTX=64k container/run.sh",
+        "host": "BATCH=1 CTX=64k serve/run_tabby_inkling.sh"
+      },
+      "source": "notes/measurements.md#dflash2-drafter-the-profile-since-2026-12-03"
+    }
+  ],
+  "benchmarks": {
+    "context_scaling_1m": {
+      "title": "Qwen4-35B-A3B Native 1M Context Scaling (CTX=1m, SPLIT=240, Q4 KV)",
+      "subtitle": "Separate verified climbs on e900f844 (c2048 vs c1024) and ba40190 (c1024). Note: c2048 lower rungs used 1 needle each (session peak 15,398 MiB), while the c2048 1M run (1,031,614 tok) used 3 needles + 360 tok code (63.5 tok/s, peak 15,319 MiB) and the c1024 climb used 3 needles + 320 tok Python (98.2 tok/s @ 1,024,373 tok, peak 15,326 MiB).",
+      "source": "notes/measurements.md#e900f844-2026-12-08-to-2026-12-09, logs/recipe_update_verify/results.json & results_part2.json",
+      "rows": [
+        {
+          "depth": "64k",
+          "tokens_c2048": 63954,
+          "tokens_c1024": 65177,
+          "prefill_c2048_tps": 1887.1,
+          "prefill_c1024_tps": 1540,
+          "prefill_ba40190_tps": 1174,
+          "code_decode_c1024_tps": 85.3,
+          "code_decode_c2048_tps": null,
+          "prose_decode_c1024_t07_tps": 42.1,
+          "peak_vram_c1024_mib": 15284,
+          "peak_vram_c2048_mib": null,
+          "needles_c1024": "3/3",
+          "needles_c2048": "1/1"
+        },
+        {
+          "depth": "256k",
+          "tokens_c2048": 255938,
+          "tokens_c1024": 261445,
+          "prefill_c2048_tps": 1924.3,
+          "prefill_c1024_tps": 1540,
+          "prefill_ba40190_tps": 1187,
+          "code_decode_c1024_tps": 100.8,
+          "code_decode_c2048_tps": null,
+          "prose_decode_c1024_t07_tps": null,
+          "peak_vram_c1024_mib": 15324,
+          "peak_vram_c2048_mib": null,
+          "needles_c1024": "3/3",
+          "needles_c2048": "1/1"
+        },
+        {
+          "depth": "512k",
+          "tokens_c2048": 511406,
+          "tokens_c1024": 523638,
+          "prefill_c2048_tps": 1908.4,
+          "prefill_c1024_tps": 1502,
+          "prefill_ba40190_tps": 1187,
+          "code_decode_c1024_tps": 102.0,
+          "code_decode_c2048_tps": null,
+          "prose_decode_c1024_t07_tps": null,
+          "peak_vram_c1024_mib": 15326,
+          "peak_vram_c2048_mib": 15398.1,
+          "needles_c1024": "3/3",
+          "needles_c2048": "1/1"
+        },
+        {
+          "depth": "1M",
+          "tokens_c2048": 1031614,
+          "tokens_c1024": 1024373,
+          "prefill_c2048_tps": 1880.2,
+          "prefill_c1024_tps": 1443,
+          "prefill_ba40190_tps": 1167,
+          "code_decode_c1024_tps": 98.2,
+          "code_decode_c2048_tps": 63.5,
+          "prose_decode_c1024_t07_tps": 36.0,
+          "peak_vram_c1024_mib": 15326,
+          "peak_vram_c2048_mib": 15318.7,
+          "needles_c1024": "3/3",
+          "needles_c2048": "3/3"
+        }
+      ],
+      "highlights": [
+        "1M fresh prefill wall time: 14m 41s (ba40190 c1024) → 11m 50s (e900f844 c1024) → ~9m 15s (e900f844 c2048, 555.05 s total)",
+        "1M cached-prefix follow-up TTFT (c1024 prose sweep, 1,017,498 tok): 0.38 s server (1.53–1.54 s wall, 149–154 new tokens)",
+        "Peak VRAM stayed at 15,318.7–15,398.1 MiB across all rungs (0.88–0.96 GiB free of 16,304 MiB, 0 alloc retries)"
+      ]
+    },
+    "version_progression": {
+      "title": "ExLlamaV3 RDNA4 Progression (ba40190 → e900f844 → 889cdeb9 → 40631551)",
+      "subtitle": "Live TabbyAPI measurements on Parth's RX 9070 XT. The last two rows (889cdeb9 vs 40631551) use the identical 3-profile harness (verify_*_tabby.py); earlier rows reflect their respective verification suites (null = not run on that base at that length). The v1.7.5 base (603c31c4 with 28 patches) isn't a row because it was measured directly in ExLlamaV3: Qwen4 coding ran at 137.5 tok/s solo and 209.0 at batch 4, against 121.1 solo for the previous patch stack on v1.7.5.",
+      "source": "logs/levelup_40631551/qwen4_clean_load_40631551.log, logs/rebase_889cdeb9/tabby_889_results.json & #e900f844-2026-12-08-to-2026-12-09",
+      "rows": [
+        {
+          "base": "ba40190 (v1.6.9+12)",
+          "date": "2026-12-04",
+          "patch_commits": 17,
+          "qwen4_code_1x_tps": 127.3,
+          "qwen4_code_4x_tps": 213.0,
+          "qwen4_prose_t07_tps": 55.3,
+          "qwen4_prefill_64k_tps": null,
+          "qwen4_prefill_128k_tps": null,
+          "qwen4_load_vram_mib": 13962,
+          "qwen38_prefill_30k_tps": 1107,
+          "inkling_prefill_64k_tps": null,
+          "notes": "chunk_size: 1024; Sybil 55.5k/112k Qwen4 prefill was 1,930/1,899 tok/s (not 64k/128k); Qwen3.8 30k was cold first run (1,107)"
+        },
+        {
+          "base": "e900f844 (v1.7.1+10)",
+          "date": "2026-12-09",
+          "patch_commits": 14,
+          "qwen4_code_1x_tps": 158.0,
+          "qwen4_code_4x_tps": 225.6,
+          "qwen4_prose_t07_tps": 84.3,
+          "qwen4_prefill_64k_tps": 2808,
+          "qwen4_prefill_128k_tps": 2777,
+          "qwen4_load_vram_mib": 14163,
+          "qwen38_prefill_30k_tps": null,
+          "inkling_prefill_64k_tps": 2499,
+          "notes": "chunk_size: 2048; recipe_update_verify harness; upstream #686 Qwen4 DFlash2 export + RDNA4 sliced GEMV"
+        },
+        {
+          "base": "889cdeb9 (v1.7.1+29)",
+          "date": "2026-12-09",
+          "patch_commits": 14,
+          "qwen4_code_1x_tps": 159.4,
+          "qwen4_code_4x_tps": 201.2,
+          "qwen4_prose_t07_tps": 81.8,
+          "qwen4_prefill_64k_tps": 2543.9,
+          "qwen4_prefill_128k_tps": 2643.4,
+          "qwen4_load_vram_mib": 14708.3,
+          "qwen38_prefill_30k_tps": 1461.4,
+          "inkling_prefill_64k_tps": 2011.9,
+          "notes": "Matched verify_889_tabby.py + Tabby 4d49d47; upstream #706 SHARED_STREAM=auto + hd_pad=256 ROCm attn"
+        },
+        {
+          "base": "40631551 (v1.7.4+)",
+          "date": "2026-12-19",
+          "patch_commits": 12,
+          "qwen4_code_1x_tps": 162.0,
+          "qwen4_code_4x_tps": 204.5,
+          "qwen4_prose_t07_tps": 81.5,
+          "qwen4_prefill_64k_tps": 2968.1,
+          "qwen4_prefill_128k_tps": 2953.4,
+          "qwen4_load_vram_mib": 14193.0,
+          "qwen38_prefill_30k_tps": 1474.9,
+          "inkling_prefill_64k_tps": 2036.0,
+          "notes": "Matched verify_40631551_tabby.py + Tabby 9c60108 (+16.7% @ 64k, +11.7% @ 128k, PR #713 Inkling upstreamed); load VRAM 14,193.0 MiB from isolated clean-card check (57.1 MiB idle, 0 retries)"
+        }
+      ]
+    },
+    "chunk_size_ab": {
+      "title": "Prefill chunk_size: 1024 vs 2048 on e900f844",
+      "subtitle": "Comparing e900f844 chunk_size: 1024 baseline sweeps against chunk_size: 2048 verification runs (note: Qwen4 256k 1024 rows are Sybil 55.4k / needle 139k / 261k with 195k new tokens vs 64k/128k/252k fresh prompts at 2048; Inkling 64k/124k used identical prompts).",
+      "source": "notes/measurements.md#e900f844-2026-12-08-to-2026-12-09 & #chunk_size-2048-sparse_draft_head-ab-and-inkling-2-mini-on-e900f844-2026-12-09",
+      "rows": [
+        {
+          "workload": "Qwen4 256k · ~55–64k",
+          "chunk_1024_tps": 1856,
+          "chunk_2048_tps": 2808,
+          "gain_pct": 51.3
+        },
+        {
+          "workload": "Qwen4 256k · ~128–139k",
+          "chunk_1024_tps": 2096,
+          "chunk_2048_tps": 2777,
+          "gain_pct": 32.5
+        },
+        {
+          "workload": "Qwen4 256k · ~252–261k",
+          "chunk_1024_tps": 2099,
+          "chunk_2048_tps": 2644,
+          "gain_pct": 26.0
+        },
+        {
+          "workload": "Qwen4 1M · ~64–65k",
+          "chunk_1024_tps": 1540,
+          "chunk_2048_tps": 1887,
+          "gain_pct": 22.5
+        },
+        {
+          "workload": "Qwen4 1M · ~1,024–1,032k",
+          "chunk_1024_tps": 1443,
+          "chunk_2048_tps": 1880,
+          "gain_pct": 30.3
+        },
+        {
+          "workload": "Inkling 128k · 64k (matched)",
+          "chunk_1024_tps": 1887,
+          "chunk_2048_tps": 2499,
+          "gain_pct": 32.4
+        },
+        {
+          "workload": "Inkling 128k · 124k (matched)",
+          "chunk_1024_tps": 1943,
+          "chunk_2048_tps": 2230,
+          "gain_pct": 14.8
+        }
+      ]
+    },
+    "split_desktop_ab": {
+      "title": "Qwen4 SPLIT=128 vs 144 vs 160 (Desktop Coexistence, PINNED=0)",
+      "subtitle": "Trading GPU-resident experts for desktop VRAM headroom on 3.65bpw_h5_ng8 at 256k / 4 slots (ba40190, chunk_size: 1024), with 0 MiB vs 1,900 MiB held before server startup.",
+      "source": "notes/measurements.md#split-next-to-a-desktop-pinned0",
+      "rows": [
+        {
+          "split": 128,
+          "gpu_experts": 128,
+          "cpu_experts": 128,
+          "server_vram_mib": 13738,
+          "peak_free_card_mib": 14659,
+          "fits_1900_mib_desktop": false,
+          "peak_1900_mib_desktop": null,
+          "spare_1900_mib": null,
+          "code_1x_tps": 147.3,
+          "code_4x_tps": 224.1,
+          "ram_drop_gb": 11.04
+        },
+        {
+          "split": 144,
+          "gpu_experts": 112,
+          "cpu_experts": 144,
+          "server_vram_mib": 12910,
+          "peak_free_card_mib": 13903,
+          "fits_1900_mib_desktop": true,
+          "peak_1900_mib_desktop": 16001,
+          "spare_1900_mib": 303,
+          "code_1x_tps": 131.3,
+          "code_4x_tps": 194.9,
+          "ram_drop_gb": 12.03
+        },
+        {
+          "split": 160,
+          "gpu_experts": 96,
+          "cpu_experts": 160,
+          "server_vram_mib": 11996,
+          "peak_free_card_mib": 13019,
+          "fits_1900_mib_desktop": true,
+          "peak_1900_mib_desktop": 15173,
+          "spare_1900_mib": 1131,
+          "code_1x_tps": 120.2,
+          "code_4x_tps": 174.8,
+          "ram_drop_gb": 13.08
+        }
+      ]
+    },
+    "drafter_ab": {
+      "title": "Speculative Decoding A/B: DFlash2 vs MTP vs None & PINNED=0 vs 1",
+      "subtitle": "Qwen4-35B-A3B 3.65bpw_h5_ng8 (SPLIT=128, 256k, 4 slots on ba40190) and Inkling 2 Mini 3.6bpw (128k, 3 slots on b053208) through TabbyAPI.",
+      "source": "notes/measurements.md#the-profile-turboderp-365bpw_h5_ng8-split128-pinned0-dflash2-in-bf16, #pinned1-features-draft-modes-split-and-held-vram & #dflash2-drafter-the-profile-since-2026-12-03",
+      "rows": [
+        {
+          "model": "Qwen4 3.65bpw",
+          "mode": "DFlash2 BF16 · PINNED=0 (default)",
+          "code_1x_tps": 127.3,
+          "code_max_batch_tps": 213.0,
+          "vram_load_mib": 13962,
+          "note": "ba40190 baseline; hits 162.0 / 204.5 on 40631551"
+        },
+        {
+          "model": "Qwen4 3.65bpw",
+          "mode": "DFlash2 BF16 · PINNED=1",
+          "code_1x_tps": 95.2,
+          "code_max_batch_tps": 172.0,
+          "vram_load_mib": 13878,
+          "note": "Faster prefill (+31–34% on 3.05bpw), 25% slower 1x decode"
+        },
+        {
+          "model": "Qwen4 3.65bpw",
+          "mode": "Built-in 3-bit MTP · PINNED=1",
+          "code_1x_tps": 62.6,
+          "code_max_batch_tps": 137.7,
+          "vram_load_mib": 13716,
+          "note": "No separate draft model needed"
+        },
+        {
+          "model": "Qwen4 3.65bpw",
+          "mode": "No drafting (DRAFT=none) · PINNED=1",
+          "code_1x_tps": 30.6,
+          "code_max_batch_tps": 97.0,
+          "vram_load_mib": 12900,
+          "note": "Saves ~850 MiB VRAM vs DFlash2"
+        },
+        {
+          "model": "Inkling 2 Mini",
+          "mode": "DFlash2 8.0 bpw (16 rows)",
+          "code_1x_tps": 81.6,
+          "code_max_batch_tps": 166.9,
+          "vram_load_mib": 14881,
+          "note": "b053208 A/B; 153.8 / 167.1 on 40631551 (163.9 / 187.0 on 889cdeb9)"
+        },
+        {
+          "model": "Inkling 2 Mini",
+          "mode": "DFlash2 6.0 bpw (16 rows)",
+          "code_1x_tps": 78.5,
+          "code_max_batch_tps": 164.3,
+          "vram_load_mib": 14859,
+          "note": "b053208 matched A/B"
+        },
+        {
+          "model": "Inkling 2 Mini",
+          "mode": "DFlash2 4.0 bpw (16 rows)",
+          "code_1x_tps": 74.5,
+          "code_max_batch_tps": 151.4,
+          "vram_load_mib": 14731,
+          "note": "b053208 matched A/B"
+        },
+        {
+          "model": "Inkling 2 Mini",
+          "mode": "Built-in MTP head (2 tokens)",
+          "code_1x_tps": 64.1,
+          "code_max_batch_tps": 121.9,
+          "vram_load_mib": 14549,
+          "note": "Saves ~330 MiB VRAM; fits 128k next to ~1 GB desktop"
+        }
+      ]
+    },
+    "radiance_h2h": {
+      "title": "Head-to-Head: ExLlamaV3 vs Radiance 2.6.0 (Qwen4-35B-A3B, Same RX 9070 XT)",
+      "subtitle": "Matched 256k runs on Parth's RX 9070 XT + 9700X + 32 GB DDR5 (KDE ~1.0–1.1 GB idle). Different quant formats (EXL3 3.65bpw vs .rad iq4r-v4 / iq3r-v4; not quality-matched). Note: 1M EXL3 rows come from separate earlier verified climbs (different needle prompt; 1,880 prefill is c2048, vs 1,443–1,452 c1024 in h2h_summary.md), and 4x short shows the faster of 2 repetitions per engine.",
+      "source": "notes/measurements.md#radiance-260-vs-exllamav3-head-to-head-2026-12-08 & logs/radiance_h2h/h2h_summary.md",
+      "rows": [
+        {
+          "metric": "Prefill 64k (llm-bench greedy)",
+          "unit": "tok/s",
+          "higher_is_better": true,
+          "exl3_e900f844": 2611,
+          "radiance_iq4r": 7368,
+          "radiance_iq3r": 8906
+        },
+        {
+          "metric": "Prefill 128k (llm-bench greedy)",
+          "unit": "tok/s",
+          "higher_is_better": true,
+          "exl3_e900f844": 2583,
+          "radiance_iq4r": 7360,
+          "radiance_iq3r": 8670
+        },
+        {
+          "metric": "Prefill 252k (proper sampling)",
+          "unit": "tok/s",
+          "higher_is_better": true,
+          "exl3_e900f844": 2554,
+          "radiance_iq4r": 7117,
+          "radiance_iq3r": 8508
+        },
+        {
+          "metric": "Prefill 1M (separate EXL3 c2048 vs Rad 997k)",
+          "unit": "tok/s",
+          "higher_is_better": true,
+          "exl3_e900f844": 1880,
+          "radiance_iq4r": 5100,
+          "radiance_iq3r": 6032
+        },
+        {
+          "metric": "Code decode · Short (T=0.6)",
+          "unit": "tok/s",
+          "higher_is_better": true,
+          "exl3_e900f844": 127.4,
+          "radiance_iq4r": 247.9,
+          "radiance_iq3r": 260.8
+        },
+        {
+          "metric": "Code decode · 128k (T=0.6)",
+          "unit": "tok/s",
+          "higher_is_better": true,
+          "exl3_e900f844": 129.0,
+          "radiance_iq4r": 144.6,
+          "radiance_iq3r": 204.5
+        },
+        {
+          "metric": "Code decode · 252k (T=0.6)",
+          "unit": "tok/s",
+          "higher_is_better": true,
+          "exl3_e900f844": 135.3,
+          "radiance_iq4r": 136.8,
+          "radiance_iq3r": 158.0
+        },
+        {
+          "metric": "Code decode · 1M (separate EXL3 c1024 climb)",
+          "unit": "tok/s",
+          "higher_is_better": true,
+          "exl3_e900f844": 98.2,
+          "radiance_iq4r": 62.5,
+          "radiance_iq3r": 73.2
+        },
+        {
+          "metric": "Prose decode · Short (T=0.7)",
+          "unit": "tok/s",
+          "higher_is_better": true,
+          "exl3_e900f844": 68.0,
+          "radiance_iq4r": 156.8,
+          "radiance_iq3r": 165.1
+        },
+        {
+          "metric": "Prose decode · 252k (T=0.7)",
+          "unit": "tok/s",
+          "higher_is_better": true,
+          "exl3_e900f844": 68.9,
+          "radiance_iq4r": 89.1,
+          "radiance_iq3r": 127.3
+        },
+        {
+          "metric": "Prose decode · 1M (separate EXL3 c1024 sweep)",
+          "unit": "tok/s",
+          "higher_is_better": true,
+          "exl3_e900f844": 36.0,
+          "radiance_iq4r": 45.2,
+          "radiance_iq3r": 51.8
+        },
+        {
+          "metric": "4x concurrency · Short agg e2e (best of 2)",
+          "unit": "tok/s",
+          "higher_is_better": true,
+          "exl3_e900f844": 169.7,
+          "radiance_iq4r": 580.6,
+          "radiance_iq3r": 652.9
+        },
+        {
+          "metric": "Warm prefix-cache TTFT · 252k",
+          "unit": "seconds",
+          "higher_is_better": false,
+          "exl3_e900f844": 0.28,
+          "radiance_iq4r": 0.65,
+          "radiance_iq3r": 0.52
+        },
+        {
+          "metric": "Locked host RAM (mlock)",
+          "unit": "GiB",
+          "higher_is_better": false,
+          "exl3_e900f844": 0.0,
+          "radiance_iq4r": 18.5,
+          "radiance_iq3r": 18.5
+        },
+        {
+          "metric": "Peak system-wide host RAM used",
+          "unit": "GiB",
+          "higher_is_better": false,
+          "exl3_e900f844": 19.5,
+          "radiance_iq4r": 26.2,
+          "radiance_iq3r": 25.9
+        }
+      ],
+      "tradeoffs": {
+        "when_radiance_wins": [
+          "Raw prefill throughput (2.7x–3.3x faster at 4k–252k; 2.7x–3.2x at 1M vs EXL3 c2048)",
+          "Short/mid-context code & prose decode, 1M prose decode (45.2/51.8 vs 36.0–37.9), and 4x concurrent aggregate throughput (3.4x–3.9x)",
+          "Dedicated server boxes with 32 GB+ RAM willing to mlock 18.5 GiB and dedicate ~15,900 MiB (~15.5 GiB) VRAM at boot"
+        ],
+        "when_exl3_wins": [
+          "0 GiB mlock and 6–7 GiB lighter host RAM (16.6–19.5 GiB vs 24.5–26.2 GiB + swap growth at 1M)",
+          "Desktop coexistence via SPLIT=144/160 (Radiance allocates ~15,900 MiB / ~15.5 GiB VRAM at boot on every config)",
+          "Faster 1M code decode (98.2 vs 62.5–73.2 tok/s) and flat decode vs depth (127 → 135 vs Radiance −45% taper)",
+          "Full 256k prefix-cache reuse (0.28 s warm TTFT with 251,648/251,678 hit vs Radiance's 247,808 hit)",
+          "Open EXL3 quants, plus NemoChonk-Nano-95B, Muse-Glimmer-1.5, Qwen3.8-27B and Inkling 2 Mini support"
+        ]
+      }
+    },
+    "gpqa_diamond": {
+      "title": "Qwen3.8-27B Accuracy: Full 198-Question GPQA Diamond",
+      "subtitle": "Measured on SC_3.00bpw_H4 (3.0 bpw EXL3, Q4 KV, DFlash2 3.0 bpw) with temperature 1.0, top_p 0.95, top_k 20 + anti-spiral system prompt.",
+      "source": "notes/measurements.md#accuracy-gpqa-diamond",
+      "rows": [
+        {
+          "setting": "BF16 reference (ISTA published)",
+          "score_pct": 89.9,
+          "correct": 178,
+          "total": 198,
+          "hit_cap": null,
+          "median_time_s": null
+        },
+        {
+          "setting": "EXL3 SC 3.0 bpw · xhigh (60k cap)",
+          "score_pct": 88.4,
+          "correct": 175,
+          "total": 198,
+          "hit_cap": 6,
+          "median_time_s": 105
+        },
+        {
+          "setting": "EXL3 SC 3.0 bpw · medium (0f685aa, 30k cap)",
+          "score_pct": 82.8,
+          "correct": 164,
+          "total": 198,
+          "hit_cap": 5,
+          "median_time_s": 36
+        },
+        {
+          "setting": "EXL3 SC 3.0 bpw · medium (container, 30k cap)",
+          "score_pct": 80.8,
+          "correct": 160,
+          "total": 198,
+          "hit_cap": 4,
+          "median_time_s": null
+        },
+        {
+          "setting": "EXL3 SC 3.0 bpw · medium + Q3 KV (3,3)",
+          "score_pct": 77.8,
+          "correct": 154,
+          "total": 198,
+          "hit_cap": null,
+          "median_time_s": null
+        }
+      ]
+    }
+  },
+  "troubleshooting": {
+    "triage_cmd": "./triage.sh --print",
+    "summary": "Benchmarks were measured on native Linux (/dev/kfd and /dev/dri/renderD*). On Windows 11, Qwen3.8, Muse-Glimmer 3.0 bpw and Inkling run under WSL2 through serve/run_wsl2.sh (docs/wsl2.md); the container and Qwen4 need native Linux. ./triage.sh --print collects the details for either.",
+    "checks": [
+      {
+        "id": "model-files-missing",
+        "title": "The launch script stops because model files are missing",
+        "category": "runtime",
+        "severity": "critical",
+        "groups": [
+          "load"
+        ],
+        "symptom": "serve/run_tabby*.sh exits with `no .../config.json` for the model or its drafter, or with a missing prompt template.",
+        "cause": "The weights, the DFlash2 drafter or a prompt template (Qwen4, NemoChonk) were not downloaded or copied yet. TabbyAPI reads them from the models folder next to its checkout.",
+        "fix": "Run `setup/download_models.sh qwen4` (or `nemochonk`, `glimmer`, `glimmer35`, `qwen38`, `inkling`) for the weights and drafter, and `setup/install_tabby.sh` for the templates.",
+        "command": "ls models 2>/dev/null; ls tabbyAPI/templates 2>/dev/null",
+        "expect": "A folder per model and drafter (for example Qwen4-35B-A3B-EXL3-3.65bpw and Qwen4-35B-A3B-DFlash2-bf16), and qwen4-effort-aliases.jinja in the templates.",
+        "keywords": "missing model files not found no config.json download weights drafter template qwen4-effort-aliases jinja"
+      },
+      {
+        "id": "wsl2-dxg",
+        "title": "The container doesn't run under WSL2",
+        "category": "wsl2",
+        "severity": "warning",
+        "symptom": "container/run.sh exits with '/dev/kfd is missing' on Windows 11 WSL2.",
+        "cause": "The container maps native Linux /dev/kfd and /dev/dri. WSL2 has neither: ROCm reaches the Windows driver through /dev/dxg and AMD's librocdxg instead.",
+        "fix": "Use the WSL2 path: `setup/setup_wsl2.sh`, then `serve/run_wsl2.sh` (Qwen3.8 by default, MODEL=glimmer or MODEL=inkling). Qwen4 and NemoChonk need native Linux.",
+        "command": "ls -la /dev/dxg /dev/kfd 2>&1; grep -iE 'microsoft|wsl' /proc/version || echo 'Native Linux'",
+        "groups": [
+          "wsl2"
+        ],
+        "expect": "Native Linux lists /dev/kfd and prints \"Native Linux\". WSL2 lists /dev/dxg, says /dev/kfd is missing, and prints a Microsoft kernel line.",
+        "keywords": "windows wsl /dev/kfd missing dxg container fails"
+      },
+      {
+        "id": "wsl2-ram-cap",
+        "title": "WSL2 runs out of memory with VRAM still free",
+        "category": "wsl2",
+        "severity": "critical",
+        "symptom": "GPU allocations fail with several GB of VRAM unused, dmesg shows `dxgkio_make_resident: Ioctl failed: -12`, or WSL crashes.",
+        "cause": "Windows commits 1 GB of host memory for every GB allocated on the GPU, and Windows, WSL2 and the model share RAM plus page file.",
+        "fix": "Set a custom Windows page file so RAM plus page files reach 60 GB. On a 32 GB PC, use `memory=20GB` and `swap=16GB` in the `[wsl2]` section of %UserProfile%\\.wslconfig, then run `wsl --shutdown`.",
+        "command": "free -h && awk '/MemTotal|MemAvailable|SwapTotal|SwapFree/{print}' /proc/meminfo",
+        "groups": [
+          "wsl2"
+        ],
+        "expect": "MemTotal near the .wslconfig memory value and some swap. serve/run_wsl2.sh also checks that Windows has 22–24 GB of commit free.",
+        "keywords": "windows wsl out of memory oom killed swap ram limit .wslconfig commit page file dxgkio make_resident"
+      },
+      {
+        "id": "wsl2-mnt-c",
+        "title": "Model weights on /mnt/c load and decode slowly",
+        "category": "wsl2",
+        "severity": "critical",
+        "symptom": "Extremely slow model loading under WSL2.",
+        "cause": "Windows paths (/mnt/c, /mnt/d) cross the 9P bridge, which is far slower than WSL2's own disk.",
+        "fix": "Move model weights onto WSL2's native Linux ext4 filesystem (e.g. ~/models or ~/.cache/exl3-rdna4/models) on an NVMe SSD.",
+        "command": "df -PT \"$PWD\" \"${MODELS:-$PWD/models}\" 2>/dev/null",
+        "groups": [
+          "wsl2"
+        ],
+        "expect": "The model folder's filesystem type is ext4 or another Linux filesystem, not 9p, v9fs or drvfs.",
+        "keywords": "windows wsl slow load slow decode mnt drvfs 9p"
+      },
+      {
+        "id": "cpu-simd-tier",
+        "title": "CPU without AVX-512 VBMI slows Qwen4",
+        "category": "hardware",
+        "severity": "info",
+        "symptom": "Qwen4 decode is noticeably slower than the 158–180 tok/s Ryzen 7 9700X reference.",
+        "cause": "128/256 experts (240/256 at 1M) run on the CPU, and 368/512 for NemoChonk. Zen 4/5 CPUs select avx512-vbmi (~75 GB/s in ExLlamaV3's tier benchmark); AVX2-only CPUs fall back to ~26 GB/s.",
+        "fix": "Verify your CPU flag and check which kernel ExLlamaV3 selected in the server log. If your CPU lacks AVX-512, Muse-Glimmer, Qwen3.8-27B or Inkling 2 Mini (100% GPU) will run much faster.",
+        "command": "grep -m1 -oE 'avx512vbmi|avx512_vbmi|avx512f|avx2' /proc/cpuinfo | sort -u",
+        "groups": [
+          "slow"
+        ],
+        "expect": "avx512vbmi (or avx512_vbmi) in the output on Zen 4 and Zen 5. Only avx2 means the slower CPU path.",
+        "keywords": "slow decode cpu avx2 avx512 vbmi tok/s low"
+      },
+      {
+        "id": "undervolt-hangs",
+        "title": "Undervolts that pass games hang the GPU under prefill",
+        "category": "gpu",
+        "severity": "critical",
+        "symptom": "amdgpu ring timeout, GPU reset, or corrupted output mid-prefill on an RX 9070 XT that passes gaming stress tests.",
+        "cause": "Sustained RDNA4 WMMA + prefill loads hit transient current/voltage corners that games never exercise (confirmed in issue #2 with a -60 mV undervolt).",
+        "fix": "Reset clocks and voltage offsets to stock in LACT / CoreCtrl and reboot. Test EXL3_TUNING=0 to isolate RDNA4 kernel overrides from stock upstream.",
+        "command": "./triage.sh --print",
+        "groups": [
+          "crash"
+        ],
+        "expect": "No overdrive or undervolt warning, and no amdgpu ring timeout in the kernel log section of the report.",
+        "keywords": "gpu hang ring timeout gfx reset crash freeze garbage output corrupted overclock undervolt"
+      },
+      {
+        "id": "vram-desktop-oom",
+        "title": "Not enough VRAM next to the desktop",
+        "category": "gpu",
+        "severity": "warning",
+        "symptom": "Server exits on load with 'Insufficient VRAM in split for model and cache' when a desktop/browser is running on the RX 9070 XT.",
+        "cause": "Default profiles target a free card or light desktop (~1 GB). Heavy desktops (~1.9 GB) leave less than 14.3 GiB free.",
+        "fix": "Use SPLIT=160 (or SPLIT=144) for Qwen4 256k, default 96k for Qwen3.8-27B, or BATCH=1 CTX=64k / DRAFT=mtp BATCH=1 for Inkling 2 Mini. Move display to the iGPU for CTX=1m.",
+        "command": "for p in /sys/class/drm/card*/device/mem_info_vram_used; do d=$(dirname \"$p\"); echo \"$d: $(($(cat \"$p\")/1048576)) / $(($(cat \"$d/mem_info_vram_total\")/1048576)) MiB\"; done",
+        "groups": [
+          "load"
+        ],
+        "expect": "Before the server starts, the RX 9070 XT shows about 1,000 MiB or less in use for the default profiles, or about 1,900 MiB for the desktop-coexistence ones.",
+        "keywords": "oom out of memory insufficient vram hipErrorOutOfMemory cuda out of memory allocation failed desktop"
+      },
+      {
+        "id": "dflash2-verify",
+        "title": "Drafter not running, so Qwen4 decodes at a third of the speed",
+        "category": "runtime",
+        "severity": "info",
+        "symptom": "Qwen4 decodes at ~30–60 tok/s instead of 150+ tok/s on coding prompts.",
+        "cause": "Server started without the DFlash2 drafter (DRAFT=none or missing draft folder), or ran with PINNED=1 (which slows solo decode ~25%).",
+        "fix": "Check TabbyAPI logs for 'Using draft model:' and 'draft X/Y accepted'. Coding prompts should show ~50–55% acceptance with PINNED=0.",
+        "command": "grep -iE 'Using draft model|accepted \\(|CPU MoE worker' logs/*.log 2>/dev/null | tail -n 15",
+        "groups": [
+          "slow"
+        ],
+        "expect": "A \"Using draft model\" line, and coding prompts accepting roughly half of the drafted tokens.",
+        "keywords": "slow decode drafter draft acceptance dflash2 mtp tok/s low"
+      },
+      {
+        "id": "expandable-segments",
+        "title": "expandable_segments:True corrupts memory on gfx1201",
+        "category": "gpu",
+        "severity": "critical",
+        "symptom": "Silent memory corruption, NaNs, or random crashes during long context runs.",
+        "cause": "PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True corrupts memory on gfx1201 with ROCm 7.2 wheels. setup/env.sh deliberately leaves it off.",
+        "fix": "Ensure PYTORCH_CUDA_ALLOC_CONF and PYTORCH_HIP_ALLOC_CONF do not set expandable_segments:True.",
+        "command": "env | grep -iE 'ALLOC_CONF|EXL3_|ROCM|HIP'",
+        "groups": [
+          "crash"
+        ],
+        "expect": "No expandable_segments:True in PYTORCH_CUDA_ALLOC_CONF or PYTORCH_HIP_ALLOC_CONF.",
+        "keywords": "nan crash corruption memory expandable_segments alloc conf"
+      },
+      {
+        "id": "conn-refused",
+        "title": "Connection refused: nothing is listening",
+        "category": "runtime",
+        "severity": "critical",
+        "groups": [
+          "connect"
+        ],
+        "symptom": "`ECONNREFUSED`, `Connection refused`, `curl: (7) Failed to connect`, or `[Errno 111]` from a harness on the same machine.",
+        "cause": "TabbyAPI isn't running, is still loading the model, exited after a load error, or listens on a different port than the harness uses.",
+        "fix": "Start it (`container/run.sh` or `serve/run_tabby.sh`) and wait for the model to finish loading. If it exited, read its log (`docker logs exl3-rdna4`, or the terminal that ran `serve/run_tabby.sh`). Make the harness port match `network.port` in the config.",
+        "command": "curl -sS http://127.0.0.1:8096/health; echo; ss -ltnp | grep -E ':8096|:8097' || echo 'nothing listening'",
+        "expect": "`{\"status\":\"healthy\",\"issues\":[]}` and a listener on 127.0.0.1:8096. \"Connection refused\" plus \"nothing listening\" means the server isn't up.",
+        "keywords": "econnrefused connection refused connectionrefusederror errno 111 curl (7) failed to connect couldn't connect localhost 127.0.0.1 not running not listening port server down"
+      },
+      {
+        "id": "conn-401",
+        "title": "Requests fail with 401",
+        "category": "runtime",
+        "severity": "warning",
+        "groups": [
+          "connect"
+        ],
+        "symptom": "Agents or curl get `401` with `Please provide an API key` or `Invalid API key`.",
+        "cause": "Host installs (serve/run_tabby*.sh) require the key TabbyAPI wrote to tabbyAPI/api_tokens.yml on first start. The container runs without a key.",
+        "fix": "Send `Authorization: Bearer <key>` (or `X-API-Key`). Export it as `TABBY_API_KEY` for the configs from Setup.",
+        "command": "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8096/v1/models -H \"Authorization: Bearer $(awk '/^api_key:/{print $2}' tabbyAPI/api_tokens.yml)\"",
+        "expect": "200 with the right key. 401 means the key is missing or wrong.",
+        "keywords": "401 unauthorized api key invalid key please provide an api key auth"
+      },
+      {
+        "id": "conn-model-id",
+        "title": "The agent can't find the model",
+        "category": "runtime",
+        "severity": "info",
+        "groups": [
+          "connect"
+        ],
+        "symptom": "The harness lists no model, or a config refers to a model name the server doesn't show.",
+        "cause": "Harness configs must use the id TabbyAPI reports in `/v1/models`, which is the model folder name (for example `Qwen4-35B-A3B-EXL3-3.65bpw`).",
+        "fix": "Use the id the server lists. Setup fills it in from the profile, and Check server compares it with the loaded model.",
+        "command": "curl -s http://127.0.0.1:8096/v1/models -H \"Authorization: Bearer $TABBY_API_KEY\"",
+        "expect": "A JSON list whose id is the name to put in the harness config.",
+        "keywords": "model not found unknown model wrong model id models list"
+      },
+      {
+        "id": "conn-codex-claude",
+        "title": "Codex CLI or Claude Code can't talk to TabbyAPI",
+        "category": "runtime",
+        "severity": "info",
+        "groups": [
+          "connect"
+        ],
+        "symptom": "Codex CLI or Claude Code fail with 404s against the server.",
+        "cause": "Codex CLI speaks the Responses API (`/v1/responses`) and Claude Code the Anthropic Messages API (`/v1/messages`). TabbyAPI e0a192d8 serves neither.",
+        "fix": "Put a translating proxy such as LiteLLM in front; Setup has both configs.",
+        "command": "curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8096/v1/responses; echo",
+        "expect": "404, because TabbyAPI has no /v1/responses; Codex needs the proxy.",
+        "keywords": "404 not found codex claude code responses messages proxy litellm"
+      },
+      {
+        "id": "conn-browser",
+        "title": "The live monitor shows Offline while the server runs",
+        "category": "runtime",
+        "severity": "info",
+        "groups": [
+          "connect"
+        ],
+        "symptom": "TabbyAPI answers curl, but the dashboard's live monitor stays Offline.",
+        "cause": "The container has no API key, so it blocks requests from web pages on purpose (`allowed_origins: []`). Browsers can also refuse calls from the public https copy to your machine.",
+        "fix": "Start the telemetry collector and connect the live monitor to it; it reaches the container from outside the browser. Or use a host install.",
+        "command": "python3 serve/tabby_telemetry.py --upstream http://127.0.0.1:8096",
+        "expect": "The collector prints the address it listens on; connect the live monitor to http://127.0.0.1:8097.",
+        "keywords": "offline failed to fetch cors blocked browser dashboard live monitor connection refused"
+      },
+      {
+        "id": "conn-lan",
+        "title": "Other machines can't reach the server",
+        "category": "runtime",
+        "severity": "info",
+        "groups": [
+          "connect"
+        ],
+        "symptom": "The server works on the PC but times out from a laptop or phone.",
+        "cause": "TabbyAPI listens on 127.0.0.1 only.",
+        "fix": "Set `network.host` in the profile config to the Tailscale address (`tailscale ip -4`). Don't expose a keyless container beyond localhost.",
+        "command": "ss -ltnp | grep -E ':8096|:8097'",
+        "expect": "127.0.0.1:8096 means localhost only. Your Tailscale address (or 0.0.0.0) means other machines can connect.",
+        "keywords": "timeout timed out tailscale lan remote other machine phone laptop no route to host"
+      }
+    ],
+    "groups": [
+      {
+        "id": "load",
+        "label": "Won't start or load"
+      },
+      {
+        "id": "slow",
+        "label": "Slower than expected"
+      },
+      {
+        "id": "crash",
+        "label": "Crashes, hangs or bad output"
+      },
+      {
+        "id": "connect",
+        "label": "Agent or dashboard can't connect"
+      },
+      {
+        "id": "wsl2",
+        "label": "Running on WSL2"
+      }
+    ]
+  }
+}

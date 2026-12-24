@@ -1,7 +1,7 @@
-From ad43bf27f0ec96c712f616f064774ce3cf2268fd Mon Sep 17 00:00:00 2001
+From 9ab4955b544d7f0d9d1985865a9f8cf9ee6b75ce Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 05:44:11 +0530
-Subject: [PATCH 22/28] rocm: single-launch fused-had GEMV, vec4 hgemm_narrow,
+Subject: [PATCH 22/30] rocm: single-launch fused-had GEMV, vec4 hgemm_narrow,
  bs1 coop MoE, and 32-warp DFlash2 walk
 
 ---
@@ -270,7 +270,7 @@ index c00d42eb..e4f74226 100644
      const int splits = CEIL_DIVIDE(size_k, k_per_split);
      float* ws = (float*) DevCtx::instance().get_ws(device);
 diff --git a/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_multirow_rdna.cu b/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_multirow_rdna.cu
-index 3d0178fb..cd73566c 100644
+index 0f63f502..0233a3fa 100644
 --- a/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_multirow_rdna.cu
 +++ b/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_multirow_rdna.cu
 @@ -93,6 +93,16 @@ static bool exl3_gemv_mr_m1_enabled()

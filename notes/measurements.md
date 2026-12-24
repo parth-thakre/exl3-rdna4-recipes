@@ -156,11 +156,16 @@ and the rows marked SC H4. SC H4 is the Qwen3.8 default and ran about 3% slower 
 
 The batching section, the self-calibrated comparison and rows
 marked "new base" are on exllamav3 0662fac + our patches (the previous base) and TabbyAPI 2fd6cc7; "Current base"
-tracks each move from 9cc3bd1 through v1.6.5, v1.6.6, v1.6.7, `b053208`, `ba40190`, `ee128030`, `e900f844`, `889cdeb9`, and `7c6c5b1f` to the current base `603c31c4` (`v1.7.5`); the rest are on the old base (exllamav3 f1cf869 + the single-request
+tracks each move from 9cc3bd1 through v1.6.5, v1.6.6, v1.6.7, `b053208`, `ba40190`, `ee128030`, `e900f844`, `889cdeb9`, `7c6c5b1f`, and `603c31c4` (`v1.7.5`) to the current base `62258151`; the rest are on the old base (exllamav3 f1cf869 + the single-request
 patches, TabbyAPI f07131c). Context sizes like "80k" mean the server's `max_seq_len`/`cache_size` (80k = 81,920
 tokens).
 
 ### NemoChonk-Nano-95B-A7B (2026-12-21)
+
+**Image input on 32 GB of RAM (2026-12-24):** with vision on, `SPLIT=368` and `256k`, loading stopped at the engine's 2 GiB
+free-RAM limit with 25.4 GiB available. With the token table on disk (`EXL3_EMBED_STREAM=1`, now the default) it loaded with
+25.2-25.4 GiB available and left at least 2.1 GiB. It passed code (91.0 and 102.7 tok/s, against 91.4 and 104.5 with vision off and
+the table in RAM), prose, a tool call, an image, a 26k prompt and three requests at once. `SPLIT=400` didn't load with 25.4 GiB.
 
 Full `v1.7.5` (`603c31c4`) RDNA4 + Zen 5 AVX-512 roofline campaign (`ba2aaf4c`, 28 commits above `603c31c4`) and
 15-cell unified quality evaluation on a dedicated 16 GB RX 9070 XT (`gfx1201`, `584.8 GB/s` measured raw GDDR6 read
@@ -283,6 +288,32 @@ The other rows used the same inference stack in the previous image with the new 
 - **3.5 bpw** at 128k with the upstream reconstruction slice size failed to allocate 256 MiB on a 120k prompt after
   code and vision. With `EXL3_INT8_SLICE_N=2048`, the repeat returned all four codes from 120,059 tokens at
   1,514 tok/s prefill and peaked at 15,711 MiB. The 96k and 256k runs also passed with that setting.
+
+#### Next to other apps (December 19 weights)
+
+ExLlamaV3 `62258151` with the 30-commit patch, DFlash2, two slots, Q4 cache, vision offload. Another process held VRAM before
+the server started. Each run did code, prose, a tool call, an image, a 26k prompt and three requests at once.
+
+| Weights, context | `chunk_size` | Card in use before | Result |
+|:---|---:|---:|:---|
+| 3.0 bpw, 128k | 2,048 | 57 MiB | passed; 1,780 tok/s prefill at 26k |
+| 3.0 bpw, 128k | 2,048 | 515 MiB | out of memory on the 26k prompt, and every request after it failed |
+| 3.0 bpw, 128k | 2,048 | 691 MiB | the same, in 3 of 3 runs; 2 GB was reserved but too fragmented for a 128 MiB block |
+| 3.0 bpw, 128k | 1,024 | 691 MiB | passed, 0 failed allocations; 1,648 tok/s prefill |
+| 3.0 bpw, 128k | 1,024 | 963 MiB | passed, 0 failed allocations; 873 tok/s prefill, 145 tok/s code |
+| 3.5 bpw, 64k | 1,024 | 963 MiB | passed; 1,673 tok/s prefill, 134 tok/s code |
+
+`EXL3_INT8_SLICE_N=2048` or `1024` on 3.0 bpw failed to load next to 691 or 963 MiB.
+
+The December 24 weights, both at `chunk_size` 1,024 with 963 MiB in use before, had 0 failed allocations:
+
+| Weights, context | Checks | Prefill at 26k | 12 images with a number and a colour | Peak |
+|:---|:---|---:|---:|---:|
+| 3.0 bpw, 128k | 10 of 11; a greedy coding prompt was still reasoning after 6,000 tokens | 1,426 tok/s | 10 read correctly | 15,514 MiB |
+| 3.5 bpw, 64k | 11 of 11 | 662 tok/s | 12 read correctly | 16,217 MiB |
+
+On the image built from `4023a3a`, the December 24 3.0 bpw weights read 1 of the 12 images correctly, dropping digits. On this
+engine they read 11 of 12 with the card free, and the December 19 weights 12 of 12.
 
 ### Muse-Glimmer-1.5-30B (2026-12-19)
 
@@ -915,9 +946,88 @@ same chart: 0.0306.
 
 ### Current base (since 2026-10-12)
 
-#### 7c6c5b1f (since 2026-12-20)
+#### 62258151 (since 2026-12-24)
 
-Since 2026-12-20 the recipe builds ExLlamaV3 `7c6c5b1f` (`dev`, `v1.7.4` + 77 commits: upstream [#713](https://github.com/turboderp-org/exllamav3/pull/713) looped DFlash2 for Inkling, `2d8a9cd6` `EXL3_DFLASH2_HOST_CB=1` default, [#641](https://github.com/turboderp-org/exllamav3/pull/641) adaptive draft reach cut, QSA/DSA hot-token cache, SoloSpec & fused LoRA GEMM, gfx1201 quantizer speedups, loader VRAM accounting fixes, and NemoChonk/MXFP4/NoPE sparse MQA kernels) with the clean 6-commit RDNA4 rebase (`53b2b117`, adding half-integer `1.5/2.5/3.5 bpw mul1` WMMA GEMV and the Muse-Glimmer DFlash2 `pre_scale` fix) and TabbyAPI `main` `993867f` unchanged.
+Since 2026-12-24 the recipe builds ExLlamaV3 `62258151` (`dev`, `603c31c4` + 53 commits) with the same 28 commits rebased (`d3302a78`) and TabbyAPI `main` `e0a192d8`, plus two upstream picks (`11e306bf`, [measured below](#upstream-picks-on-62258151-2026-12-24)). What changed in the patches and why is in [`patches/README.md`](../patches/README.md#porting-history). **Speed is unchanged:** this is a maintenance rebase, not a speedup.
+
+| Direct ExLlamaV3, tok/s | `ba2aaf4c` on `603c31c4` | `d3302a78` on `62258151` | Change |
+|:---|---:|---:|---:|
+| NemoChonk code | 95.2 / 96.9 | 96.2 / 96.9 | +0.5% |
+| NemoChonk prose | 99.0 / 99.5 | 98.0 / 100.2 | -0.1% |
+| NemoChonk JSON | 104.5 / 105.5 | 97.1 / 105.9 | -3.3% |
+| NemoChonk reasoning | 111.5 / 111.2 | 108.2 / 111.3 | -1.4% |
+| NemoChonk tool call | 89.8 / 90.9 | 89.8 / 89.8 | -0.6% |
+| NemoChonk 2 requests | 115.0 / 121.9 | 119.8 / 123.3 | +2.7% |
+| NemoChonk prefill 4k | 1,588 / 1,591 | 1,594 / 1,592 | +0.2% |
+| NemoChonk prefill 16k | 1,749 / 1,749 | 1,779 / 1,774 | +1.6% |
+| Muse-Glimmer code | 88.0 / 88.7 | 88.9 / 88.6 | +0.4% |
+| Muse-Glimmer prose | 43.4 / 43.4 | 43.5 / 43.4 | +0.1% |
+| Muse-Glimmer JSON | 168.0 / 167.9 | 168.1 / 167.2 | -0.2% |
+| Muse-Glimmer reasoning | 93.2 / 93.2 | 93.4 / 93.3 | +0.1% |
+| Muse-Glimmer tool call | 122.8 / 122.8 | 122.8 / 122.5 | -0.1% |
+| Muse-Glimmer 2 requests | 153.9 / 153.7 | 153.7 / 153.9 | +0.0% |
+| Muse-Glimmer prefill 4k | 2,017 / 2,002 | 2,006 / 1,987 | -0.6% |
+| Muse-Glimmer prefill 16k | 2,019 / 2,019 | 2,019 / 2,012 | -0.2% |
+| Qwen4 greedy code | 145.3 | 140.5 | -3.3% |
+| Qwen4 4 requests, code | 219.8 | 219.9 | +0.1% |
+| Qwen4 4 requests, mixed | 143.7 | 145.6 | +1.3% |
+| Qwen4 prefill 4k | 2,689 | 2,734 | +1.7% |
+| Qwen4 prefill 16k | 2,891 | 2,941 | +1.7% |
+
+NemoChonk SC2.60bpw: serving profile (`256k` Q4 KV, `SPLIT=368`, MTP dyn3 `c=0.55`, `sparse_draft_head: 65536`, `chunk=2048`, `Q4W=0`). Muse-Glimmer 3.5 bpw: `128k`, DFlash2 4.0 bpw, `chunk=1024`, `Q4W=1`. Muse-Glimmer here is the December 19 quant, since [replaced](#muse-glimmer-15-30b-2026-12-24). Two runs a side in the order before, after, after, before; both sides write the same stored texts, so only speed and drafting can differ. NemoChonk JSON's -3.3% is inside its own spread (97.1 and 105.9 on the same build). Qwen4 3.65 bpw (32k, `SPLIT=128`) ran once a side and writes its own text, so its greedy row compares different drafts (the median round got 5% shorter). The first Muse-Glimmer "after" run was discarded and repeated at the end, because other programs used 6 CPU cores during it. Peak card VRAM: NemoChonk `15,577 -> 15,661 MiB`, Muse-Glimmer `15,781 -> 15,783 MiB`, Qwen4 `12,456 -> 12,384 MiB`; `0` allocator retries.
+
+- **Tests, same suite on both trees:** `7,869 passed, 46 failed` before, `7,903 passed, 39 failed` after (`tests/` without e2e and `--slow`; upstream added and renamed cases; the 6 new 128x64 replay cases passed separately). No failure is caused by the rebase. The 2 new ones (`test_mla_sysmem_bcmla_external_staged_parity`) fail the same way on unpatched `62258151`. 9 earlier failures are gone. Of the rest, 19 also fail on unpatched `62258151`, 17 are test stubs that lack a method our patches call (`_forward_impl`, `_clear_moe_cpu_hot`; same on the old base), and `test_benchmark_tiers_sub_1s` only fails next to other work (it passes alone).
+- **Kernels:** `test_gemv32.py` (Qwen3.8, rows 1 to 32) and the 3.5 bpw half-integer WMMA check pass.
+- **Parity against `ba2aaf4c`'s stored logits:** Muse-Glimmer and Qwen4 pass. NemoChonk misses one of its limits, `code/d4` 95th-percentile KL (`0.0056` against `0.0034`), and does so on every run. Its MoE layers and decode blocks are bit-identical; the difference is upstream's new GatedDeltaNet prefill tiles, and with `EXL3_ROCM_FLA_TUNE=0` and the old QSA prefill tile forced it passes with the old single-sequence decode numbers (forcing the QSA tile alone changes nothing). Both tile sets are equally far from an fp64 reference (`5.51e-03`), and perplexity is unchanged (`1.227` code, `7.25` prose).
+- **Live TabbyAPI `e0a192d8`:** tool call, JSON schema and a clean server log on NemoChonk, Muse-Glimmer and Qwen4; an image request (shapes, colors, exact text) passes on NemoChonk and Muse-Glimmer. NemoChonk takes `19.5` and `17.8 ms` per round, against `19.1` and `18.6 ms` for the old engine on `d6c644d` (sampled text, `95.7`-`101.9` against `99.7`-`102.9 tok/s`), so no change beyond run-to-run noise.
+
+##### Upstream picks on 62258151 (2026-12-24)
+
+Each pick against the same build without it (its own switch, or a second library for the 3 bpw unpack), two runs a side in the order without, with, with, without. Muse-Glimmer 3.5 bpw `128k` + DFlash2 4.0 bpw serving profile (`EXL3_DEC_Q4W=1`, `chunk=1024`) (the December 19 quants) unless noted; both sides write the same stored texts. `0` allocator retries.
+
+**Fused sandwich norms (`0029`, #835), on by default.** Every parity number is identical with it on, off, and on the plain rebase.
+
+| | Without | With | Change |
+|:---|---:|---:|---:|
+| code, tok/s | 89.2 / 88.7 | 89.5 / 89.4 | +0.6% |
+| prose, tok/s | 43.6 / 43.4 | 43.8 / 43.7 | +0.7% |
+| JSON, tok/s | 168.1 / 167.8 | 169.2 / 169.2 | +0.7% |
+| reasoning, tok/s | 93.6 / 93.2 | 94.1 / 94.0 | +0.7% |
+| tool call, tok/s | 122.8 / 122.4 | 123.5 / 123.5 | +0.8% |
+| 2 requests, tok/s | 154.1 / 153.8 | 154.9 / 154.9 | +0.6% |
+| 16-row round, ms | 43.57 / 43.82 | 43.45 / 43.47 | -0.5% |
+| prefill 16k, tok/s | 2,023 / 2,020 | 2,020 / 2,022 | -0.0% |
+
+**3 bpw unpack (`0030`, from #834)**, Muse-Glimmer 3.0 bpw at `128k`. Outputs are bit-identical. Sum over a layer's projections: 4 rows `472 -> 454`, 8 rows `493 -> 473`, 16 rows `560 -> 531 µs`; 1 and 32 rows unchanged. End to end it is barely above noise:
+
+| | Without | With | Change |
+|:---|---:|---:|---:|
+| code, tok/s | 88.0 / 87.4 | 88.2 / 88.0 | +0.5% |
+| prose, tok/s | 43.1 / 42.9 | 43.3 / 43.2 | +0.5% |
+| JSON, tok/s | 165.8 / 165.3 | 166.6 / 166.5 | +0.6% |
+| 16-row round, ms | 42.92 / 43.23 | 42.85 / 42.92 | -0.4% |
+
+**Dropped: batched MoE reconstruct above 128 rows (#791).** Peak VRAM on NemoChonk's default profile fell by about 90 MiB, but long prefill got slower in all three setups:
+
+| | Without | With | Change |
+|:---|---:|---:|---:|
+| NemoChonk `SPLIT=368`, `chunk=2048`, prefill 4k | 1,594 / 1,582 | 1,588 / 1,581 | -0.2% |
+| NemoChonk `SPLIT=368`, `chunk=2048`, prefill 16k | 1,790 / 1,782 | 1,775 / 1,776 | -0.6% |
+| NemoChonk `SPLIT=352`, `chunk=4096`, prefill 4k | 1,966 / 2,012 | 2,027 / 2,036 | +2.1% |
+| NemoChonk `SPLIT=352`, `chunk=4096`, prefill 16k | 2,346 / 2,340 | 2,322 / 2,316 | -1.0% |
+| Qwen4 `SPLIT=128`, prefill 4k | 2,709 / 2,723 | 2,669 / 2,674 | -1.6% |
+| Qwen4 `SPLIT=128`, prefill 16k | 2,927 / 2,940 | 2,884 / 2,910 | -1.2% |
+
+**The two kept picks together (`11e306bf`) against the plain rebase.** The full suite, the NemoChonk and Qwen4 parity runs, and the NemoChonk speed and TabbyAPI runs used a clean build of `232c9bfe`, which also had an opt-in, Python-only DFlash change that was dropped before release; the compiled code is the same. The module, norm, generator, cache and tokenizer tests, Muse-Glimmer parity and the Muse-Glimmer TabbyAPI run were repeated on `11e306bf`.
+
+- Tests: `7,996 passed, 38 failed` without the dropped change's 7, against `7,910 passed, 38 failed` for the rebase (the run above plus 6 replay cases and `test_benchmark_tiers_sub_1s`, which passes alone). The failures are the same 38; all 86 added tests pass. Two tests that need free VRAM or an idle card failed next to other groups and pass alone.
+- Parity at default settings: Muse-Glimmer and Qwen4 pass, and Muse-Glimmer's numbers are the rebase's own (over three runs each, both trees alternate between the same two results in two batched rows). NemoChonk misses the same single limit as the rebase, for the reason given above.
+- NemoChonk speed is unchanged, since no kept pick touches it: code `91.4 / 98.2 -> 95.9 / 97.7 tok/s`, 16k prefill `1,845 / 1,871 -> 1,839 / 1,872 tok/s`.
+- TabbyAPI `e0a192d8`: tool call, JSON schema and a clean log on NemoChonk and Muse-Glimmer.
+
+#### 7c6c5b1f (2026-12-20 to 2026-12-21)
+
+From 2026-12-20 to 2026-12-21 the recipe built ExLlamaV3 `7c6c5b1f` (`dev`, `v1.7.4` + 77 commits: upstream [#713](https://github.com/turboderp-org/exllamav3/pull/713) looped DFlash2 for Inkling, `2d8a9cd6` `EXL3_DFLASH2_HOST_CB=1` default, [#641](https://github.com/turboderp-org/exllamav3/pull/641) adaptive draft reach cut, QSA/DSA hot-token cache, SoloSpec & fused LoRA GEMM, gfx1201 quantizer speedups, loader VRAM accounting fixes, and NemoChonk/MXFP4/NoPE sparse MQA kernels) with the clean 6-commit RDNA4 rebase (`53b2b117`, adding half-integer `1.5/2.5/3.5 bpw mul1` WMMA GEMV and the Muse-Glimmer DFlash2 `pre_scale` fix) and TabbyAPI `main` `993867f` unchanged.
 
 - **Unit & kernel parity (`53b2b117`):** `401 passed, 1 skipped` (4 upstream-pre-existing failures reproduced identically on unpatched `7c6c5b1f`); `test_gemv32.py` passed all 11 integer-bitrate projections (`1..32` rows, up to `4.33×` WMMA vs fallback); `test_half_wmma.py` passed all 5 half-integer `3.5 bpw mul1` projections (`2..32` rows, bit-identical row-tile invariance, up to `4.37×`); `EXL3_DFLASH2_HOST_CB=1` vs `0` matched bit-for-bit (`walk_eq=True`, `-244 MiB` VRAM on Qwen4, `-197 MiB` on Muse-Glimmer-1.5).
 - **A/B & live TabbyAPI `993867f` smoke test:** see [RDNA4 WMMA comparison](#rdna4-wmma-comparison) above (`15.04 s` ready, `14,170.5 MiB` VRAM at 256k Q4 KV, `179.9 tok/s` default `high`, `134.5 tok/s` `medium`).

@@ -71,7 +71,7 @@ The **3.0 bpw** default doubles the context window (256k vs 128k). **3.5 bpw** h
 | Preset selector | `MODEL=glimmer` / default | `MODEL=glimmer35` / `QUANT=3.5` |
 | Total download (with drafter) | 16.3 GB | 18.2 GB |
 | Shared Q4 KV cache / slots | 256k / 2 | 128k / 2 |
-| `chunk_size` | 2,048 | 1,024 |
+| `chunk_size` | 1,024 (2,048 in the benchmarks on this page) | 1,024 |
 | Card VRAM after load (original weights) | 15,102 MiB | 15,150 MiB |
 | Peak card VRAM (original weights, longest needle) | 16,243 MiB (at 248k) | 15,905 MiB (at 124k) |
 | Solo / 2-slot code (original weights, `xhigh`) | 128.2 / 207.5 tok/s | 126.8 / 197.9 tok/s |
@@ -85,7 +85,7 @@ For more than 256k tokens, use the 3.0 bpw full GPU recipe. For higher precision
 
 | Variable | Behavior |
 |:---|:---|
-| `QUANT` | `3.0` (default, 256k, `chunk_size: 2048`) or `3.5` (128k, `chunk_size: 1024`). Container uses `MODEL=glimmer35`. |
+| `QUANT` | `3.0` (default, 256k, `chunk_size: 1024`) or `3.5` (128k, `chunk_size: 1024`). Container uses `MODEL=glimmer35`. |
 | `EXL3_INT8_SLICE_N` | Set to `2048` for 3.5 bpw on the host. The container launcher sets this automatically for `glimmer35`. |
 | `CTX` | `4k`–`1024k`. See the [tested context sizes](#full-gpu-or-headroom) before increasing it. |
 | `BATCH` | Concurrent slots (default `2`). |
@@ -171,7 +171,7 @@ Check how much VRAM your desktop uses before starting. The [headroom recipes](#f
 If your display runs on the same RX 9070 XT, free VRAM in this order (savings vary by compositor):
 
 1. **Lower context first:** `CTX=128k` or `CTX=64k`, then `BATCH=1`.
-2. **Smaller prefill chunks:** keep `chunk_size: 1024` (already the `3.5 bpw` default).
+2. **Smaller prefill chunks:** keep `chunk_size: 1024`, the default for both. At `2048`, 3.0 bpw with 128k context ran out of memory on a 26k prompt with 500 MiB held by other apps, and failed every request after that. At `1024` it passed with 963 MiB held, with 0 failed allocations ([December 19 weights](../notes/measurements.md#next-to-other-apps-december-19-weights)).
 3. **Keep `EXL3_DFLASH2_HOST_CB=1`** (the `setup/env.sh` default — saves `197 MiB` of VRAM at zero accuracy cost).
 4. **Disable DFlash2 only as a last resort:** `DRAFT=none` frees the drafter's VRAM, at the cost of ~3× slower code decode.
 

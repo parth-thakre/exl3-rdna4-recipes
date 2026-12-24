@@ -1,6 +1,6 @@
 # Container
 
-One image serves every profile with RDNA4-patched ExLlamaV3 (`603c31c4`, `v1.7.5`) and TabbyAPI (`d6c644d`).
+One image serves every profile with RDNA4-patched ExLlamaV3 (`62258151`, `v1.7.5` + 53 commits) and TabbyAPI (`e0a192d8`).
 Weights download once to the host and mount read-only. [Jump to launch commands](#run).
 
 | Profile | Selection | Shared context | Drafting |
@@ -16,7 +16,7 @@ Weights download once to the host and mount read-only. [Jump to launch commands]
 - An RX 9070 or RX 9070 XT (`gfx1201`; only the **9070 XT** has been tested).
   - **Qwen4-35B-A3B (default):** at `SPLIT=128` (256k shared, 4 slots), it fits a free card or a light desktop (~1 GB): the server holds 13,738 MiB and the card peaked at 14,790 of 16,304 MiB over a 261k-token sweep, and with 1,000 MiB held it passed a 33k-token needle (`PINNED=1`, card peak 15,968 MiB; `PINNED=0` holds about the same, 13,738 vs 13,750 MiB). Next to a heavier desktop (~1.9 GB), `SPLIT=128` doesn't load; use `SPLIT=144` (303 MiB spare at 33k) or `SPLIT=160` (1,131 MiB spare at 33k, safer for full context). `CTX=1m` (native 1M, `SPLIT=240`, `BATCH=1`, `VISION=0`) peaked at 14,988 MiB (1.28 GiB free) and needs a free card.
   - **Qwen4 host RAM & SSD:** requires **32 GB of system RAM** and models on an **SSD / NVMe**, since the 20.8 GB 8-bit n-gram table streams from disk. On the 32 GB test machine `MemAvailable` fell 11.0–13.1 GB in `PINNED=0` API runs and 13.26 GB (12.35 GiB) over the 261k sweep (0 swap growth); the 1M climb left 6.01 GiB RAM free. `NGRAM_RAM=1` didn't load on 32 GB (48–64 GB estimated, untested).
-  - **NemoChonk-Nano-95B-A7B (`MODEL=nemochonk`):** requires **32 GB of system RAM minimum** (close memory-heavy apps; `24–28.5 GiB` RSS with 368/512 CPU experts and offloaded Pixtral vision — 64 GB RAM gives generous headroom) and a dedicated 16 GB GPU (`14.8–16.1 GiB` peak VRAM, 0 retries at `SPLIT=368` `256k` or `SPLIT=352` `128k`; raise `SPLIT` to `384–400` or lower `CTX` if sharing with a desktop).
+  - **NemoChonk-Nano-95B-A7B (`MODEL=nemochonk`):** requires **32 GB of system RAM minimum** (close memory-heavy apps; about `25.2 GiB` free to load with 368/512 CPU experts and offloaded Pixtral vision, with the token table read from disk — 64 GB RAM gives generous headroom) and a dedicated 16 GB GPU (`14.8–16.1 GiB` peak VRAM, 0 retries at `SPLIT=368` `256k` or `SPLIT=352` `128k`; raise `SPLIT` to `384–400` or lower `CTX` if sharing with a desktop).
   - **Qwen3.8-27B (`MODEL=qwen38`):** 16 GB RAM; 96k fits next to a ~1.9 GB desktop, 128k needs a free card or light desktop (~1 GB).
   - **Inkling 2 Mini (`MODEL=inkling`):** 16 GB RAM; needs a free card at default (128k, 3 slots); next to a light desktop (~1 GB), use `BATCH=1 CTX=64k` or `DRAFT=mtp BATCH=1` (keeps 128k).
   - **Muse-Glimmer-1.5 (`MODEL=glimmer` / `MODEL=glimmer35`):** 16 GB RAM. [Choose `CTX=full` or `CTX=headroom`](../docs/glimmer.md#full-gpu-or-headroom) for a dedicated card or extra free VRAM. Both keep DFlash2, vision and two slots.

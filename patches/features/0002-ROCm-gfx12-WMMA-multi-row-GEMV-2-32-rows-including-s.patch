@@ -1,7 +1,7 @@
-From 7a02dc43a110e3dd8233c3ddd231b375a2c6c706 Mon Sep 17 00:00:00 2001
+From dbe8409b8a750b57729281442cda184dc95e02f3 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 00:47:39 +0530
-Subject: [PATCH 02/28] ROCm: gfx12 WMMA multi-row GEMV (2-32 rows, including
+Subject: [PATCH 02/30] ROCm: gfx12 WMMA multi-row GEMV (2-32 rows, including
  sliced mode)
 
 Add gfx12 WMMA multi-row GEMV kernels (EXL3_GEMV_WMMA=1) supporting 2-32 rows
@@ -14,7 +14,7 @@ raising EXL3_GEMV_MAX_M default ceiling to 32 rows for batched speculative verif
  3 files changed, 432 insertions(+), 10 deletions(-)
 
 diff --git a/exllamav3/exllamav3_ext/quant/exl3_gemm.cu b/exllamav3/exllamav3_ext/quant/exl3_gemm.cu
-index 3d05d9e9..9079d85d 100644
+index a2cc76bc..3895ceb1 100644
 --- a/exllamav3/exllamav3_ext/quant/exl3_gemm.cu
 +++ b/exllamav3/exllamav3_ext/quant/exl3_gemm.cu
 @@ -231,9 +231,9 @@ int exl3_gemm_gr
@@ -29,7 +29,7 @@ index 3d05d9e9..9079d85d 100644
          && (!half_k || exl3_rocm_half_gemv_enabled()))
      {
          if (exl3_gemv_multirow_try_launch
-@@ -735,8 +735,8 @@ int exl3_mgemm_gr
+@@ -985,8 +985,8 @@ int exl3_mgemm_gr
  
  #if defined(USE_ROCM)
      // RDNA: the plain-launch multi-matrix GEMVs (rocm/quant/exl3_gemv_multirow_rdna.cu, exl3_mgemv_rdna.cu)
@@ -41,7 +41,7 @@ index 3d05d9e9..9079d85d 100644
      {
          if (exl3_mgemv_multirow_try_launch
 diff --git a/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_multirow_rdna.cu b/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_multirow_rdna.cu
-index 1caf94f6..4b0cf00e 100644
+index b3533611..0b2aecd4 100644
 --- a/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_multirow_rdna.cu
 +++ b/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_multirow_rdna.cu
 @@ -68,13 +68,15 @@

@@ -1,7 +1,7 @@
-From 2fa391dd8adfb8a956a68e58ca961061bb5eb9b2 Mon Sep 17 00:00:00 2001
+From 4e9cec53852edb37e01037712aa42681769308dd Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 17:43:04 +0530
-Subject: [PATCH 03/28] ROCm: enable half-integer bitrates (1.5/2.5/3.5 bpw
+Subject: [PATCH 03/30] ROCm: enable half-integer bitrates (1.5/2.5/3.5 bpw
  mul1) in gfx12 WMMA multi-row GEMV
 
 ---
@@ -9,7 +9,7 @@ Subject: [PATCH 03/28] ROCm: enable half-integer bitrates (1.5/2.5/3.5 bpw
  1 file changed, 9 insertions(+), 6 deletions(-)
 
 diff --git a/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_multirow_rdna.cu b/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_multirow_rdna.cu
-index 4b0cf00e..9fa5412a 100644
+index 0b2aecd4..206932cc 100644
 --- a/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_multirow_rdna.cu
 +++ b/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_multirow_rdna.cu
 @@ -1569,6 +1569,9 @@ static inline int exl3_gemv_mr_warps(int size_k, int n_tiles, int bszm)

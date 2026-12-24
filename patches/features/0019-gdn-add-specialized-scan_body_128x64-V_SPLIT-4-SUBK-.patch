@@ -1,7 +1,7 @@
-From 80b48d7d0dcbf7bce3c05f69674c3c98cfd16baa Mon Sep 17 00:00:00 2001
+From 8aed5865e7cb3ac822d12d30e7d0d6f04089a6ca Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 04:38:38 +0530
-Subject: [PATCH 19/28] gdn: add specialized scan_body_128x64 (V_SPLIT=4,
+Subject: [PATCH 19/30] gdn: add specialized scan_body_128x64 (V_SPLIT=4,
  SUBK=8) for GDP 128x64
 
 NemoChonk 32 GDP layers (Dk=128, Dv=64, Nv=24, P=3, fp16 state) previously
@@ -15,12 +15,12 @@ intra-warp pair reduction, and exact fast skips on q==0 / g==0 / SCAN_REPLAY):
 - fp16 bs1 tok=6 (18 steps): 48.2 -> 18.4 us/layer (2.62x faster, -953 us x32)
 - fp16 now beats fp32 (6.4 vs 6.6 us); also wired into batched_scan_replay.
 ---
- exllamav3/exllamav3_ext/gdn.cu                | 238 +++++++++++++++++-
- .../recurrent/test_gated_delta_rule.py        |   2 +
- 2 files changed, 238 insertions(+), 2 deletions(-)
+ exllamav3/exllamav3_ext/gdn.cu                | 240 +++++++++++++++++-
+ .../recurrent/test_gated_delta_rule.py        |   3 +
+ 2 files changed, 240 insertions(+), 3 deletions(-)
 
 diff --git a/exllamav3/exllamav3_ext/gdn.cu b/exllamav3/exllamav3_ext/gdn.cu
-index 93cadebc..82b596d6 100644
+index 63f1856c..d89961a3 100644
 --- a/exllamav3/exllamav3_ext/gdn.cu
 +++ b/exllamav3/exllamav3_ext/gdn.cu
 @@ -941,6 +941,160 @@ __device__ __forceinline__ void scan_body_128
@@ -309,21 +309,30 @@ index 93cadebc..82b596d6 100644
      #undef LAUNCH_RULE_128
      #undef LAUNCH_RULE
      #undef LAUNCH_RULE_T
-@@ -3034,9 +3255,12 @@ void batched_scan_replay
+@@ -3032,7 +3253,9 @@ void batched_scan_replay
+     bool mamba2 = kind == 1;
+     bool channelwise = kind == 2;
      float scale = 1.0f / sqrtf(k_head_dim);
-     // One job per block.x; the batch rows of a single sequence replay serially per layer, so the
-     // v-split that keeps bsz = 1 passes occupied applies here as well
--    int v_split = (!mamba2 && k_head_dim <= 128 && v_head_dim == 128 && num_v_heads <= 64) ? 4 : 1;
+-    bool can_v_split = !mamba2 && k_head_dim <= 128 && v_head_dim == 128;
++    // The specialized 128x64 kernel only exists 4-way split (16 x 8 threads per block, no idle lanes)
 +    const bool use_128x64 = !mamba2 && !channelwise && k_head_dim == 128 && v_head_dim == 64;
-+    int v_split = use_128x64 ? 4 :
-+                  ((!mamba2 && k_head_dim <= 128 && v_head_dim == 128 && num_v_heads <= 64) ? 4 : 1);
-     dim3 threads(MAX(k_head_dim, v_head_dim / v_split), SUBK);
-     dim3 threads_128(128 / v_split, SUBK);
-+    dim3 threads_128x64(64 / v_split, 8);
++    const bool can_v_split = !mamba2 && k_head_dim <= 128 && v_head_dim == 128;
  
      for (size_t base = 0; base < jobs.size(); base += REPLAY_MAX_JOBS)
      {
-@@ -3063,6 +3287,11 @@ void batched_scan_replay
+@@ -3040,9 +3263,10 @@ void batched_scan_replay
+         // One job per block.x. V-split only when this launch would otherwise have <= 64 blocks
+         // (matching the forward bsz == 1 threshold); saturated multi-layer launches run unsplit
+         // at a quarter of the blocks and Q/K traffic
+-        int v_split = (can_v_split && (int64_t) n * num_v_heads <= 64) ? 4 : 1;
++        int v_split = (use_128x64 || (can_v_split && (int64_t) n * num_v_heads <= 64)) ? 4 : 1;
+         dim3 threads(MAX(k_head_dim, v_head_dim / v_split), SUBK);
+         dim3 threads_128(128 / v_split, SUBK);
++        dim3 threads_128x64(64 / v_split, 8);
+ 
+         ScanReplayJobBatch batch;
+         batch.num_jobs = n;
+@@ -3066,6 +3290,11 @@ void batched_scan_replay
              if (state_half) scan_replay_kernel_128<__VA_ARGS__, __half><<<blocks, threads_128, 0, stream>>>(batch, num_k_heads, num_v_heads, scale); \
              else            scan_replay_kernel_128<__VA_ARGS__, float><<<blocks, threads_128, 0, stream>>>(batch, num_k_heads, num_v_heads, scale);  \
          }
@@ -335,7 +344,7 @@ index 93cadebc..82b596d6 100644
          if (channelwise)
          {
              if (v_split == 4) LAUNCH_REPLAY_128(4, true)
-@@ -3079,6 +3308,10 @@ void batched_scan_replay
+@@ -3082,6 +3311,10 @@ void batched_scan_replay
              if (v_split == 4) LAUNCH_REPLAY_128(4, false)
              else              LAUNCH_REPLAY_128(1, false)
          }
@@ -346,7 +355,7 @@ index 93cadebc..82b596d6 100644
          else if (threads.x <= 128)
          {
              if (v_split == 4) LAUNCH_REPLAY(128, 4, false)
-@@ -3088,6 +3321,7 @@ void batched_scan_replay
+@@ -3091,6 +3324,7 @@ void batched_scan_replay
          else TORCH_CHECK(false, "Max head dim exceeded");
          #undef LAUNCH_REPLAY
          #undef LAUNCH_REPLAY_128
@@ -355,10 +364,18 @@ index 93cadebc..82b596d6 100644
      }
  }
 diff --git a/tests/kernels/recurrent/test_gated_delta_rule.py b/tests/kernels/recurrent/test_gated_delta_rule.py
-index 51722264..429d1237 100644
+index 8c3ddf3d..bc18d20f 100644
 --- a/tests/kernels/recurrent/test_gated_delta_rule.py
 +++ b/tests/kernels/recurrent/test_gated_delta_rule.py
-@@ -361,6 +361,7 @@ def test_chunk_gated_delta_rule_matches_torch(
+@@ -239,6 +239,7 @@ def test_cuda_recurrent_gated_delta_rule_matches_torch(
+         (1, 65, 2, 8, 128, 128),     # 128 kernel, a long (suffix-match class) pass
+         (2, 9, 2, 4, 256, 256),      # generic, wide
+         (1, 5, 16, 48, 128, 128),    # 128 kernel at production size, where a lone job is v-split and a batch is not
++        (1, 9, 8, 24, 128, 64),      # 128x64 kernel, always 4-way split
+     ],
+ )
+ @pytest.mark.parametrize("layers", [1, 3, 50])
+@@ -365,6 +366,7 @@ def test_chunk_gated_delta_rule_matches_torch(
      "bsz,seqlen,num_k_heads,num_v_heads,k_head_dim,v_head_dim",
      [
          (2, 9, 2, 4, 64, 64),        # generic kernel
@@ -366,7 +383,7 @@ index 51722264..429d1237 100644
          (2, 9, 4, 8, 128, 128),      # 128 kernel
          (1, 9, 2, 4, 256, 256),      # generic, wide
      ],
-@@ -394,6 +395,7 @@ EMPTY_RULE_CASES = [
+@@ -398,6 +400,7 @@ EMPTY_RULE_CASES = [
      (2, 0, 2, 4, 32, 32, False, False, False, None),
      (2, 0, 2, 4, 32, 32, True, True, False, None),
      (1, 0, 2, 4, 128, 128, False, True, False, None),          # the 128x128 kernel (v_split 4 at bsz 1)
