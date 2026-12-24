@@ -1,0 +1,174 @@
+// Loaded exclusively by ?demo=1. All changes live in memory until reload.
+const system = {
+  onboarding_complete: false,
+  gpu: {found:true, supported:true, name:'Radeon RX 9070 XT', gfx:'gfx1201', vram_total_mib:16304, vram_free_mib:16247, held_mib:57},
+  ram: {class_gb:32, total_gib:30.2}, cpu: {name:'Ryzen 7 9700X', simd:'avx512-vbmi'},
+  storage: {models_dir:'/home/demo/Models', kind:'ssd', writable:true, free_gb:412},
+  engine: {ready:true, selected:'Podman'}, blockers: [],
+  recommendation: {profile_id:'nemochonk-256k', fit:'tight', reasons:['Flagship 95B quality on 32 GB RAM', 'Zero retries at 256k']}
+};
+const default_mode = system.gpu.held_mib >= 200 ? 'desktop' : 'full_gpu';
+function recipe(k, slots, fit, note, env = {CTX:k + 'k'}) {
+  return {context:k * 1024 - 256, slots, fit, note, env, fit_reason:fit === 'good' ? null : note};
+}
+const models = [
+  ['nemochonk-256k', 'NemoChonk 95B', 34.1, 117.4,
+    recipe(256, 2, 'tight', '400 experts per layer in RAM to leave desktop headroom.', {SPLIT:'400'}),
+    recipe(256, 2, 'tight', '368 experts per layer in RAM. Close other apps first.', {SPLIT:'368'})],
+  ['glimmer-256k', 'Muse-Glimmer 1.5', 16.3, 128.2,
+    recipe(128, 2, 'tight', 'Shorter context to leave room for the desktop.'),
+    recipe(256, 2, 'tight', 'Fills the card at full context.')],
+  ['glimmer-128k', 'Muse-Glimmer 1.5 · 3.5bpw', 17.9, 126.8,
+    recipe(64, 2, 'tight', 'Shorter context to leave room for higher precision weights.'),
+    recipe(128, 2, 'good', 'Full context with higher precision weights.')],
+  ['qwen38-96k', 'Qwen3.8 27B', 14.3, 162.3,
+    recipe(96, 3, 'good', 'Leaves room for a busy desktop.'),
+    recipe(128, 3, 'good', 'Longer context on a free card.')],
+  ['inkling-128k', 'Inkling 2 Mini', 13.3, 152.5,
+    recipe(128, 1, 'tight', 'MTP drafting with one request at a time.', {BATCH:'1', DRAFT:'mtp'}),
+    recipe(128, 3, 'good', 'DFlash2 drafting with up to three requests at once.', {BATCH:'3', DRAFT:'dflash2'})],
+  ['qwen4-256k', 'Qwen4 35B', 39.6, 162,
+    recipe(256, 4, 'good', '160 experts per layer in RAM to leave desktop headroom.', {SPLIT:'160'}),
+    recipe(256, 4, 'good', '128 experts per layer in RAM on a free card.', {SPLIT:'128'})],
+  ['qwen4-1m', 'Qwen4 35B · 1M', 39.6, 98.2,
+    recipe(1024, 1, 'none', '1M context requires Full GPU and a free card.', {}),
+    recipe(1024, 1, 'good', '1M context for a single request on a free card.', {CTX:'1m', SPLIT:'240'})]
+].map(([id,name,download_gb,speed_tps,desktop,full_gpu]) => ({
+  id,name,download_gb,speed_tps,vision:id !== 'qwen4-1m',tools:true,downloaded:false,
+  ...(default_mode === 'desktop' ? desktop : full_gpu), modes:{desktop,full_gpu}
+}));
+let active = {state:'stopped'};
+const search = {id:'searxng', name:'SearXNG', state:'not_installed', owned:false, actions:['install']};
+const apps = [
+  {id:'open-webui', name:'Open WebUI', state:'running', owned:true, share:'off',
+    wired:{model:true, executor:false, search:'off'}, actions:['open','stop','configure'], url:'http://127.0.0.1:3080',
+    credentials_once:{email:'demo@localhost.test', password:'demo-only-password'}},
+  {id:'executor', name:'Executor.sh', state:'running', owned:true, actions:['open','stop'], url:'http://127.0.0.1:4312',
+    commands:[{label:'Connect Claude Code', command:'claude mcp add --scope user executor -- /home/demo/.local/bin/executor mcp'}]},
+  search,
+  {id:'hermes', name:'Hermes Agent', state:'installed', owned:true, actions:['configure'],
+    wired:{model:true, mode:'default', executor:false, search:'off'}},
+  {id:'openclaw', name:'OpenClaw', state:'external', owned:false, actions:['configure'],
+    wired:{model:true, mode:'add', executor:true, search:'off'}}
+];
+function runSearch() {
+  Object.assign(search, {state:'running', owned:true, actions:['open','stop'], url:'http://127.0.0.1:8080', notice:null});
+}
+const tasks = [];
+const report = {report_id:'demo',checks:[
+  {title:'GPU and driver',status:'pass'}, {title:'Container engine',status:'pass'},
+  {title:'Kernel logs',status:'skip',detail:'This account cannot read the kernel log.'}
+]};
+let tick = 0;
+function usage() {
+  const model = models.find(m => m.id === active.id);
+  const state = !model ? 'off' : tick % 18 < 10 ? 'generating' : tick % 18 < 15 ? 'idle' : 'reading';
+  const base = model?.speed_tps || 126;
+  return {model,state, speed:{now_tps:base + 2.4 * Math.sin(Math.max(0, tick - 3)), last_tps:model ? base - 2 : null, prefill_pct:42},
+    hour:{tokens:48210,requests:23,generated:31200,read:17010,buckets:[1100,2800,1200,5400,3300,1800,8100,6900,4210,7700,2100,3600]},
+    server:{on_s:model ? 15120 + tick : 0, active_pct:model ? 18.4 : 0, observed_pct:100},
+    gpu:{vram_used_mib:model ? 14790 : 57,vram_total_mib:16304,temp_c:model ? 71 : 41}};
+}
+const backups = new Map();
+export async function request(path, body) {
+  const [area,id,action] = path.split('?')[0].split('/');
+  if (!body) {
+    if (area === 'system' && id === 'folders') {
+      const folder = new URLSearchParams(path.split("?")[1]).get("path") || "/";
+      return {path:folder,parent:folder === '/' ? null : folder.slice(0,folder.lastIndexOf('/')) || '/', free_gb:412,kind:'ssd',writable:folder !== '/',
+        entries:['Models','Downloads'].map(name => ({name,path:folder.replace(/\/$/,'') + '/' + name}))};
+    }
+    if (area === 'diagnostics') return 'EXL3 demo · GPU ready · Container engine ready · Kernel logs skipped';
+    if (action === 'logs') return {lines:['Checking requirements','Running in demo mode']};
+    return structuredClone({'system/auth':{writable:true}, 'system/detect':system, models:{active,models,default_mode}, apps:{apps},
+      jobs:{jobs:tasks}, 'usage/bar':usage()}[path.split('?')[0]]);
+  }
+  if (area === 'system') {
+    if (id === 'storage') system.storage.models_dir = body.models_dir;
+    else system.onboarding_complete = true;
+  }
+  if (area === 'diagnostics') return report;
+  if (area === 'jobs') tasks.find(t => t.id === id).state = 'cancelled';
+  if (area === 'apps') {
+    const app = apps.find(a => a.id === id);
+    const web = id === 'open-webui';
+    if (action === 'acknowledge') delete app.credentials_once;
+    else if (action === 'configure') {
+      const before = {...app.wired, share:app.share};
+      const {confirm, share, ...settings} = body;
+      if (settings.search === 'unchanged') delete settings.search;
+      const after = {...settings, share};
+      const changes = Object.keys(after).filter(key => before[key] !== after[key])
+        .map(key => ({target:app.name,key,from:before[key],to:after[key]}));
+      const startSearch = settings.search === 'searxng' && search.state !== 'running';
+      if (startSearch) changes.unshift({target:'SearXNG',key:'Companion copy',from:search.owned ? 'Stopped' : 'Not installed',to:'Running'});
+      if (web && app.notice && !changes.length) changes.push({target:app.name,key:'Connection',from:'Needs attention',to:'Check again'});
+      if (path.includes('dry_run')) return {backup:!web, changes};
+      if (share === 'lan' && app.share !== 'lan' && !confirm.includes('lan_http_warning')) {
+        throw Object.assign(new Error('Anyone on your network can reach the sign-in page. HTTP is unencrypted, so others could read passwords and chats. You may need to open port 3080 in your firewall. Tailscale is safer.'),
+          {status:409,code:'needs_confirm',confirm_code:'lan_http_warning',action:{label:'Share anyway'}});
+      }
+      if (startSearch) runSearch();
+      if (web) {
+        app.share = share;
+        app.share_url = {lan:'http://192.168.1.20:3080', tailscale:'https://demo.example.test'}[share];
+        app.state = 'running';
+        app.notice = null;
+      } else {
+        backups.set(id, structuredClone(app.wired));
+        app.actions = ['configure','undo'];
+      }
+      Object.assign(app.wired, settings);
+    } else if (action === 'undo') {
+      app.wired = backups.get(id);
+      app.actions = ['configure'];
+    } else if (id === 'searxng' && action !== 'stop') runSearch();
+    else {
+      app.state = action === 'stop' ? 'stopped' : 'running';
+      app.actions = action === 'stop' ? ['start'] : web ? ['open','stop','configure'] : ['open','stop'];
+    }
+  }
+  if (area === 'models') {
+    if (id === 'stop') active = {state:'stopped'};
+    else {
+      const m = models.find(m => m.id === id);
+      const confirmation = !m.downloaded ? 'large_download' : active.id ? 'replace_running' : null;
+      if (action === 'start' && confirmation && !body.confirm.includes(confirmation)) {
+        throw Object.assign(new Error(m.downloaded ? 'The current model will stop.' : 'Download ' + m.download_gb + ' GB to ' + system.storage.models_dir + '?'),
+          {status:409,code:'needs_confirm',confirm_code:confirmation});
+      }
+      const job_id = String(tasks.length + 1);
+      tasks.push({id:job_id,target:id,kind:action + '_model',mode:body.mode,state:'queued'});
+      return {job_id};
+    }
+  }
+  return {};
+}
+export function subscribe(path, handlers) {
+  if (path === 'stream') {
+    const timer = setInterval(() => { tick++; handlers.bar(usage()); }, 1000);
+    return () => clearInterval(timer);
+  }
+  const job = tasks.find(t => t.id === path.split('/')[1]);
+  const m = models.find(item => item.id === job.target);
+  let step = m.downloaded ? 9 : 0;
+  const timer = setInterval(() => {
+    if (job.state === 'cancelled') return handlers.done(job);
+    job.state = 'running';
+    job.phase = step < 2 ? 'pulling_image' : step < 9 ? 'downloading_model' : 'loading_model';
+    job.total_bytes = job.phase === 'downloading_model' ? m.download_gb * 1e9 : null;
+    job.done_bytes = job.total_bytes ? job.total_bytes * (step-2) / 6 : null;
+    job.bytes_per_s = 85000000;
+    job.eta_s = (job.total_bytes - job.done_bytes) / job.bytes_per_s;
+    if (++step <= (job.kind === 'start_model' ? 11 : 9)) return handlers.progress({...job});
+    job.state = 'succeeded';
+    m.downloaded = true;
+    if (m.id.startsWith('qwen4')) models.filter(item => item.id.startsWith('qwen4')).forEach(item => item.downloaded = true);
+    if (job.kind === 'start_model') {
+      active = {state:'ready',id:m.id,mode:job.mode,context:m.modes[job.mode].context};
+      tick = 0;
+    }
+    handlers.done({...job});
+  }, 600);
+  return () => clearInterval(timer);
+}

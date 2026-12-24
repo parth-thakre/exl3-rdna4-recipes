@@ -13,6 +13,7 @@
 #   MODEL=inkling container/run.sh    Inkling 2 Mini instead (~13.3 GB, 16 GB RAM, 128k context; CTX works the same)
 #   MODEL=glimmer container/run.sh    Muse-Glimmer-1.5-30B 3.0 bpw instead (~16.3 GB, 16 GB RAM, 256k, 2 slots; alias:
 #                                     MODEL=glimmer30); MODEL=glimmer35 for 3.5 bpw (~17.9 GB, 128k, higher precision)
+#   container/run.sh download         only download the image and the selected model; nothing is started or replaced
 #   container/run.sh logs             follow the server log
 #   container/run.sh stop
 #
@@ -73,8 +74,9 @@ fi
 case ${1:-serve} in
     logs) exec "$CT" logs -f "$NAME" ;;
     stop) exec "$CT" rm -f "$NAME" ;;
-    serve) ;;
-    *) die "usage: $0 [serve|logs|stop]" ;;
+    serve) serving=true ;;
+    download) serving=false ;;
+    *) die "usage: $0 [serve|download|logs|stop]" ;;
 esac
 
 # Every setting is checked here, before anything is pulled, downloaded or replaced: a typo must never take down a
@@ -152,17 +154,21 @@ elif [ "$MODEL" = nemochonk ]; then
 elif [ "$MODEL" = glimmer ] || [ "$MODEL" = glimmer35 ]; then
     model_args=(${VISION:+-e "VISION=$VISION"})
 fi
-command -v curl >/dev/null || die "needs curl (to check when the server is up)"
+render=
+if $serving; then
+    command -v curl >/dev/null || die "needs curl (to check when the server is up)"
 
-# The GPU: /dev/kfd (ROCm compute) and the render nodes, from the amdgpu kernel driver
-[ -e /dev/kfd ] || die "/dev/kfd is missing: the amdgpu driver isn't loaded (is the RX 9070 XT installed and the kernel recent enough?)"
-render=$(ls /dev/dri/renderD* 2>/dev/null | head -1) || true
-[ -n "$render" ] || die "no /dev/dri/renderD* node"
-source "$ROOT/setup/gpu_check.sh"
-gpu_stock_warning run.sh || exit 1
+    # The GPU: /dev/kfd (ROCm compute) and the render nodes, from the amdgpu kernel driver
+    [ -e /dev/kfd ] || die "/dev/kfd is missing: the amdgpu driver isn't loaded (is the RX 9070 XT installed and the kernel recent enough?)"
+    render=$(ls /dev/dri/renderD* 2>/dev/null | head -1) || true
+    [ -n "$render" ] || die "no /dev/dri/renderD* node"
+    source "$ROOT/setup/gpu_check.sh"
+    gpu_stock_warning run.sh || exit 1
+fi
 
 # need_own_access: rootless runtimes pass your own groups through, so you need access to the devices yourself
 need_own_access() {
+    $serving || return 0
     local d groups=""
     for d in /dev/kfd "$render"; do
         if [ ! -r "$d" ] || [ ! -w "$d" ]; then groups="$groups $(stat -c %G "$d")"; fi
@@ -176,17 +182,19 @@ gpu_args=(--device /dev/kfd --device /dev/dri)
 # ROCm numbers the GPUs in the kernel's KFD order, which can put an AMD CPU's integrated GPU first; pin the container to
 # the RDNA4 card (gfx1200 / gfx1201; the image is built for gfx1201) by its UUID. The container still needs every render node: ROCm finds no GPU
 # at all when one in the topology has none.
-for p in /sys/class/kfd/kfd/topology/nodes/*/properties; do
-    [[ $(awk '$1 == "gfx_target_version" {print $2}' "$p") =~ ^12000[01]$ ]] || continue
-    u=$(awk '$1 == "unique_id" {print $2}' "$p")
-    [[ $u =~ ^[0-9]+$ && $u != 0 ]] && gpu_args+=(-e "ROCR_VISIBLE_DEVICES=$(printf 'GPU-%016x' "$u")")
-    break
-done
+if $serving; then  # a download needs no GPU, and without the driver there is nothing to read here
+    for p in /sys/class/kfd/kfd/topology/nodes/*/properties; do
+        [[ $(awk '$1 == "gfx_target_version" {print $2}' "$p") =~ ^12000[01]$ ]] || continue
+        u=$(awk '$1 == "unique_id" {print $2}' "$p")
+        [[ $u =~ ^[0-9]+$ && $u != 0 ]] && gpu_args+=(-e "ROCR_VISIBLE_DEVICES=$(printf 'GPU-%016x' "$u")")
+        break
+    done
+fi
 user_args=()
 if [ "$CT" = podman ]; then
     need_own_access
     # keep-groups (your groups inside the container) needs the crun runtime
-    [ "$(podman info --format '{{.Host.OCIRuntime.Name}}' 2>/dev/null)" = crun ] ||
+    ! $serving || [ "$(podman info --format '{{.Host.OCIRuntime.Name}}' 2>/dev/null)" = crun ] ||
         die "Podman's runtime isn't crun, which passing your groups to the container needs (Arch: sudo pacman -S crun)"
     gpu_args+=(--group-add keep-groups --security-opt label=disable)
     user_args=(--security-opt label=disable)    # rootless Podman maps its root to you, so files in MODELS stay yours
@@ -200,13 +208,24 @@ else
     else
         # Rootful Docker: run as you (files in MODELS stay yours) with the devices' groups
         user_args=(--user "$(id -u):$(id -g)")
-        gpu_args+=(--group-add "$(stat -c %g /dev/kfd)" --group-add "$(stat -c %g "$render")")
+        if $serving; then gpu_args+=(--group-add "$(stat -c %g /dev/kfd)" --group-add "$(stat -c %g "$render")"); fi
     fi
 fi
 
 # Models: downloaded once with the image's own hf CLI into a directory you own. setup/download_models.sh leaves a
 # .download-complete marker only after a model is fully downloaded; an interrupted download resumes.
 mkdir -p "$MODELS" || die "can't create $MODELS"
+# Downloads run in a container with a fixed name, so one can be stopped (it resumes on the next run) and two can't
+# write the same files. COMPANION_JOB is EXL3 Companion's task ID: by that label it finds, and stops, only its own.
+DOWNLOAD_NAME=$NAME-download
+download() {
+    if "$CT" ps -q -f name="^$DOWNLOAD_NAME\$" | grep -q .; then
+        die "a download is already running; wait for it, or stop it with: $CT stop $DOWNLOAD_NAME"
+    fi
+    "$CT" rm -f "$DOWNLOAD_NAME" >/dev/null 2>&1 || true
+    "$CT" run --rm --name "$DOWNLOAD_NAME" --label io.exl3.companion=1 \
+        ${COMPANION_JOB:+--label "io.exl3.companion.job=$COMPANION_JOB"} "${user_args[@]}" -v "$MODELS:/models" "$IMAGE" download "$1"
+}
 # The draft lives in draft/ (so the API lists only the main model); move one downloaded before that
 if [ -d "$MODELS/Qwen3.8-27B-DFlash2-EXL3-3.0bpw" ] && [ ! -e "$MODELS/draft/Qwen3.8-27B-DFlash2-EXL3-3.0bpw" ]; then
     mkdir -p "$MODELS/draft" && mv "$MODELS/Qwen3.8-27B-DFlash2-EXL3-3.0bpw" "$MODELS/draft/" || die "can't move the draft into $MODELS/draft"
@@ -257,7 +276,7 @@ if [ "$MODEL" = inkling ]; then
     if [ ! -f "$MODELS/Inkling-2-Mini-EXL3-3.6bpw/.download-complete" ] ||
        [ ! -f "$MODELS/draft/Inkling-2-Mini-DFlash2-EXL3-8.0bpw/.download-complete" ]; then
         echo "downloading Inkling 2 Mini and its drafter into $MODELS (about 13.3 GB)"
-        "$CT" run --rm "${user_args[@]}" -v "$MODELS:/models" "$IMAGE" download inkling || die "the model download failed (rerun to resume)"
+        download inkling || die "the model download failed (rerun to resume)"
     fi
 elif [ "$MODEL" = qwen4 ]; then
     # Images published before Qwen4 support refuse MODEL=qwen4, or (before 2026-12-03) ignore it and download and serve
@@ -312,7 +331,7 @@ elif [ "$MODEL" = qwen4 ]; then
             echo "warning: ${free_gb} GB free in $MODELS; the Qwen4 download is about ${dl_size} GB (less if a previous one is resumed)" >&2
         fi
         echo "downloading $dl_desc into $MODELS (about ${dl_size} GB)"
-        "$CT" run --rm "${user_args[@]}" -v "$MODELS:/models" "$IMAGE" download "$dl_target" || die "the model download failed (rerun to resume)"
+        download "$dl_target" || die "the model download failed (rerun to resume)"
     fi
 elif [ "$MODEL" = glimmer ] || [ "$MODEL" = glimmer35 ]; then
     # Images published before Muse-Glimmer support refuse MODEL=glimmer and can't download it. Pull once if the local
@@ -352,7 +371,7 @@ elif [ "$MODEL" = glimmer ] || [ "$MODEL" = glimmer35 ]; then
             dl_target=$dl_target-main dl_size=$main_size dl_desc="Muse-Glimmer-1.5-30B $gl_bpw bpw"
         fi
         echo "downloading $dl_desc into $MODELS (about ${dl_size} GB)"
-        "$CT" run --rm "${user_args[@]}" -v "$MODELS:/models" "$IMAGE" download "$dl_target" || die "the model download failed (rerun to resume)"
+        download "$dl_target" || die "the model download failed (rerun to resume)"
     fi
 elif [ "$MODEL" = nemochonk ]; then
     has_nemochonk() {
@@ -381,14 +400,14 @@ elif [ "$MODEL" = nemochonk ]; then
             echo "warning: ${free_gb} GB free in $MODELS; the NemoChonk download is about 34.1 GB / 31.8 GiB (less if resuming)" >&2
         fi
         echo "downloading NemoChonk-Nano-95B-A7B EXL3 SC2.60bpw into $MODELS (about 34.1 GB / 31.8 GiB)"
-        "$CT" run --rm "${user_args[@]}" -v "$MODELS:/models" "$IMAGE" download nemochonk || die "the model download failed (rerun to resume)"
+        download nemochonk || die "the model download failed (rerun to resume)"
     fi
     if [ "${DRAFT:-}" = dflash2-bf16 ]; then
         ncd=$MODELS/draft/NemoChonk-Nano-95B-A7B-DFlash2-bf16
         if ! grep -qF TensorFold/NemoChonk-Nano-95B-A7B-DFlash2@58774b4a72a121a0ed1dfdb33de1504649b11a3f "$ncd/.download-complete" 2>/dev/null ||
            [ ! -f "$ncd/config.json" ]; then
             echo "downloading NemoChonk BF16 DFlash2 drafter into $MODELS/draft (about 1.84 GB)"
-            "$CT" run --rm "${user_args[@]}" -v "$MODELS:/models" "$IMAGE" download nemochonk-draft || die "the drafter download failed (rerun to resume)"
+            download nemochonk-draft || die "the drafter download failed (rerun to resume)"
         fi
     elif [ "${DRAFT:-}" = dflash2 ]; then
         [ -f "$MODELS/draft/NemoChonk-Nano-95B-A7B-DFlash2-EXL3-4.0bpw/config.json" ] ||
@@ -397,7 +416,12 @@ elif [ "$MODEL" = nemochonk ]; then
 elif [ ! -f "$MODELS/Qwen3.8-27B-EXL3-SC3.0bpw-H4/.download-complete" ] ||
      [ ! -f "$MODELS/draft/Qwen3.8-27B-DFlash2-EXL3-3.0bpw/.download-complete" ]; then
     echo "downloading Qwen3.8-27B and its drafter into $MODELS (about 14.3 GB)"
-    "$CT" run --rm "${user_args[@]}" -v "$MODELS:/models" "$IMAGE" download qwen || die "the model download failed (rerun to resume)"
+    download qwen || die "the model download failed (rerun to resume)"
+fi
+
+if ! $serving; then
+    echo "downloaded: $MODEL_RAW is ready in $MODELS"
+    exit 0
 fi
 
 # Your EXL3_* settings and ROCm debug variables; not EXL3_MODELS (the image's /models) or EXL3_TREE (a host path)

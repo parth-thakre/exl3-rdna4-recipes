@@ -27,6 +27,8 @@ jobs:
           python3 dashboard/scripts/validate_data.py
           python3 dashboard/scripts/contract_test.py
           python3 serve/test_tabby_telemetry.py
+      - name: Companion
+        run: python3 serve/test_controller.py
       - name: Links and configs
         run: |
           python3 -m venv "$RUNNER_TEMP/venv" && "$RUNNER_TEMP/venv/bin/pip" install -q PyYAML==6.0.3
