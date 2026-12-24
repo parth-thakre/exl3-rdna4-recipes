@@ -131,8 +131,8 @@ qwen4_draft() {
 }
 glimmer() {
     # Honkware's EXL3 quants of meta-models/Muse-Glimmer-1.5-30B (Apache-2.0; mul1 codebook, 6-bit vision
-    # tower, 6-bit head at 3.0 bpw and 8-bit at 3.5 bpw). To switch quants, give the folder a new name so shards never mix, then
-    # change model_name in serve/config.glimmer.yml and container/config.glimmer.yml (or QUANT=3.5 in
+    # tower, 6-bit head at 3.0 bpw and 8-bit at 3.5 bpw). For a different shard layout, use a new folder to avoid mixing
+    # shards. Update model_name in serve/config.glimmer.yml and container/config.glimmer.yml (or QUANT=3.5 in
     # serve/run_tabby_glimmer.sh) and the folders and revisions container/run.sh and container/entrypoint.sh check.
     fetch Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw 43024710a25b9aafbe4f226686bf0855ae89421f \
         "$MODELS_DIR/Muse-Glimmer-1.5-30B-EXL3-3.0bpw"

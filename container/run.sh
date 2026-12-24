@@ -13,6 +13,8 @@
 #   MODEL=inkling container/run.sh    Inkling 2 Mini instead (~13.3 GB, 16 GB RAM, 128k context; CTX works the same)
 #   MODEL=glimmer container/run.sh    Muse-Glimmer-1.5-30B 3.0 bpw instead (~16.3 GB, 16 GB RAM, 256k, 2 slots; alias:
 #                                     MODEL=glimmer30); MODEL=glimmer35 for 3.5 bpw (~18.2 GB, 128k, higher precision)
+#   MODEL=glimmer CTX=full container/run.sh      dedicated GPU (320k, or 256k with MODEL=glimmer35)
+#   MODEL=glimmer CTX=headroom container/run.sh  leave VRAM free (192k, or 96k with MODEL=glimmer35)
 #   container/run.sh logs             follow the server log
 #   container/run.sh stop
 #
@@ -111,6 +113,18 @@ case $MODEL:${DRAFT:-} in
     nemochonk: | nemochonk:mtp | nemochonk:mtp-d2 | nemochonk:mtp-d1 | nemochonk:dflash2 | nemochonk:dflash2-bf16 | nemochonk:none) ;;
     nemochonk:*) bad "DRAFT should be mtp (default), mtp-d2, mtp-d1, dflash2, dflash2-bf16 or none for MODEL=nemochonk, not $DRAFT" ;;
 esac
+# Resolve the Glimmer recipes before validation. The image and host launcher take numeric contexts.
+case $MODEL:$CTX in
+    glimmer:full)       CTX=320k ;;
+    glimmer:headroom)   CTX=192k ;;
+    glimmer35:full)     CTX=256k ;;
+    glimmer35:headroom) CTX=96k ;;
+esac
+# The 8-bit head leaves less room for DFlash2 prefill after vision and concurrent requests. Limit
+# reconstruction to 2,048 columns per slice to avoid a 256 MiB temporary allocation.
+if [ "$MODEL" = glimmer35 ]; then
+    export EXL3_INT8_SLICE_N=${EXL3_INT8_SLICE_N:-2048}
+fi
 if [ -n "${CTX:-}" ]; then
     if [ "$MODEL" = qwen4 ] && { [ "$CTX" = 1m ] || [ "$CTX" = 1M ]; }; then
         :

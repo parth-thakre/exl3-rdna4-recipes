@@ -1,12 +1,14 @@
 # Muse-Glimmer-1.5-30B on 16 GB VRAM
 
-[Quick start](#quick-start) · [3.0 vs 3.5 bpw](#30-vs-35-bpw) · [Benchmarks](#benchmarks) · [Why 4.82×](#why-the-rdna4-patches-give-482) · [Sharing the GPU](#sharing-the-gpu) · [Credits](#credits)
+[Quick start](#quick-start) · [Full GPU or headroom](#full-gpu-or-headroom) · [3.0 vs 3.5 bpw](#30-vs-35-bpw) · [Benchmarks](#benchmarks) · [Why 4.82×](#why-the-rdna4-patches-give-482) · [Sharing the GPU](#sharing-the-gpu) · [Credits](#credits)
 
 **Muse-Glimmer-1.5-30B** is a dense 30B multimodal reasoning model from Meta Superintelligence Labs built for coding and agentic tool use. Its hybrid 52-layer attention layout (39 sliding-window layers at 2,048 tokens + 13 global layers, 2 KV heads) keeps KV cache small enough to fit **256k context at 3.0 bpw** or **128k at 3.5 bpw** entirely inside a single 16 GB RX 9070 XT. Only the vision encoder lives in system RAM, so **16 GB of host RAM** is enough.
 
-Paired with Meta's DFlash2 assistant drafter and two RDNA4/DFlash2 fixes in our patch stack, solo code generation jumps roughly **3× over no-draft** (**126.6–133.7 tok/s** solo, **192.5–209.7 tok/s** across two concurrent slots) and **4.82× over stock upstream ExLlamaV3**.
+In the original benchmarks, Meta's DFlash2 assistant drafter and two RDNA4/DFlash2 fixes in our patch stack lifted solo code generation roughly **3× over no-draft** (**126.6–133.7 tok/s** solo, **192.5–209.7 tok/s** across two concurrent slots) and **4.82× over stock upstream ExLlamaV3**.
 
 ## Quick start
+
+Honkware replaced both quants on December 24, 2026. The 3.0 bpw model still has a 6-bit output head. The 3.5 bpw head changed from 6 to 8 bits. Both use a 6-bit vision tower. After updating the recipe, the container launcher downloads the replacement weights on the next launch. For a host install, rerun the download command below. The drafter is unchanged.
 
 ### Container
 
@@ -29,28 +31,52 @@ After running the [host build steps](../README.md#host-install), download a quan
 | Preset | Download | Launch |
 |:---|:---|:---|
 | **3.0 bpw · 256k** (default) | `setup/download_models.sh glimmer` (`16.3 GB`) | `serve/run_tabby_glimmer.sh` |
-| **3.5 bpw · 128k** | `setup/download_models.sh glimmer35` (`17.9 GB`) | `QUANT=3.5 serve/run_tabby_glimmer.sh` |
+| **3.5 bpw · 128k** | `setup/download_models.sh glimmer35` (`18.2 GB`) | `QUANT=3.5 EXL3_INT8_SLICE_N=2048 serve/run_tabby_glimmer.sh` |
 
 Stop any running TabbyAPI instance with `serve/stop_tabby.sh` first. Query the [OpenAI-compatible endpoint](../README.md#calling-the-api) with `"model": "Muse-Glimmer-1.5-30B-EXL3-3.0bpw"` (or `-3.5bpw`) and `"reasoning_effort"` set to `low`, `medium`, `high`, or `xhigh`.
 
 On Windows 11, `3.0 bpw` also runs under WSL2 (`128k`, DFlash2, `103–115 tok/s`) via `MODEL=glimmer setup/setup_wsl2.sh` and `MODEL=glimmer serve/run_wsl2.sh` — see [docs/wsl2.md](wsl2.md).
 
+## Full GPU or headroom
+
+Both Linux recipes keep DFlash2, vision and two slots sharing the Q4 cache. Choose `full` for a dedicated RX 9070 XT or `headroom` to leave more VRAM free. Without `CTX`, the existing 256k and 128k defaults still apply. The container launcher accepts the names. On the host, use the numeric settings below.
+
+| Quant | Recipe | Container | Host |
+|:---|:---|:---|:---|
+| 3.0 bpw | Full GPU | `MODEL=glimmer CTX=full container/run.sh` | `CTX=320k serve/run_tabby_glimmer.sh` |
+| 3.0 bpw | Headroom | `MODEL=glimmer CTX=headroom container/run.sh` | `CTX=192k serve/run_tabby_glimmer.sh` |
+| 3.5 bpw | Full GPU | `MODEL=glimmer35 CTX=full container/run.sh` | `QUANT=3.5 CTX=256k EXL3_INT8_SLICE_N=2048 serve/run_tabby_glimmer.sh` |
+| 3.5 bpw | Headroom | `MODEL=glimmer35 CTX=headroom container/run.sh` | `QUANT=3.5 CTX=96k EXL3_INT8_SLICE_N=2048 serve/run_tabby_glimmer.sh` |
+
+For 3.5 bpw, `container/run.sh` sets `EXL3_INT8_SLICE_N=2048` unless you override it. This splits reconstruction into smaller pieces. With the original buffer size, a 120k prompt after code and image requests failed on a 256 MiB allocation. Leave the 3.0 bpw buffer size at its default.
+
+### December 24 weights on the RX 9070 XT
+
+| Recipe | Context | Solo / two slots (tok/s) | Prompt tokens | Prefill (tok/s) | Exact recall | Free at peak |
+|:---|---:|---:|---:|---:|---:|---:|
+| 3.0 full | 320k | 153.8 / 210.0 | 309,965 | 1,089 | 1/1 | 347 MiB |
+| 3.0 headroom | 192k | 153.9 / 210.5 | 190,051 | 1,299 | 4/4 | 1,128 MiB |
+| 3.5 full | 256k | 151.0 / 202.1 | 249,643 | 1,156 | 4/4 | 225 MiB |
+| 3.5 headroom | 96k | 150.8 / 201.9 | 94,059 | 1,410 | 4/4 | 706 MiB |
+
+Rootless Podman, ExLlamaV3 1.7.5, 32 GB host RAM, 16,304 MiB VRAM (57 MiB idle). Solo speed averages three greedy Python prompts at low effort, up to 1,024 tokens each, measured from the first streamed token. Two-slot speed averages three pairs over wall time after warm-up. Each server then handled a tool call and an image before the long prompt. Prefill is prompt tokens divided by time to first token. The 320k run used one midpoint code and recovered from an allocation retry. The other runs placed four references at 6%, 32%, 51% and 94%. Free VRAM is the measured margin on a dedicated card. A desktop can use more than this.
+
 ## 3.0 vs 3.5 bpw
 
-Short-context code speed is nearly identical on both presets. **3.0 bpw** buys double the context window (256k vs 128k) and ~10–24% faster long-context prefill/decode; **3.5 bpw** cuts quantization KL divergence in half (`0.0253` vs `0.0491` on wiki2).
+The **3.0 bpw** default doubles the context window (256k vs 128k). **3.5 bpw** has lower mean KL divergence on [Honkware’s wiki2 evaluation](https://huggingface.co/Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw/blob/60b5857589f3b9b815dc2023ad496fcc088e0741/README.md). The download sizes and wiki2 scores below are for the new weights. The original [benchmark runs](../notes/measurements.md#muse-glimmer-15-30b-2026-12-19) used the earlier weights for both presets.
 
 | Metric | 3.0 bpw (default) | 3.5 bpw |
 |:---|---:|---:|
 | Preset selector | `MODEL=glimmer` / default | `MODEL=glimmer35` / `QUANT=3.5` |
-| Total download (with drafter) | 16.3 GB | 17.9 GB |
+| Total download (with drafter) | 16.3 GB | 18.2 GB |
 | Shared Q4 KV cache / slots | 256k / 2 | 128k / 2 |
 | `chunk_size` | 2,048 | 1,024 |
-| Card VRAM after load | 15,102 MiB | 15,150 MiB |
-| Peak card VRAM (longest needle) | 16,243 MiB (at 248k) | 15,905 MiB (at 124k) |
-| Solo / 2-slot code (`xhigh`) | 128.2 / 207.5 tok/s | 126.8 / 197.9 tok/s |
-| Honkware wiki2 mean KL / ΔPPL | 0.0491 / +3.52% | 0.0253 / +1.58% |
+| Card VRAM after load (original weights) | 15,102 MiB | 15,150 MiB |
+| Peak card VRAM (original weights, longest needle) | 16,243 MiB (at 248k) | 15,905 MiB (at 124k) |
+| Solo / 2-slot code (original weights, `xhigh`) | 128.2 / 207.5 tok/s | 126.8 / 197.9 tok/s |
+| Honkware wiki2 mean KL / ΔPPL | 0.0331 / +2.35% | 0.0187 / +1.30% |
 
-Pick **3.0 bpw** if your workflows regularly pass 128k tokens; pick **3.5 bpw** if you stay under 128k and want tighter weight fidelity.
+For more than 256k tokens, use the 3.0 bpw full GPU recipe. For higher precision up to 256k, use 3.5 bpw on a dedicated GPU.
 
 ### Launcher environment variables
 
@@ -59,13 +85,15 @@ Pick **3.0 bpw** if your workflows regularly pass 128k tokens; pick **3.5 bpw** 
 | Variable | Behavior |
 |:---|:---|
 | `QUANT` | `3.0` (default, 256k, `chunk_size: 2048`) or `3.5` (128k, `chunk_size: 1024`). Container uses `MODEL=glimmer35`. |
-| `CTX` | `4k`–`1024k`. Verified at `256k` (`3.0 bpw`) and `128k` (`3.5 bpw`). |
+| `CTX` | `4k`–`1024k`. See the [tested context sizes](#full-gpu-or-headroom) before increasing it. |
 | `BATCH` | Concurrent slots (default `2`). |
 | `DRAFT` | `dflash2` (default) or `none` (drops code throughput ~3×, frees drafter VRAM). |
 | `VISION` | `1` (default, loads vision encoder in host RAM) or `0` (saves host RAM). |
 | `CHUNK` / `RESERVE` / `RECURRENT_CACHE` | Optional overrides for `chunk_size`, `autosplit_reserve`, and `sysmem_recurrent_cache` (used by `serve/run_wsl2.sh`). |
 
 ## Benchmarks
+
+The following speed, recall and VRAM measurements used the original weights on December 19. See the [December 24 results](#december-24-weights-on-the-rx-9070-xt) for the new downloads.
 
 Full TabbyAPI runs were captured on a dedicated RX 9070 XT (`57.1 MiB` idle, ROCm 7.2, 32 GB host RAM) using ExLlamaV3 `40631551` + our RDNA4 stack (`d883cfb8` — zero diff in our 6 patches vs the `53b2b117` rebase onto `7c6c5b1f`), with **0 HIP allocator retries** across every run. Direct `7c6c5b1f` vs `53b2b117` A/B numbers follow in [Why 4.82×](#why-the-rdna4-patches-give-482); full logs live in [notes/measurements.md](../notes/measurements.md#muse-glimmer-15-30b-2026-12-19).
 
@@ -136,7 +164,7 @@ Because the `3.0 bpw` quant uses integer 3-bit linears, it already runs on the i
 
 ## Sharing the GPU
 
-Both presets above were measured on a dedicated card (`57.1 MiB` idle) and have **not** been tested alongside a desktop compositor. At full depth, `3.0 bpw` (256k) peaked `61 MiB` below the card's `16,304 MiB` ceiling, and `3.5 bpw` (128k) left `399 MiB` of headroom (before `EXL3_DFLASH2_HOST_CB=1`'s additional `197 MiB` savings).
+Start with the [headroom recipe](#full-gpu-or-headroom) and check how much VRAM your desktop uses. The original benchmarks above ran on a dedicated card (`57.1 MiB` idle) without a desktop compositor. At full depth, `3.0 bpw` (256k) peaked `61 MiB` below the card's `16,304 MiB` ceiling, and `3.5 bpw` (128k) left `399 MiB` of headroom (before `EXL3_DFLASH2_HOST_CB=1`'s additional `197 MiB` savings).
 
 If your display runs on the same RX 9070 XT, free VRAM in this order (savings vary by compositor):
 
@@ -150,7 +178,7 @@ Note that `VISION=0` saves host RAM rather than VRAM because the vision encoder 
 ## Credits
 
 - **Muse-Glimmer-1.5-30B** & assistant DFlash2 drafter: Meta Superintelligence Labs ([meta-models/Muse-Glimmer-1.5-30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B), Apache-2.0).
-- **EXL3 main quants:** [Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw](https://huggingface.co/Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw) (`ab2610e`) & [Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw](https://huggingface.co/Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw) (`fc30e5b`, Apache-2.0).
+- **EXL3 main quants:** [Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw](https://huggingface.co/Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw) (`4302471`) & [Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw](https://huggingface.co/Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw) (`60b5857`, Apache-2.0).
 - **EXL3 DFlash2 drafter quant:** [aktor-lab/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed](https://huggingface.co/aktor-lab/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed) (`8412b27`, Apache-2.0).
 - **Inference stack:** [ExLlamaV3](https://github.com/turboderp-org/exllamav3) (MIT), [TabbyAPI](https://github.com/theroyallab/tabbyAPI) (AGPL-3.0), [DFlash2](https://inco.ai/blog/dflash2/) by z-lab and inco.ai.
 

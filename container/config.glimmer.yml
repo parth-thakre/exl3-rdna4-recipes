@@ -5,7 +5,7 @@
 # merged over container/config.yml (tabbyAPI/config.yml in the image); QUANT=3.5 (MODEL=glimmer35), CTX=<n>k,
 # BATCH=<n>, DRAFT=none|dflash2 and VISION=0|1 write a copy with those settings.
 #
-# It needs the card to itself at 256k: after loading, the card holds 15,102 MiB (the server's own: 14,898), and it
+# Measurements here used the original weights on a dedicated card. After loading, the card held 15,102 MiB and it
 # peaked at 16,243 of 16,304 MiB with a 253,916-token prompt (host install). MODEL=glimmer35 at 128k peaked at
 # 15,905 MiB. Neither was tested next to a desktop (docs/glimmer.md).
 network:

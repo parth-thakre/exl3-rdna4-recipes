@@ -13,7 +13,7 @@
 # then this file, so such a variable only takes effect for a key this file does not set (use CTX, not
 # TABBY_MODEL_MAX_SEQ_LEN). With --config, TabbyAPI ignores other command-line settings: edit this file instead.
 #
-# It needs the card to itself at 256k: after loading, the card holds 15,102 MiB (the server's own: 14,898), and it
+# Measurements here used the original weights on a dedicated card. After loading, the card held 15,102 MiB and it
 # peaked at 16,243 of 16,304 MiB with a 253,916-token prompt. QUANT=3.5 at 128k peaked at 15,905 MiB. Neither was
 # tested next to a desktop; docs/glimmer.md lists what to lower first. Or run the desktop on the CPU's iGPU, or
 # headless.

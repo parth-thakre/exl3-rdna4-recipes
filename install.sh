@@ -9,6 +9,7 @@
 #   curl -fsSL .../install.sh | MODEL=inkling bash   Inkling 2 Mini (~13.3 GB, 16 GB RAM, 128k)
 #   curl -fsSL .../install.sh | MODEL=glimmer bash   Muse-Glimmer-1.5-30B 3.0 bpw (~16.3 GB, 16 GB RAM, 256k; alias: MODEL=glimmer30)
 #   curl -fsSL .../install.sh | MODEL=glimmer35 bash  Muse-Glimmer-1.5-30B 3.5 bpw (~18.2 GB, 16 GB RAM, 128k)
+#   curl -fsSL .../install.sh | MODEL=glimmer35 CTX=full bash  256k on a dedicated GPU (CTX=headroom for 96k)
 #   curl -fsSL .../install.sh | MODEL=nemochonk bash  NemoChonk-Nano-95B-A7B EXL3 2.60 bpw (~34.1 GB, 32 GB RAM, 256k, MTP dyn3)
 #   curl -fsSL .../install.sh | SPLIT=160 bash       environment and arguments go to container/run.sh
 #
