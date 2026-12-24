@@ -9,6 +9,7 @@ The detail behind the main [`README.md`](../README.md): how each profile and pat
   - [What 128k needs, and what lowers it (2026-10-14)](#what-128k-needs-and-what-lowers-it-2026-10-14)
 - [Recommended request settings](#recommended-request-settings)
 - [Results](#results)
+  - [Muse-Glimmer-1.5-30B (2026-12-24)](#muse-glimmer-15-30b-2026-12-24)
   - [NemoChonk-Nano-95B-A7B (2026-12-21)](#nemochonk-nano-95b-a7b-2026-12-21)
   - [Windows 11 WSL2 (2026-12-20)](#windows-11-wsl2-2026-12-20)
   - [RDNA4 WMMA comparison](#rdna4-wmma-comparison)
@@ -263,7 +264,29 @@ Gains compare each run against plain upstream at the same batch size. This Muse-
 - **`EXL3_DFLASH2_HOST_CB=1` (upstream default `2d8a9cd6`, exported in `setup/env.sh`):** 100% bit-exact selector parity (`pred_eq=True`, `succ_eq=True`, `walk_eq=True`, `conf_diff=0`) against `0` on both Qwen4 (`-244 MiB` VRAM, `21.93` vs `22.35 ms/step` at `bs=1`) and Muse-Glimmer-1.5 (`-197 MiB` VRAM).
 - **Live TabbyAPI `993867f` smoke test (`7c6c5b1f` + `53b2b117`, Qwen4 256k Q4 KV, 4 slots, `SPLIT=128`, vision offloaded, DFlash2 BF16):** ready in `15.04 s` (model load `10.9 s`) at `14,170.5 MiB` card VRAM (`~2.1 GiB` headroom), **`179.9 tok/s`** decode at default `reasoning_effort="high"` (`55.8%` DFlash2 accept, cleanly separated `reasoning_content`/`content`), and **`134.5 tok/s`** decode (`316.7 tok/s` prefill, exact answer `391`) with the OpenAI `medium` → `high` alias.
 
+### Muse-Glimmer-1.5-30B (2026-12-24)
+
+Honkware replaced both December 19 revisions. Fresh downloads of `4302471` (3.0 bpw, 6-bit head) and `60b5857`
+(3.5 bpw, 8-bit head) matched all four published shard hashes. The drafter stayed at `8412b27`.
+See [the four recipes and measured speeds](../docs/glimmer.md#december-24-weights-on-the-rx-9070-xt) for the RX 9070 XT runs.
+
+Rootless Podman, ExLlamaV3 1.7.5 and TabbyAPI `d6c644d`, DFlash2, two slots, Q4 cache and vision offload.
+Each mixed run used greedy Python tasks (LRU cache, trie and token bucket) solo and in pairs, then a weather tool call,
+an image with a red circle and the number 8142, and a fresh long prompt. The four codes were spread across the prompt.
+Peak card VRAM was sampled every 50 ms. The full 3.0 and default 3.5 repeats used the rebuilt image from `4023a3a`.
+The other rows used the same inference stack in the previous image with the new weights mounted.
+
+- **3.0 bpw** at 320k recovered from a 256 MiB allocation retry after vision in both runs. The first returned one midpoint
+  code from 309,965 tokens. The repeat checked four positions. A separate 256k run with a fresh server recovered a
+  midpoint code from 239,973 tokens at 1,157 tok/s prefill (15,385 MiB peak including a subsequent 32k check).
+  Applying the 3.5 bpw slice override to 3.0 bpw failed to load at 288k and 320k.
+- **3.5 bpw** at 128k with the upstream reconstruction slice size failed to allocate 256 MiB on a 120k prompt after
+  code and vision. With `EXL3_INT8_SLICE_N=2048`, the repeat returned all four codes from 120,059 tokens at
+  1,514 tok/s prefill and peaked at 15,711 MiB. The 96k and 256k runs also passed with that setting.
+
 ### Muse-Glimmer-1.5-30B (2026-12-19)
+
+The two Honkware revisions below are historical and no longer available. Use the [December 24 pins](#muse-glimmer-15-30b-2026-12-24).
 
 Full TabbyAPI benchmark sweep of `serve/run_tabby_glimmer.sh` (`serve/config.glimmer.yml`) across both quants on the
 dedicated RX 9070 XT (`57.1 MiB` idle, ROCm 7.2, 32 GB host RAM) from the [RDNA4 WMMA comparison](#rdna4-wmma-comparison).

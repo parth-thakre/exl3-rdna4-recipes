@@ -59,7 +59,7 @@ setup/build_exllamav3.sh && setup/install_tabby.sh
 setup/download_models.sh && serve/run_tabby_qwen4.sh
 ```
 
-For NemoChonk-Nano-95B: `setup/download_models.sh nemochonk && serve/run_tabby_nemochonk.sh`. For Muse-Glimmer-1.5: `setup/download_models.sh glimmer && serve/run_tabby_glimmer.sh` (or `glimmer35` + `QUANT=3.5`).
+For NemoChonk-Nano-95B: `setup/download_models.sh nemochonk && serve/run_tabby_nemochonk.sh`. For Muse-Glimmer-1.5: `setup/download_models.sh glimmer && serve/run_tabby_glimmer.sh` (or `glimmer35` + `QUANT=3.5 EXL3_INT8_SLICE_N=2048`).
 
 </details>
 
@@ -108,6 +108,8 @@ Measured on a single 16 GB RX 9070 XT (`gfx1201`; RX 9070 shares `gfx1201`) with
 | **[Muse-Glimmer-1.5 (3.5 bpw)](docs/glimmer.md#30-vs-35-bpw)** | 128k · 2 slots | **126.8** / **197.9** tok/s | 1,465–2,023 tok/s | 16 GB | Linux |
 | **[Qwen3.8-27B](docs/models.md#qwen38-27b)** | 96k–128k · 3 slots | **~160** / **~195–200** tok/s | 1,100–1,350 tok/s | 16 GB | Linux · WSL2 |
 | **[Inkling 2 Mini](docs/models.md#inkling-2-mini)** | 128k · 3 slots | **152.5** / **217.1** tok/s | 2,230–2,499 tok/s | 16 GB | Linux · WSL2 (64k MTP) |
+
+The table shows Muse-Glimmer’s original weights. For the December 24 replacements, see [full GPU and headroom recipes](docs/glimmer.md#full-gpu-or-headroom) with DFlash2, vision and two slots.
 
 Sharing the GPU with a desktop? Use **Qwen3.8 at 96k**, [offload more Qwen4 experts](docs/qwen4.md#sharing-the-gpu), raise NemoChonk `SPLIT`, or trim [Muse-Glimmer's context](docs/glimmer.md#sharing-the-gpu).
 

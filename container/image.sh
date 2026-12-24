@@ -2,5 +2,5 @@
 # Sourced by container/run.sh and .github/workflows/checks.yml, which fails when IMAGE_COMMIT no longer matches the
 # files the image is built from. To move it: container/README.md, "Publishing an image".
 IMAGE_REPO=ghcr.io/parth-thakre/exl3-rdna4
-IMAGE_DIGEST=sha256:48c0a9a4134a32d6212926c54a177a8f441e97a52fe2150354e92fef865e37b8
-IMAGE_COMMIT=b057b79a09a5eea6a9d686efb9e66b64c1cc2160   # the recipe commit it was built from
+IMAGE_DIGEST=sha256:dd91874a6e48833eb95e620b3d98f40ab63d7c789a01948a0c01cb02cc00599d
+IMAGE_COMMIT=4023a3ac6216830dcc041c087cf066e1ac915b70   # the recipe commit it was built from
