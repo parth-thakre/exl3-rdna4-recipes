@@ -1,0 +1,5 @@
+#!/bin/bash
+# The AppImage's entry point. A double click has no arguments and opens EXL3 Companion.
+here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+[ $# -gt 0 ] || set -- open
+exec "$here/usr/lib/exl3-companion/bin/exl3-companion" "$@"

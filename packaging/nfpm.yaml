@@ -1,0 +1,43 @@
+# The .rpm and .deb. packaging/build_packages.sh puts the files in packages/ and runs nfpm next to it.
+name: exl3-companion
+arch: amd64
+platform: linux
+version: ${VERSION}
+version_schema: semver
+release: "1"
+section: utils
+maintainer: exl3-rdna4-recipes contributors <noreply@github.com>
+homepage: https://github.com/parth-thakre/exl3-rdna4-recipes
+license: MIT
+description: |-
+  Run local AI models on a Radeon RX 9070 or RX 9070 XT
+  EXL3 Companion downloads, starts and stops the models from a page in your
+  browser, and connects chat and coding apps to them. Models run in a container.
+contents:
+  - src: packages/usr/lib/exl3-companion/
+    dst: /usr/lib/exl3-companion/
+    type: tree
+  - src: /usr/lib/exl3-companion/bin/exl3-companion
+    dst: /usr/bin/exl3-companion
+    type: symlink
+  - src: packages/usr/share/applications/exl3-companion.desktop
+    dst: /usr/share/applications/exl3-companion.desktop
+  - src: packages/usr/share/icons/hicolor/scalable/apps/exl3-companion.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/exl3-companion.svg
+overrides:
+  rpm:
+    depends:
+      - bash
+      - curl
+      - python3 >= 3.11
+      - xdg-utils
+    recommends:
+      - podman
+  deb:
+    depends:
+      - bash
+      - curl
+      - python3 (>= 3.11)
+      - xdg-utils
+    recommends:
+      - podman | docker.io | docker-ce

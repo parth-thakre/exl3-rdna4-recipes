@@ -13,3 +13,7 @@
 /kernels/*.so
 __pycache__/
 *.pyc
+# Package builds
+/packaging/build/
+/packaging/dist/
+/packaging/tray/target/
