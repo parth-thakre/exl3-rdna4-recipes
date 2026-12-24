@@ -173,6 +173,12 @@ fieldset {border:0;min-width:0}
 .setting {min-height:40px;gap:6px;flex-wrap:wrap}
 .settings .end {margin-top:10px}
 .settings small {margin:4px 0}
+.field {
+  flex:0 1 320px;min-width:0;height:29px;padding:0 8px;background:var(--rail);color:var(--ink);
+  border:1px solid var(--muted);border-radius:5px;cursor:text
+}
+.field::placeholder {color:var(--muted);opacity:1}
+.field:disabled {opacity:.48}
 input[role=switch] {
   appearance:none;width:32px;height:19px;padding:3px;border-radius:12px;margin:3px 0;
   background:var(--muted);display:flex;align-items:center

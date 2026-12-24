@@ -11,7 +11,8 @@ const access = {off:'Local', tailscale:'Tailscale', lan:'LAN'};
 
 export function defaults(app) {
   if (app.id === 'open-webui') return {
-    search: app.wired?.search || 'off', executor: !!app.wired?.executor, share: app.share || 'off'
+    search: app.wired?.search || 'off', executor: !!app.wired?.executor,
+    ...(app.owned === false ? {} : {share: app.share || 'off'})
   };
   if (['hermes', 'openclaw'].includes(app.id)) return {
     mode: app.wired?.mode || (app.owned ? '' : 'add'), executor: !!app.wired?.executor,
@@ -33,19 +34,48 @@ function configuration(app, s) {
   const modes = {add:'Add', default:'Default'};
   const web = app.id === 'open-webui';
   const search = draft.search === 'searxng' || draft.search === 'duckduckgo';
-  const install = draft.search === 'searxng' && !s.apps.find(a => a.id === 'searxng')?.owned;
+  const local = s.apps.find(a => a.id === 'searxng');
+  const install = draft.search === 'searxng' && !local?.owned && !local?.connected;
   return `<form class="settings"><fieldset data-write disabled data-config="${esc(app.id)}">
     <legend class="sr">${esc(appName(app))} settings</legend>
-    ${web ? choice('Web Search', 'search', providers, draft.search) + choice('Access', 'share', access, draft.share)
+    ${web ? choice('Web Search', 'search', providers, draft.search) + (app.owned === false ? '' : choice('Access', 'share', access, draft.share))
       : choice('Mode', 'mode', saved.mode === '' ? {'':'Auto', ...modes} : modes, draft.mode)
         + choice('Web Search', 'search', {unchanged:'Keep current', searxng:'SearXNG'}, draft.search)}
     <label class="line setting">Executor MCP<input type="checkbox" role="switch" name="executor" ${draft.executor ? 'checked' : ''}></label>
     ${search ? `<small>${install ? 'Installs a local SearXNG copy. ' : ''}Search engines receive your queries.</small>` : ''}
-    ${web && draft.share !== 'off' ? '<small>Other devices can reach sign-in. Keep authentication enabled.</small>' : ''}
+    ${web && draft.share && draft.share !== 'off' ? '<small>Other devices can reach sign-in. Keep authentication enabled.</small>' : ''}
     <div class="actions end">
       ${app.actions.includes('undo') ? mutate('app-undo','Undo',app.id,'quiet') : ''}
       ${changed ? button('discard','Discard',app.id,'quiet') : ''}
       ${mutate('configure', 'Review & Apply', app.id, 'primary')}
+    </div>
+  </fieldset></form>`;
+}
+
+const fields = {
+  url: ['Address', 'type="url" required pattern="https?://.+" title="An address that starts with http:// or https://" autocomplete="off" spellcheck="false"'],
+  api_key: ['API key', 'type="password" autocomplete="off"'],
+  email: ['Email', 'type="email" autocomplete="username"'],
+  password: ['Password', 'type="password" autocomplete="current-password"']
+};
+const connections = {
+  'open-webui': {port:3000, fields:['url','api_key','email','password'],
+    note:'Use an administrator’s API key, or their email and password. Your chats, providers and settings stay as they are.'},
+  executor: {port:4312, fields:['url','api_key'], note:'The API key is optional if this Executor doesn’t ask for one.'},
+  searxng: {port:8080, fields:['url'], note:'JSON must be on in its search formats. Connecting sends no search.'}
+};
+export const connecting = app => ({url: app.url || '', ...Object.fromEntries((connections[app.id]?.fields || []).slice(1).map(key => [key, '']))});
+function connection(app, s) {
+  const form = connections[app.id];
+  const draft = s.connecting.get(app.id) || connecting(app);
+  return `<form class="settings" data-connect="${esc(app.id)}"><fieldset data-write disabled>
+    <legend class="sr">Connect your own ${esc(appName(app))}</legend>
+    ${form.fields.map(key => `<label class="line setting">${fields[key][0]}
+      <input class="field" name="${key}" value="${esc(draft[key])}" ${fields[key][1]}
+        ${key === 'url' ? `placeholder="http://127.0.0.1:${form.port}"` : ''}></label>`).join('')}
+    <small>${form.note}</small>
+    <div class="actions end">
+      <button type="submit" class="primary" data-action="connect" data-id="${esc(app.id)}">Connect</button>
     </div>
   </fieldset></form>`;
 }
@@ -61,14 +91,15 @@ function credentials(value) {
 }
 function tags(app, s) {
   const {wired = {}, state, id} = app;
-  const labels = [];
+  const labels = app.connected ? ['Connected'] : [];
   if (state === 'needs_action') labels.push('Needs attention');
   else if (state === 'external') labels.push('External');
   else if (state === 'stopped') labels.push('Stopped');
   else if (!['running','installed'].includes(state)) labels.push(plain(state).replace(/^./, c => c.toUpperCase()));
-  if (id === 'open-webui' && app.owned) {
+  if (id === 'open-webui' && (app.owned || app.connected)) {
     const searchLabel = wired.search === 'other' ? 'Custom' : wired.search === 'unknown' ? 'Unknown' : (providers[wired.search] || 'Off');
-    labels.push('Search: ' + searchLabel, access[app.share] === 'Local' ? 'Local only' : access[app.share]);
+    labels.push('Search: ' + searchLabel);
+    if (app.owned) labels.push(access[app.share] === 'Local' ? 'Local only' : access[app.share]);
   }
   if (wired.executor || (id === 'executor' && s.apps.some(a => a.wired?.executor))) labels.push('MCP linked');
   if (!labels.length) labels.push(wired.mode === 'default' ? 'Default' : wired.model ? 'Linked' : state === 'running' ? 'Running' : 'Installed');
@@ -79,12 +110,15 @@ function appRow(app, s) {
   const separate = state === 'external' && actions.includes('install');
   const labels = {install: separate ? 'Install copy' : 'Install', start:'Start', stop:'Stop'};
   const config = actions.includes('configure');
+  const connect = actions.includes('connect') && !!connections[id];
+  const drawer = config || connect;
   const expanded = s.expanded === id;
   const controls = actions.map(a => {
     if (a === 'open' && app.url) return button('open', 'Open', id, id === 'open-webui' ? 'primary' : '');
     if (Object.hasOwn(labels,a)) return mutate('app-' + a, labels[a], id, a === 'stop' ? 'quiet' : '');
-    if (a === 'configure') return `<button data-action="expand" data-id="${esc(id)}" aria-controls="config-${esc(id)}"
-      aria-expanded="${expanded}">Configure ${icon('chevron')}</button>`;
+    if (a === 'disconnect') return mutate('app-disconnect', 'Disconnect', id, 'quiet');
+    if (a === 'configure' || (a === 'connect' && connect)) return `<button data-action="expand" data-id="${esc(id)}" aria-controls="config-${esc(id)}"
+      aria-expanded="${expanded}">${a === 'connect' ? 'Connect' : 'Configure'} ${icon('chevron')}</button>`;
     if (a === 'undo' && !config) return mutate('app-undo','Undo',id);
     return '';
   }).join('');
@@ -93,13 +127,13 @@ function appRow(app, s) {
   const message = typeof notice === 'string' ? notice : notice?.message;
   return `<section class="app" aria-labelledby="app-${esc(id)}">
     <div class="app-row row">
-      <div class="identity">${dot(tone, plain(state))}<strong id="app-${esc(id)}">${esc(appName(app))}</strong></div>
+      <div class="identity">${dot(tone, app.connected && state === 'running' ? 'connected' : plain(state))}<strong id="app-${esc(id)}">${esc(appName(app))}</strong></div>
       <span class="role">${esc(roles[id])}</span>
       <div class="tags">${tags(app,s)}</div>
       <div class="actions">${controls}</div>
     </div>
-    ${config ? `<div id="config-${esc(id)}" class="expander" ${expanded ? '' : 'inert'}>
-      <div>${configuration(app, s)}</div></div>` : ''}
+    ${drawer ? `<div id="config-${esc(id)}" class="expander" ${expanded ? '' : 'inert'}>
+      <div>${config ? configuration(app, s) : connection(app, s)}</div></div>` : ''}
     ${message ? `<p class="hint">${esc(message)}</p>` : ''}
     ${commandBlock(notice?.action)}
     ${commands.map(commandBlock).join('')}

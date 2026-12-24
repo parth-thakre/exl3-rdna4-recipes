@@ -38,12 +38,13 @@ const models = [
   ...(default_mode === 'desktop' ? desktop : full_gpu), modes:{desktop,full_gpu}
 }));
 let active = {state:'stopped'};
-const search = {id:'searxng', name:'SearXNG', state:'not_installed', owned:false, actions:['install']};
+const search = {id:'searxng', name:'SearXNG', state:'not_installed', owned:false, actions:['install','connect']};
 const apps = [
   {id:'open-webui', name:'Open WebUI', state:'running', owned:true, share:'off',
     wired:{model:true, executor:false, search:'off'}, actions:['open','stop','configure'], url:'http://127.0.0.1:3080',
     credentials_once:{email:'demo@localhost.test', password:'demo-only-password'}},
-  {id:'executor', name:'Executor.sh', state:'running', owned:true, actions:['open','stop'], url:'http://127.0.0.1:4312',
+  {id:'executor', name:'Executor.sh', state:'external', owned:false, actions:['open','connect'],
+    notice:'You already have Executor. It won’t be changed.', url:'http://127.0.0.1:4312',
     commands:[{label:'Connect Claude Code', command:'claude mcp add --scope user executor -- /home/demo/.local/bin/executor mcp'}]},
   search,
   {id:'hermes', name:'Hermes Agent', state:'installed', owned:true, actions:['configure'],
@@ -54,6 +55,8 @@ const apps = [
 function runSearch() {
   Object.assign(search, {state:'running', owned:true, actions:['open','stop'], url:'http://127.0.0.1:8080', notice:null});
 }
+// What an app was like before the user connected their own.
+const unlinked = new Map();
 const tasks = [];
 const report = {report_id:'demo',checks:[
   {title:'GPU and driver',status:'pass'}, {title:'Container engine',status:'pass'},
@@ -92,7 +95,18 @@ export async function request(path, body) {
   if (area === 'apps') {
     const app = apps.find(a => a.id === id);
     const web = id === 'open-webui';
-    if (action === 'acknowledge') delete app.credentials_once;
+    if (action === 'connect') {
+      if (!/^https?:\/\/[^/@\s]+(\/[^?#\s]*)?$/.test(body.url || '')) {
+        throw Object.assign(new Error('Enter the app’s address, such as http://127.0.0.1:3000'), {status:400,code:'bad_request'});
+      }
+      unlinked.set(id, structuredClone(app));
+      delete app.commands;
+      Object.assign(app, {state:'running', owned:false, connected:true, url:body.url.replace(/\/$/, ''), notice:null,
+        actions:web ? ['open','configure','disconnect'] : ['open','disconnect']});
+    } else if (action === 'disconnect') {
+      for (const key of Object.keys(app)) delete app[key];
+      Object.assign(app, unlinked.get(id));
+    } else if (action === 'acknowledge') delete app.credentials_once;
     else if (action === 'configure') {
       const before = {...app.wired, share:app.share};
       const {confirm, share, ...settings} = body;

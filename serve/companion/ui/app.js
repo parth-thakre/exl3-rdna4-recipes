@@ -1,13 +1,13 @@
 import { consumeLaunchKey, demo, get, post, folders, subscribe, preference, openApp, copy } from './api.js';
 import { $, esc, dialog, feedback, button, icon, commandBlock } from './elements.js';
 import { models, modelTools, modelName } from './views/models.js';
-import { apps, defaults, preview, appName } from './views/apps.js';
+import { apps, defaults, connecting, preview, appName } from './views/apps.js';
 import { settings, folderList, healthTools } from './views/settings.js';
 import { usage, jobs, finished, shortcuts } from './views/usage.js';
 
 const s = {
   theme: preference('theme') || 'system', last: demo ? null : preference('last'),
-  mode: null, jobs: new Map(), drafts: new Map(), apps: [], models: [], bar: {},
+  mode: null, jobs: new Map(), drafts: new Map(), connecting: new Map(), apps: [], models: [], bar: {},
   writable: false, offline: false, sending: false
 };
 const views = { models, apps, settings };
@@ -75,9 +75,10 @@ function render(focus = false) {
     main.scrollTop = 0;
     main.focus({preventScroll:true});
   } else if (restore && !prior.isConnected) {
+    const priorForm = prior.form?.dataset.connect;
     const same = [...document.querySelectorAll('#canvas :is(button, input, summary, a[href])')].find(el =>
       (el.dataset.action && el.dataset.action === prior.dataset.action && el.dataset.id === prior.dataset.id) ||
-      (el.name && el.name === prior.name && el.closest('fieldset')?.dataset.config === prior.closest('fieldset')?.dataset.config && el.value === prior.value) ||
+      (el.name && el.name === prior.name && el.form?.dataset.connect === priorForm && el.closest('fieldset')?.dataset.config === prior.closest('fieldset')?.dataset.config && el.value === prior.value) ||
       (el.matches('a[href]') && el.href === prior.href && el.textContent === prior.textContent) ||
       (el.matches('summary') && prior.matches('summary') && el.textContent === prior.textContent));
     queueMicrotask(() => (same || main).focus({preventScroll:true}));
@@ -201,6 +202,7 @@ async function complete(job) {
     if (result.checks) s.report = result;
     if (result.report_id && !result.checks) s.report = {report_id: result.report_id};
     if (job.kind?.includes('configure')) s.drafts.delete(job.target);
+    if (job.kind?.includes('connect')) linked(job.target);
     const target = s.models.find(m => m.id === job.target);
     const label = job.kind === 'download_model' ? ' downloaded' : ' started';
     feedback(job.message || (target ? modelName(target) + label : 'Changes applied'));
@@ -245,6 +247,22 @@ async function send(path, body = {}) {
     await refresh(true);
   }
   return data;
+}
+// Connected or disconnected: forget what was typed, which may be a password.
+function linked(id) {
+  s.connecting.delete(id);
+  s.drafts.delete(id);
+  if (s.expanded === id) s.expanded = null;
+}
+async function connect(app) {
+  const values = s.connecting.get(app.id) || connecting(app);
+  const body = Object.fromEntries(Object.entries(values).filter(([, value]) => value));
+  const sent = await send(appPath(app.id) + '/connect', body);
+  if (sent && !sent.job_id) {
+    linked(app.id);
+    render();
+    feedback(appName(app) + ' is connected');
+  }
 }
 async function configure(app) {
   const path = appPath(app.id) + '/configure';
@@ -393,6 +411,18 @@ async function handle(action, id) {
         await send(appPath(id) + '/undo');
       }
       break;
+    case 'connect': return connect(app);
+    case 'app-disconnect': {
+      const kept = id === 'open-webui' ? ' Its chats and settings stay as they are, and EXL3 stays in its list of connections until you remove it there.'
+        : ' Apps that already use it keep their settings.';
+      if (!await dialog('Disconnect ' + appName(app) + '?', '<p>EXL3 Companion forgets its address and any saved sign-in.' + kept + '</p>', 'Disconnect')) return;
+      const sent = await send(appPath(id) + '/disconnect');
+      if (sent && !sent.job_id) {
+        linked(id);
+        render();
+      }
+      break;
+    }
     case 'app-install': case 'app-start': case 'app-stop': return send(appPath(id) + '/' + action.slice(4));
     case 'password': return clipboard(s.credentials.password);
     case 'saved':
@@ -403,12 +433,20 @@ async function handle(action, id) {
     case 'copy-command': return clipboard(id);
   }
 }
-document.addEventListener('click', async e => {
+document.addEventListener('click', e => {
   if (e.target.closest('.skip')) { e.preventDefault(); $('#content').focus(); return; }
   const el = e.target.closest('button[data-action]');
-  if (!el || el.disabled || el.closest('#modal')) return;
-  const write = el.hasAttribute('data-write');
-  const hadFocus = document.activeElement === el;
+  if (!el || el.disabled || el.closest('#modal, form[data-connect]')) return;
+  act(el, el.hasAttribute('data-write'));
+});
+// The browser has checked the fields by now, and Enter works as well.
+document.addEventListener('submit', e => {
+  if (!e.target.dataset.connect) return;
+  e.preventDefault();
+  act(e.target.querySelector('[data-action="connect"]'), true);
+});
+async function act(el, write) {
+  const hadFocus = document.activeElement === el || !!el.form?.contains(document.activeElement);
   if (write) {
     if (s.sending || !canWrite()) return;
     s.sending = true;
@@ -428,6 +466,11 @@ document.addEventListener('click', async e => {
       }
     }
   }
+}
+// Kept without rendering, so a refresh in between doesn't lose what is being typed.
+document.addEventListener('input', ({target}) => {
+  const id = target.form?.dataset.connect;
+  if (id) s.connecting.set(id, {...(s.connecting.get(id) || connecting(getApp(id))), [target.name]: target.value});
 });
 document.addEventListener('change', ({target}) => {
   const id = target.closest('[data-config]')?.dataset.config;

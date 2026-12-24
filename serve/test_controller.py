@@ -1233,8 +1233,10 @@ class ControllerTest(ServerCase):
         self.assertIn("my-webui", apps["open-webui"]["notice"])
         self.assertIn("~/.hermes", apps["hermes"]["notice"])
         self.assertEqual((listing["web_search"], apps["open-webui"]["wired"]["search"]), ("off", "off"))
-        self.assertTrue(all(a["actions"] == [] for a in apps.values()))
-        self.assertEqual(self.post("/api/apps/hermes/stop", {}, 503)["error"]["code"], "unavailable")
+        for app_id, app in apps.items():
+            agent = app_id in ("hermes", "openclaw")
+            self.assertEqual((app["actions"], app["connected"]), (["install"] if agent else ["install", "connect"], False))
+        self.assertEqual(self.post("/api/apps/hermes/stop", {}, 409)["error"]["code"], "conflict")
         self.post("/api/apps/other/install", {}, 404)
 
     def test_diagnostics(self) -> None:
