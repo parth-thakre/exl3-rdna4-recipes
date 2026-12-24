@@ -1491,13 +1491,15 @@
     const relay = () => ctrl.abort();
     if (outer) { if (outer.aborted) ctrl.abort(); else outer.addEventListener('abort', relay, { once: true }); }
     const t0 = performance.now();
+    const companion = companionHeaders(opts.base || live.base, path);
     try {
       const res = await fetch(`${opts.base || live.base}${path}`, {
         method: opts.method || 'GET',
-        headers: { ...(opts.auth === false ? {} : authHeaders('key' in opts ? opts.key : live.key)), ...(opts.body ? { 'Content-Type': 'application/json' } : {}), ...companionHeaders(opts.base || live.base, path) },
+        headers: { ...(opts.auth === false ? {} : authHeaders('key' in opts ? opts.key : live.key)), ...(opts.body ? { 'Content-Type': 'application/json' } : {}), ...companion },
         body: opts.body ? JSON.stringify(opts.body) : undefined,
         signal: ctrl.signal,
         cache: 'no-store',
+        redirect: companion['X-EXL3-Token'] ? 'error' : 'follow',  // a redirect could carry the token elsewhere
       });
       const ms = performance.now() - t0;
       let json = null;
