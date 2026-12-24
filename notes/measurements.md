@@ -303,8 +303,17 @@ the server started. Each run did code, prose, a tool call, an image, a 26k promp
 | 3.0 bpw, 128k | 1,024 | 963 MiB | passed, 0 failed allocations; 873 tok/s prefill, 145 tok/s code |
 | 3.5 bpw, 64k | 1,024 | 963 MiB | passed; 1,673 tok/s prefill, 134 tok/s code |
 
-`EXL3_INT8_SLICE_N=2048` or `1024` on 3.0 bpw failed to load next to 691 or 963 MiB. The December 24 weights weren't
-measured this way.
+`EXL3_INT8_SLICE_N=2048` or `1024` on 3.0 bpw failed to load next to 691 or 963 MiB.
+
+The December 24 weights, both at `chunk_size` 1,024 with 963 MiB in use before, had 0 failed allocations:
+
+| Weights, context | Checks | Prefill at 26k | 12 images with a number and a colour | Peak |
+|:---|:---|---:|---:|---:|
+| 3.0 bpw, 128k | 10 of 11; a greedy coding prompt was still reasoning after 6,000 tokens | 1,426 tok/s | 10 read correctly | 15,514 MiB |
+| 3.5 bpw, 64k | 11 of 11 | 662 tok/s | 12 read correctly | 16,217 MiB |
+
+On the image built from `4023a3a`, the December 24 3.0 bpw weights read 1 of the 12 images correctly, dropping digits. On this
+engine they read 11 of 12 with the card free, and the December 19 weights 12 of 12.
 
 ### Muse-Glimmer-1.5-30B (2026-12-19)
 
