@@ -35,7 +35,7 @@ After running the [host build steps](../README.md#host-install), download a quan
 
 Stop any running TabbyAPI instance with `serve/stop_tabby.sh` first. Query the [OpenAI-compatible endpoint](../README.md#calling-the-api) with `"model": "Muse-Glimmer-1.5-30B-EXL3-3.0bpw"` (or `-3.5bpw`) and `"reasoning_effort"` set to `low`, `medium`, `high`, or `xhigh`.
 
-On Windows 11, `3.0 bpw` also runs under WSL2 (`128k`, DFlash2, `103–115 tok/s`) via `MODEL=glimmer setup/setup_wsl2.sh` and `MODEL=glimmer serve/run_wsl2.sh` — see [docs/wsl2.md](wsl2.md).
+On Windows 11, `3.0 bpw` also runs under WSL2 (`128k`, DFlash2, `103–115 tok/s` on the original weights) via `MODEL=glimmer setup/setup_wsl2.sh` and `MODEL=glimmer serve/run_wsl2.sh` — see [docs/wsl2.md](wsl2.md).
 
 ## Full GPU or headroom
 
@@ -48,18 +48,19 @@ Both Linux recipes keep DFlash2, vision and two slots sharing the Q4 cache. Choo
 | 3.5 bpw | Full GPU | `MODEL=glimmer35 CTX=full container/run.sh` | `QUANT=3.5 CTX=256k EXL3_INT8_SLICE_N=2048 serve/run_tabby_glimmer.sh` |
 | 3.5 bpw | Headroom | `MODEL=glimmer35 CTX=headroom container/run.sh` | `QUANT=3.5 CTX=96k EXL3_INT8_SLICE_N=2048 serve/run_tabby_glimmer.sh` |
 
-For 3.5 bpw, `container/run.sh` sets `EXL3_INT8_SLICE_N=2048` unless you override it. This splits reconstruction into smaller pieces. With the original buffer size, a 120k prompt after code and image requests failed on a 256 MiB allocation. Leave the 3.0 bpw buffer size at its default.
+For 3.5 bpw, `container/run.sh` sets `EXL3_INT8_SLICE_N=2048` unless you override it. This splits reconstruction into smaller pieces. With the original buffer size, a 120k prompt after code and image requests failed on a 256 MiB allocation. Scope the override to the 3.5 bpw command. With it set on 3.0 bpw, 288k and 320k failed to load.
 
 ### December 24 weights on the RX 9070 XT
 
 | Recipe | Context | Solo / two slots (tok/s) | Prompt tokens | Prefill (tok/s) | Exact recall | Free at peak |
 |:---|---:|---:|---:|---:|---:|---:|
-| 3.0 full | 320k | 153.8 / 210.0 | 309,965 | 1,089 | 1/1 | 347 MiB |
+| 3.0 full | 320k | 153.9 / 210.3 | 310,041 | 1,082 | 4/4 | 346 MiB |
 | 3.0 headroom | 192k | 153.9 / 210.5 | 190,051 | 1,299 | 4/4 | 1,128 MiB |
 | 3.5 full | 256k | 151.0 / 202.1 | 249,643 | 1,156 | 4/4 | 225 MiB |
 | 3.5 headroom | 96k | 150.8 / 201.9 | 94,059 | 1,410 | 4/4 | 706 MiB |
+| 3.5 default | 128k | 151.7 / 202.4 | 120,059 | 1,514 | 4/4 | 593 MiB |
 
-Rootless Podman, ExLlamaV3 1.7.5, 32 GB host RAM, 16,304 MiB VRAM (57 MiB idle). Solo speed averages three greedy Python prompts at low effort, up to 1,024 tokens each, measured from the first streamed token. Two-slot speed averages three pairs over wall time after warm-up. Each server then handled a tool call and an image before the long prompt. Prefill is prompt tokens divided by time to first token. The 320k run used one midpoint code and recovered from an allocation retry. The other runs placed four references at 6%, 32%, 51% and 94%. Free VRAM is the measured margin on a dedicated card. A desktop can use more than this.
+Rootless Podman, ExLlamaV3 1.7.5, 32 GB host RAM, 16,304 MiB VRAM (57 MiB idle). Solo speed averages three greedy Python prompts at low effort, up to 1,024 tokens each, measured from the first streamed token. Two-slot speed averages three pairs over wall time after warm-up. Each server then handled a tool call and an image before the long prompt. Prefill is prompt tokens divided by time to first token. Each prompt had four references at 6%, 32%, 51% and 94%. Both 320k trials needed an [allocation retry](../notes/measurements.md#muse-glimmer-15-30b-2026-12-24) after vision. Use headroom if another application shares the card. Free VRAM is the measured margin on a dedicated card. A desktop can use more than this.
 
 ## 3.0 vs 3.5 bpw
 
@@ -85,6 +86,7 @@ For more than 256k tokens, use the 3.0 bpw full GPU recipe. For higher precision
 | Variable | Behavior |
 |:---|:---|
 | `QUANT` | `3.0` (default, 256k, `chunk_size: 2048`) or `3.5` (128k, `chunk_size: 1024`). Container uses `MODEL=glimmer35`. |
+| `EXL3_INT8_SLICE_N` | Set to `2048` for 3.5 bpw on the host. The container launcher sets this automatically for `glimmer35`. |
 | `CTX` | `4k`–`1024k`. See the [tested context sizes](#full-gpu-or-headroom) before increasing it. |
 | `BATCH` | Concurrent slots (default `2`). |
 | `DRAFT` | `dflash2` (default) or `none` (drops code throughput ~3×, frees drafter VRAM). |
@@ -164,7 +166,7 @@ Because the `3.0 bpw` quant uses integer 3-bit linears, it already runs on the i
 
 ## Sharing the GPU
 
-Start with the [headroom recipe](#full-gpu-or-headroom) and check how much VRAM your desktop uses. The original benchmarks above ran on a dedicated card (`57.1 MiB` idle) without a desktop compositor. At full depth, `3.0 bpw` (256k) peaked `61 MiB` below the card's `16,304 MiB` ceiling, and `3.5 bpw` (128k) left `399 MiB` of headroom (before `EXL3_DFLASH2_HOST_CB=1`'s additional `197 MiB` savings).
+Check how much VRAM your desktop uses before starting. The [headroom recipes](#full-gpu-or-headroom) left 1,128 MiB free at 3.0 bpw and 706 MiB at 3.5 bpw. For a 1 GiB desktop, start with 3.0 bpw and consider `BATCH=1` or a shorter context. These margins are measurements on an otherwise idle GPU, not reservations. The original benchmarks above ran on a dedicated card (`57.1 MiB` idle) without a desktop compositor. At full depth, `3.0 bpw` (256k) peaked `61 MiB` below the card's `16,304 MiB` ceiling, and `3.5 bpw` (128k) left `399 MiB` of headroom (before `EXL3_DFLASH2_HOST_CB=1`'s additional `197 MiB` savings).
 
 If your display runs on the same RX 9070 XT, free VRAM in this order (savings vary by compositor):
 

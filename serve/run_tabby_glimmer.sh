@@ -4,7 +4,7 @@
 # once. Download the weights first: setup/download_models.sh glimmer (~16.3 GB with the drafter) or glimmer35 (~18.2 GB).
 #
 #   serve/run_tabby_glimmer.sh                   http://127.0.0.1:8096/v1 (3.0 bpw, 256k shared, 2 slots); needs the card to itself
-#   QUANT=3.5 serve/run_tabby_glimmer.sh         3.5 bpw preset: higher precision, 128k, chunk_size 1024
+#   QUANT=3.5 EXL3_INT8_SLICE_N=2048 serve/run_tabby_glimmer.sh  3.5 bpw preset, 128k, chunk_size 1024
 #   CTX=128k serve/run_tabby_glimmer.sh          another context size (any CTX=<n>k from 4k to 1024k; QUANT=3.5 defaults to 128k)
 #   BATCH=1 serve/run_tabby_glimmer.sh           one request at a time (1 to 64)
 #   DRAFT=none serve/run_tabby_glimmer.sh        no drafting (about 3x slower; DRAFT=dflash2 sets the drafter's settings)
