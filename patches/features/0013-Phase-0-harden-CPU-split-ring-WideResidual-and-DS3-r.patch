@@ -1,4 +1,4 @@
-From 929c7d19ac72115e20366dbb60c9343290208f90 Mon Sep 17 00:00:00 2001
+From e07a8caf2cf94f662fee9cccad3315639e3bb3ee Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 02:31:53 +0530
 Subject: [PATCH 13/28] Phase 0: harden CPU split ring, WideResidual, and DS3
@@ -47,20 +47,20 @@ Fixes every P0 and P1 finding from the 1bec38bf..118c7d3c audit:
  exllamav3/modules/hyperconnections.py         |  91 +++--
  exllamav3/modules/module.py                   |   5 +
  exllamav3/modules/transformer.py              | 321 +++++++++---------
- exllamav3/util/tensor.py                      |   4 +
+ exllamav3/util/tensor.py                      |  13 +-
  .../kernels/hyperconnections/test_wr_site.py  |  90 ++++-
  .../kernels/routing/test_routing_ds3_fused.py | 140 ++++++++
  tests/modules/test_nemochonk_moe_early.py     | 180 ++++++++++
  tests/moe_cpu/test_moe_split_safety.py        | 301 ++++++++++++++++
- 21 files changed, 1680 insertions(+), 378 deletions(-)
+ 21 files changed, 1687 insertions(+), 380 deletions(-)
  create mode 100644 tests/kernels/routing/test_routing_ds3_fused.py
  create mode 100644 tests/moe_cpu/test_moe_split_safety.py
 
 diff --git a/exllamav3/exllamav3_ext/bindings.cpp b/exllamav3/exllamav3_ext/bindings.cpp
-index 650f25b7..096139bc 100644
+index b47679a8..2a35316e 100644
 --- a/exllamav3/exllamav3_ext/bindings.cpp
 +++ b/exllamav3/exllamav3_ext/bindings.cpp
-@@ -136,7 +136,9 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+@@ -137,7 +137,9 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
      m.def("routing_sel_norm", &routing_sel_norm, "routing_sel_norm");
      m.def("moe_split_map", &moe_split_map, "moe_split_map");
      m.def("moe_split_issue", &moe_split_issue, "moe_split_issue");
@@ -71,7 +71,7 @@ index 650f25b7..096139bc 100644
      m.def("dsv4_compress", &dsv4_compress, "dsv4_compress");
      m.def("dsv4_pool_quant_scatter", &dsv4_pool_quant_scatter, "dsv4_pool_quant_scatter");
      m.def("dsv4_ring_append", &dsv4_ring_append, "dsv4_ring_append");
-@@ -260,6 +262,10 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+@@ -261,6 +263,10 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
      m.def("exl3_moe_flag_wait", &exl3_moe_flag_wait, "exl3_moe_flag_wait");
      m.def("exl3_moe_split_issue_fused", &exl3_moe_split_issue_fused, "exl3_moe_split_issue_fused");
      m.def("exl3_moe_split_collect_fused", &exl3_moe_split_collect_fused, "exl3_moe_split_collect_fused");
@@ -1135,7 +1135,7 @@ index 0a886da5..d830be0a 100644
  
  void routing_sel_norm
 diff --git a/exllamav3/generator/generator.py b/exllamav3/generator/generator.py
-index ce888dd6..9cdf4b9d 100644
+index 9f73c742..6c207dd9 100644
 --- a/exllamav3/generator/generator.py
 +++ b/exllamav3/generator/generator.py
 @@ -1924,6 +1924,9 @@ class Generator:
@@ -1149,10 +1149,10 @@ index ce888dd6..9cdf4b9d 100644
              set_moe_cpu_hot(config, text = False, draft = True)
  
 diff --git a/exllamav3/model/model_ls.py b/exllamav3/model/model_ls.py
-index 4f6a921f..9ccdaa61 100644
+index b585d0ef..5d3f9f6e 100644
 --- a/exllamav3/model/model_ls.py
 +++ b/exllamav3/model/model_ls.py
-@@ -663,6 +663,8 @@ class Model_LSMixin(ABC):
+@@ -703,6 +703,8 @@ class Model_LSMixin(ABC):
          hc_flush(params)
          params.pop("_gr_export_next", None)
          del params["prefill"]
@@ -1161,7 +1161,7 @@ index 4f6a921f..9ccdaa61 100644
          return None
  
  
-@@ -686,5 +688,7 @@ class Model_LSMixin(ABC):
+@@ -726,5 +728,7 @@ class Model_LSMixin(ABC):
          pending = params.pop("resid_pending", None)
          if pending is not None:
              x += pending
@@ -1585,10 +1585,10 @@ index ac6e9455..4f3bbef4 100644
          # Last counted host out releases the process-wide placement: restore the mask
          # saved at apply time so processes spawned afterwards (and a later load, which
 diff --git a/exllamav3/modules/block_sparse_mlp.py b/exllamav3/modules/block_sparse_mlp.py
-index d3c62e2e..49fa7e95 100644
+index 372c50b7..38d69932 100644
 --- a/exllamav3/modules/block_sparse_mlp.py
 +++ b/exllamav3/modules/block_sparse_mlp.py
-@@ -1438,9 +1438,25 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -1455,9 +1455,25 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
          params: dict,
          out_dtype: torch.dtype | None = None
      ) -> torch.Tensor:
@@ -1616,7 +1616,7 @@ index d3c62e2e..49fa7e95 100644
  
          if self.alt_residual_channel:
              y = params["residual"].view(-1, self.hidden_size)
-@@ -1598,6 +1614,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -1615,6 +1631,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
                      )
                  if not params.get("autosplit_measure"):
                      cpu_partial, cpu_pending = self.cpu_split_submit(y, bsz, selected_experts, routing_weights)
@@ -1624,7 +1624,7 @@ index d3c62e2e..49fa7e95 100644
  
          fhs_ext = None
          if self.cpu_offload:
-@@ -1608,6 +1625,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -1625,6 +1642,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
                  )
              final_hidden_states, cpu_pending = self.cpu_offload_issue(
                  eshape, y, selected_experts, routing_weights, params)
@@ -1632,7 +1632,7 @@ index d3c62e2e..49fa7e95 100644
  
          # Empty slice
          elif self.intermediate_size == 0 or self.num_local_experts == 0:
-@@ -2076,6 +2094,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -2093,6 +2111,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
              final_hidden_states = self.cpu_split_combine(
                  final_hidden_states, cpu_partial, cpu_pending, eshape
              )
@@ -1664,7 +1664,7 @@ index 128e4def..0177638d 100644
          """Fold the CPU tail partial into the routed sum (stream-ordered: the collect
          enqueues a flag wait ahead of the readback, so the add consumes the worker's output
 diff --git a/exllamav3/modules/block_sparse_mlp_routing.py b/exllamav3/modules/block_sparse_mlp_routing.py
-index 4a53b32f..56fb7893 100644
+index d263fbd0..e04ac226 100644
 --- a/exllamav3/modules/block_sparse_mlp_routing.py
 +++ b/exllamav3/modules/block_sparse_mlp_routing.py
 @@ -10,6 +10,7 @@ import torch
@@ -1689,7 +1689,7 @@ index 4a53b32f..56fb7893 100644
  _DS3_FUSED_MAX_ROWS = 8   # rows one fused launch routes (one selection warp per row)
  # Grouped DS3 routers project decode/MTP-class row counts (<= _ROUTING_F32_FAST_MIN_R) with the fixed-order fp32
  # kernel (the same bits per row as the single-row GEMV) instead of an fp32 matmul; 0 keeps the matmul
-@@ -101,10 +103,28 @@ class RoutingCFG:
+@@ -103,10 +105,28 @@ class RoutingCFG:
      gate_tensor_f32: torch.Tensor | None = None       # grouped DS3 router: fp32 gate for multi-row logits, lazy
      e_score_bias_f32: torch.Tensor | None = None      # grouped DS3 router: fp32 selection bias, lazy
      router_logits_f32_bsz1: torch.Tensor | None = None   # grouped DS3 router: single-row fp32 logits, lazy
@@ -1719,7 +1719,7 @@ index 4a53b32f..56fb7893 100644
  def _gate_t(cfg):
      """Transposed (E, K) half gate for the single-row GEMV, plus the int8 hi/lo slices and row
      scales for the deterministic multi-row projection (ext.routing_gemm_det), both built lazily
-@@ -232,18 +252,22 @@ def routing_ds3(bsz, cfg, y, params):
+@@ -234,18 +254,22 @@ def routing_ds3(bsz, cfg, y, params):
          cfg.e_score_bias_f32 = cfg.e_score_correction_bias.float().contiguous()
      if bsz == 1:
          _gate_t(cfg)
@@ -1736,7 +1736,7 @@ index 4a53b32f..56fb7893 100644
 +            selected_experts, routing_weights = cfg.selected_experts_bsz1, cfg.routing_weights_bsz1
 +        else:
 +            _, selected_experts, routing_weights = _routing_buffers(cfg, 1, dev)
-+            logits = g_tensor_cache.get_bucketed(dev, E, torch.float, "moe_route_logits_f32").view(1, E)
++            logits = g_tensor_cache.get(dev, (ROUTING_CACHE_ROWS, E), torch.float, "moe_route_logits_f32")[:1]
          if _ds3_bsz1_fused and cfg.n_group == 1 and cfg.topk_group == 1 and y.dtype == torch.half:
 -            if cfg.route_counter is None:
 -                cfg.route_counter = torch.zeros((1,), dtype = torch.int32, device = y.device)
@@ -1749,7 +1749,7 @@ index 4a53b32f..56fb7893 100644
              )
              return selected_experts, routing_weights
          ext.routing_gemv_f32(y.view(-1), cfg.gate_tensor_t, logits.view(-1))
-@@ -257,11 +281,9 @@ def routing_ds3(bsz, cfg, y, params):
+@@ -259,11 +283,9 @@ def routing_ds3(bsz, cfg, y, params):
          y2 = y2 if y2.is_contiguous() else y2.contiguous()
          if _ds3_bsz1_fused and bsz <= _DS3_FUSED_MAX_ROWS and cfg.n_group == 1 and cfg.topk_group == 1:
              # Verify windows / small batches: projection + selection in one launch (see the bsz-1 path)
@@ -1763,7 +1763,7 @@ index 4a53b32f..56fb7893 100644
              return selected_experts, routing_weights
          ext.routing_gemv_f32(y2, cfg.gate_tensor_t, logits)
 diff --git a/exllamav3/modules/hyperconnections.py b/exllamav3/modules/hyperconnections.py
-index 2593b80f..e31f469a 100644
+index 2cabe563..a22bbc7c 100644
 --- a/exllamav3/modules/hyperconnections.py
 +++ b/exllamav3/modules/hyperconnections.py
 @@ -41,6 +41,14 @@ _wr_fused = os.environ.get("EXL3_WR_FUSED", "1") != "0" and hasattr(ext, "wr_sit
@@ -1827,7 +1827,7 @@ index 2593b80f..e31f469a 100644
                  wc = self._ws_cache
                  if wc is not None and wc[0] == ws_key:
                      dots, post0, post1, mixed = wc[1]
-@@ -1266,38 +1279,57 @@ class WideResidual(Module):
+@@ -1267,38 +1280,57 @@ class WideResidual(Module):
          return (
              _wr_fused and streams.dim() == 4 and streams.dtype == torch.float and streams.is_contiguous() and
              streams.shape[2] == self.hc_mult and 2 <= self.hc_mult <= 4 and
@@ -1899,7 +1899,7 @@ index 2593b80f..e31f469a 100644
  
      def fused_read(self, streams: torch.Tensor, params: dict, norm = None, second = None):
          """
-@@ -1309,23 +1341,29 @@ class WideResidual(Module):
+@@ -1310,23 +1342,29 @@ class WideResidual(Module):
          if not self._fused_ok(streams):
              return None
          b, s, H, D = streams.shape
@@ -1932,7 +1932,7 @@ index 2593b80f..e31f469a 100644
              outs.append(out)
              if na is not None:
                  call += [hc._alpha_host, na[0], out.view(b * s, D), na[1], na[2], na[3], True]
-@@ -1334,6 +1372,8 @@ class WideResidual(Module):
+@@ -1335,6 +1373,8 @@ class WideResidual(Module):
          if len(args) == 1:
              call += [None, None, None, 0.0, 0.0, 1.0, False]
          ext.wr_site(*call)
@@ -1941,7 +1941,7 @@ index 2593b80f..e31f469a 100644
          return tuple(outs) if second is not None else outs[0]
  
      @override
-@@ -1412,8 +1452,11 @@ class WideResidual(Module):
+@@ -1413,8 +1453,11 @@ class WideResidual(Module):
          if (
              post is self._w and comb is self._gamma and self._wg is not None and
              "quant_preserve" not in params and "capture" not in params and self._fused_ok(x) and
@@ -1971,7 +1971,7 @@ index 88f89107..9c654c74 100644
              # blocking the host; the copy is stream-ordered ahead of the consuming kernels.
              # Device-to-device moves go through to_device, which bounces them via host memory
 diff --git a/exllamav3/modules/transformer.py b/exllamav3/modules/transformer.py
-index 994e2d2b..e1e59e69 100644
+index 1087ff90..2b92d6b5 100644
 --- a/exllamav3/modules/transformer.py
 +++ b/exllamav3/modules/transformer.py
 @@ -213,8 +213,9 @@ class TransformerBlock(Module):
@@ -2329,20 +2329,40 @@ index 994e2d2b..e1e59e69 100644
  
          return to2(x, out_dtype, self.out_dtype)
 diff --git a/exllamav3/util/tensor.py b/exllamav3/util/tensor.py
-index 5d25f936..74a293d4 100644
+index 33b90227..a03af480 100644
 --- a/exllamav3/util/tensor.py
 +++ b/exllamav3/util/tensor.py
-@@ -232,6 +232,10 @@ class GTensorCache:
+@@ -230,11 +230,20 @@ class GTensorCache:
+         self.cache = {}
+         self.gen = 0
  
-     def make_key(self, device, shape, dtype, x):
-         device = torch.device(device)
-+        if device.type == "cuda":
-+            sid = torch.cuda.current_stream(device).cuda_stream
-+            if sid != 0 and not torch.cuda.is_current_stream_capturing():
-+                return f"{device}/s{sid}/{str(shape)}/{str(dtype)}/{x}"
-         return f"{device}/{str(shape)}/{str(dtype)}/{x}"
- 
++    @staticmethod
++    def _stream_id(device: torch.device) -> int:
++        """Key component that gives work on a non-default stream its own workspaces: two streams sharing one kept
++        buffer would race. 0 on the default stream and during graph capture (captured buffers must stay static)."""
++        if device.type != "cuda":
++            return 0
++        sid = torch.cuda.current_stream(device).cuda_stream
++        return sid if sid != 0 and not torch.cuda.is_current_stream_capturing() else 0
++
      def get(self, device, shape, dtype, x = ""):
+         if type(device) is not torch.device:
+             device = torch.device(device)
+         tshape = shape if type(shape) is tuple else tuple(shape)
+-        key = (device, tshape, dtype, x)
++        key = (device, self._stream_id(device), tshape, dtype, x)
+         entry = self.cache.get(key)
+         if entry is None:
+             v = torch.empty(tshape, dtype = dtype, device = device)
+@@ -253,7 +262,7 @@ class GTensorCache:
+         if type(device) is not torch.device:
+             device = torch.device(device)
+         if rows <= (self.SCRATCH_STATIC_ROWS if static_rows is None else static_rows):
+-            key = (device, None, dtype, x)
++            key = (device, self._stream_id(device), None, dtype, x)
+             entry = self.cache.get(key)
+             if entry is not None:
+                 refc, v = entry
 diff --git a/tests/kernels/hyperconnections/test_wr_site.py b/tests/kernels/hyperconnections/test_wr_site.py
 index 77bca120..56c969ce 100644
 --- a/tests/kernels/hyperconnections/test_wr_site.py

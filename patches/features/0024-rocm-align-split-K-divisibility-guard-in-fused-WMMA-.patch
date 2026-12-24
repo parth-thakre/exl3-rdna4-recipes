@@ -1,4 +1,4 @@
-From 1399143237a48e9e41d3a20b381d54d9d9f298e3 Mon Sep 17 00:00:00 2001
+From ef9487f0623ae631bf4522244fcf8b060ad49151 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 06:33:48 +0530
 Subject: [PATCH 24/28] rocm: align split-K divisibility guard in fused WMMA
@@ -9,7 +9,7 @@ Subject: [PATCH 24/28] rocm: align split-K divisibility guard in fused WMMA
  1 file changed, 3 insertions(+), 1 deletion(-)
 
 diff --git a/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_multirow_rdna.cu b/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_multirow_rdna.cu
-index cd73566c..3cc82228 100644
+index 0233a3fa..69b85841 100644
 --- a/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_multirow_rdna.cu
 +++ b/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_multirow_rdna.cu
 @@ -1890,7 +1890,9 @@ bool exl3_gemv_multirow_try_launch

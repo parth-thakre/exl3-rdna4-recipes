@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Stdlib-only contract test suite for mock_tabby.py against TabbyAPI d6c644d shapes.
+Stdlib-only contract test suite for mock_tabby.py against TabbyAPI e0a192d8 shapes.
 
 Starts dashboard/scripts/mock_tabby.py on an ephemeral free port with --api-key set
 and verifies routes, auth, CORS preflight (localhost + Origin: null + HTTPS),
@@ -112,7 +112,7 @@ def run_tests(port: int) -> None:
 
     check("GET /health (no auth, CORS header)", test_health)
 
-    # 2. Auth enforcement (401 shapes match common/auth.py:237-260)
+    # 2. Auth enforcement (401 shapes match common/auth.py:236-259)
     def test_auth_401() -> None:
         st, hdrs, raw = request_raw(port, "GET", "/v1/model", headers={"Origin": "http://127.0.0.1:8080"})
         assert st == 401, f"expected 401 without key, got {st}"

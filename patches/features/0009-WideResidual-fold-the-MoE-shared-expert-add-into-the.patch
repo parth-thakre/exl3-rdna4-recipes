@@ -1,4 +1,4 @@
-From 6a7a240c93e8a1c8990f4149893728114d3141f0 Mon Sep 17 00:00:00 2001
+From 4124ce08d133c02f0e4908aa88742e7ff90b75d7 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 23:45:12 +0530
 Subject: [PATCH 09/28] WideResidual: fold the MoE shared-expert add into the
@@ -112,10 +112,10 @@ index 7296ef2e..6b4718e9 100644
      const c10::optional<at::Tensor>& alpha0,
      const c10::optional<at::Tensor>& w0,
 diff --git a/exllamav3/modules/block_sparse_mlp.py b/exllamav3/modules/block_sparse_mlp.py
-index 8441f944..d3c62e2e 100644
+index a6238f7d..372c50b7 100644
 --- a/exllamav3/modules/block_sparse_mlp.py
 +++ b/exllamav3/modules/block_sparse_mlp.py
-@@ -1377,6 +1377,10 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -1394,6 +1394,10 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
          return ok
  
  
@@ -126,7 +126,7 @@ index 8441f944..d3c62e2e 100644
      def can_issue_early(self, rows: int, params: dict) -> bool:
          """
          True when this step's CPU split job can be routed and handed to the worker before the
-@@ -2153,6 +2157,13 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -2170,6 +2174,13 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
                          ext.add_sigmoid_gate(y, z, final_hidden_states)
                      else:
                          ext.add_sigmoid_gate_proj(y, x, final_hidden_states, self.shared_gate.inner.weight)
@@ -141,7 +141,7 @@ index 8441f944..d3c62e2e 100644
                      final_hidden_states += y
  
 diff --git a/exllamav3/modules/hyperconnections.py b/exllamav3/modules/hyperconnections.py
-index a1a6735b..2593b80f 100644
+index 0abe06f8..2cabe563 100644
 --- a/exllamav3/modules/hyperconnections.py
 +++ b/exllamav3/modules/hyperconnections.py
 @@ -37,7 +37,8 @@ _HC_FOLD_MAX_R = HC_FOLD_MAX_R
@@ -166,7 +166,7 @@ index a1a6735b..2593b80f 100644
                      None, None, None, 0.0, 0.0, 1.0, False, None, None, None, 0.0, 0.0, 1.0, False)
      elif p is not None:
          x, y, post, comb = p
-@@ -1268,6 +1269,10 @@ class WideResidual(Module):
+@@ -1269,6 +1270,10 @@ class WideResidual(Module):
              streams.shape[3] % 4 == 0 and streams.shape[3] <= 4096 and streams.device.type == "cuda"
          )
  
@@ -177,7 +177,7 @@ index a1a6735b..2593b80f 100644
      @staticmethod
      def _norm_args(norm, params: dict, D: int):
          """(weight, eps, constant_bias, constant_scale) when the RMSNorm can run inside wr_site, else None"""
-@@ -1282,17 +1287,17 @@ class WideResidual(Module):
+@@ -1283,17 +1288,17 @@ class WideResidual(Module):
  
      @staticmethod
      def _take_pending(params: dict, streams: torch.Tensor):
@@ -200,7 +200,7 @@ index a1a6735b..2593b80f 100644
  
      def fused_read(self, streams: torch.Tensor, params: dict, norm = None, second = None):
          """
-@@ -1315,9 +1320,10 @@ class WideResidual(Module):
+@@ -1316,9 +1321,10 @@ class WideResidual(Module):
                  if na is None:
                      return None
              args.append((hc, na))
@@ -213,7 +213,7 @@ index a1a6735b..2593b80f 100644
          for hc, na in args:
              out = torch.empty((b, s, D), dtype = torch.half if na is not None else torch.float, device = streams.device)
              outs.append(out)
-@@ -1398,17 +1404,22 @@ class WideResidual(Module):
+@@ -1399,17 +1405,22 @@ class WideResidual(Module):
          post: torch.Tensor,
          comb: torch.Tensor | None,
          params: dict,
@@ -239,7 +239,7 @@ index a1a6735b..2593b80f 100644
          if "quant_preserve" in params or "capture" in params:
              return x * comb + delta
 diff --git a/exllamav3/modules/transformer.py b/exllamav3/modules/transformer.py
-index 0da3d5f9..994e2d2b 100644
+index 2c5ccb9c..1087ff90 100644
 --- a/exllamav3/modules/transformer.py
 +++ b/exllamav3/modules/transformer.py
 @@ -336,6 +336,15 @@ class TransformerBlock(Module):

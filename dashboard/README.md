@@ -54,11 +54,11 @@ Harnesses that read their own config can use the base URL `http://127.0.0.1:8097
 
 ```bash
 python3 dashboard/scripts/validate_data.py      # schema, sources, commit pins, served ids/drafters/templates vs serve/config*.yml
-python3 dashboard/scripts/contract_test.py      # the TabbyAPI test double against the d6c644d contract
+python3 dashboard/scripts/contract_test.py      # the TabbyAPI test double against the e0a192d8 contract
 python3 serve/test_tabby_telemetry.py           # the collector: passthrough, logging, summary, series, probe, CLI
 ```
 
-`scripts/mock_tabby.py` is a stdlib test double of TabbyAPI d6c644d. It covers routes, auth, CORS, CRLF SSE, `usage` and `timings`, tool-call deltas, `/v1/status`, and admin load and unload with progress. Use it to try the Live tab without a GPU:
+`scripts/mock_tabby.py` is a stdlib test double of TabbyAPI e0a192d8. It covers routes, auth, CORS, CRLF SSE, `usage` and `timings`, tool-call deltas, `/v1/status`, and admin load and unload with progress. Use it to try the Live tab without a GPU:
 
 ```bash
 python3 dashboard/scripts/mock_tabby.py --port 18096 --api-key test --admin-key admin &

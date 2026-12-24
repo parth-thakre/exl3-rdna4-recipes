@@ -3,14 +3,14 @@
     "repo": "parth-thakre/exl3-rdna4-recipes",
     "repo_url": "https://github.com/parth-thakre/exl3-rdna4-recipes",
     "updated_date": "2026-12-24",
-    "exllamav3_commit": "603c31c4bc6c209b9893dbdfcbaebba8753c3807",
-    "exllamav3_short": "603c31c4",
-    "exllamav3_version": "v1.7.5",
+    "exllamav3_commit": "622581511f8c06dbf4392d07084910752101bb58",
+    "exllamav3_short": "62258151",
+    "exllamav3_version": "v1.7.5+53",
     "patch_commit_count": 28,
-    "tabby_commit": "d6c644d4db3b53fee10506fa2912d9f2629e9b77",
-    "tabby_short": "d6c644d",
+    "tabby_commit": "e0a192d84d636be6ed29437994440dcd1c3649f1",
+    "tabby_short": "e0a192d8",
     "endpoint_default": "http://127.0.0.1:8096/v1",
-    "note": "Every numeric benchmark value in this file is measured on Parth's RX 9070 XT (gfx1201, 16,304 MiB) + Ryzen 7 9700X (avx512-vbmi) + 32 GB DDR5 on native Fedora 45 Linux. Each dataset cites its exact repo/log source and notes where separate runs or harnesses differ. The recipe ships ExLlamaV3 603c31c4 (v1.7.5) with 28 patches; figures from earlier bases name the base they were measured on."
+    "note": "Every numeric benchmark value in this file is measured on Parth's RX 9070 XT (gfx1201, 16,304 MiB) + Ryzen 7 9700X (avx512-vbmi) + 32 GB DDR5 on native Fedora 45 Linux. Each dataset cites its exact repo/log source and notes where separate runs or harnesses differ. The recipe ships ExLlamaV3 62258151 (v1.7.5 + 53 commits) with 28 patches; figures from earlier bases name the base they were measured on."
   },
   "hardware": {
     "gpu": "AMD Radeon RX 9070 XT (16 GB, gfx1201, 16,304 MiB)",
@@ -716,7 +716,7 @@
     },
     "version_progression": {
       "title": "ExLlamaV3 RDNA4 Progression (ba40190 → e900f844 → 889cdeb9 → 40631551)",
-      "subtitle": "Live TabbyAPI measurements on Parth's RX 9070 XT. The last two rows (889cdeb9 vs 40631551) use the identical 3-profile harness (verify_*_tabby.py); earlier rows reflect their respective verification suites (null = not run on that base at that length). The current base, 603c31c4 (v1.7.5) with 28 patches, isn't a row because it was measured directly in ExLlamaV3: Qwen4 coding ran at 137.5 tok/s solo and 209.0 at batch 4, against 121.1 solo for the previous patch stack on v1.7.5.",
+      "subtitle": "Live TabbyAPI measurements on Parth's RX 9070 XT. The last two rows (889cdeb9 vs 40631551) use the identical 3-profile harness (verify_*_tabby.py); earlier rows reflect their respective verification suites (null = not run on that base at that length). The v1.7.5 base (603c31c4 with 28 patches) isn't a row because it was measured directly in ExLlamaV3: Qwen4 coding ran at 137.5 tok/s solo and 209.0 at batch 4, against 121.1 solo for the previous patch stack on v1.7.5.",
       "source": "logs/levelup_40631551/qwen4_clean_load_40631551.log, logs/rebase_889cdeb9/tabby_889_results.json & #e900f844-2026-12-08-to-2026-12-09",
       "rows": [
         {
@@ -1325,7 +1325,7 @@
           "connect"
         ],
         "symptom": "Codex CLI or Claude Code fail with 404s against the server.",
-        "cause": "Codex CLI speaks the Responses API (`/v1/responses`) and Claude Code the Anthropic Messages API (`/v1/messages`). TabbyAPI d6c644d serves neither.",
+        "cause": "Codex CLI speaks the Responses API (`/v1/responses`) and Claude Code the Anthropic Messages API (`/v1/messages`). TabbyAPI e0a192d8 serves neither.",
         "fix": "Put a translating proxy such as LiteLLM in front; Setup has both configs.",
         "command": "curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8096/v1/responses; echo",
         "expect": "404, because TabbyAPI has no /v1/responses; Codex needs the proxy.",

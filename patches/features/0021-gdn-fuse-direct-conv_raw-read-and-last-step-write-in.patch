@@ -1,4 +1,4 @@
-From 42a0d262c694620ca121c462e2eb3f2b57199b65 Mon Sep 17 00:00:00 2001
+From aa7ce671c3209330363c2c20ff5ef8f33e98038a Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 05:44:11 +0530
 Subject: [PATCH 21/28] gdn: fuse direct conv_raw read and last-step write into
@@ -11,7 +11,7 @@ Subject: [PATCH 21/28] gdn: fuse direct conv_raw read and last-step write into
  3 files changed, 382 insertions(+), 24 deletions(-)
 
 diff --git a/exllamav3/exllamav3_ext/gdn.cu b/exllamav3/exllamav3_ext/gdn.cu
-index 82b596d6..8acb13f8 100644
+index d89961a3..9fba0591 100644
 --- a/exllamav3/exllamav3_ext/gdn.cu
 +++ b/exllamav3/exllamav3_ext/gdn.cu
 @@ -1095,6 +1095,201 @@ __device__ __forceinline__ void scan_body_128x64

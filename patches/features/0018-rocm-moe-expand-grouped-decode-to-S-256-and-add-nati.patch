@@ -1,4 +1,4 @@
-From bb4a45eae3271365546f06ac435f32dcf5dadc58 Mon Sep 17 00:00:00 2001
+From 3f4792e4d17d334e2c6fe56e32a71a7a81d4411a Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 04:34:44 +0530
 Subject: [PATCH 18/28] rocm moe: expand grouped decode to S<=256 and add
@@ -278,7 +278,7 @@ index 2f168931..cdddda02 100644
  
  // Completion counter: every thread fences its own stores, then one thread arrives. Returns true
 diff --git a/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_multirow_rdna.cu b/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_multirow_rdna.cu
-index 9fa5412a..3d0178fb 100644
+index 206932cc..0f63f502 100644
 --- a/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_multirow_rdna.cu
 +++ b/exllamav3/exllamav3_ext/rocm/quant/exl3_gemv_multirow_rdna.cu
 @@ -143,13 +143,13 @@ struct Exl3GemvMrParams

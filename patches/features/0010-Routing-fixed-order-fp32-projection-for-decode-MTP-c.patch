@@ -1,4 +1,4 @@
-From 0a28d8e36f3db98d0a380ff7fe00d49d5dd9581f Mon Sep 17 00:00:00 2001
+From 0247cea9445f0d3c589b020a2d4901648a0f0ee1 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 00:17:39 +0530
 Subject: [PATCH 10/28] Routing: fixed-order fp32 projection for
@@ -26,7 +26,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 15 insertions(+), 2 deletions(-)
 
 diff --git a/exllamav3/modules/block_sparse_mlp_routing.py b/exllamav3/modules/block_sparse_mlp_routing.py
-index 3ba454c1..c4bba3ff 100644
+index 552352aa..154710c1 100644
 --- a/exllamav3/modules/block_sparse_mlp_routing.py
 +++ b/exllamav3/modules/block_sparse_mlp_routing.py
 @@ -22,6 +22,10 @@ ROUTING_CACHE_ROWS = 128
@@ -40,7 +40,7 @@ index 3ba454c1..c4bba3ff 100644
  
  def _use_fast_f32(bsz, cfg, y, params) -> bool:
      return (
-@@ -212,8 +216,9 @@ def routing_ds3(bsz, cfg, y, params):
+@@ -214,8 +218,9 @@ def routing_ds3(bsz, cfg, y, params):
      """Group-limited DS3 routing (n_group > 1): fp32 logits (the reference gate's precision;
      with hundreds of experts the selection margins sit below fp16 resolution), group scores
      from each group's two best biased scores, the topk_group best groups eligible, top-K over
@@ -52,7 +52,7 @@ index 3ba454c1..c4bba3ff 100644
      (routing_ds3_group). The torch composition stays for the all-experts calibration pass."""
      if params.get("activate_all_experts"):
          return _routing_ds3_torch(bsz, cfg, y, params)
-@@ -227,6 +232,14 @@ def routing_ds3(bsz, cfg, y, params):
+@@ -229,6 +234,14 @@ def routing_ds3(bsz, cfg, y, params):
          logits = cfg.router_logits_f32_bsz1
          ext.routing_gemv_f32(y.view(-1), cfg.gate_tensor_t, logits.view(-1))
          selected_experts, routing_weights = cfg.selected_experts_bsz1, cfg.routing_weights_bsz1
@@ -61,7 +61,7 @@ index 3ba454c1..c4bba3ff 100644
 +        # the same bits per row as the single-row GEMV and no fp32 cast + BLAS call on the critical path
 +        _gate_t(cfg)
 +        _, selected_experts, routing_weights = _routing_buffers(cfg, bsz, y.device)
-+        logits = g_tensor_cache.get_bucketed(y.device, bsz * E, torch.float, "moe_route_logits_f32").view(bsz, E)
++        logits = g_tensor_cache.get(y.device, (ROUTING_CACHE_ROWS, E), torch.float, "moe_route_logits_f32")[:bsz]
 +        y2 = y.view(-1, y.shape[-1])
 +        ext.routing_gemv_f32(y2 if y2.is_contiguous() else y2.contiguous(), cfg.gate_tensor_t, logits)
      else:

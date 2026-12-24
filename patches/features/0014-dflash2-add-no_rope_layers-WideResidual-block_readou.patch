@@ -1,4 +1,4 @@
-From e4b169125a13cfdf2015968125b3621d5d730dfc Mon Sep 17 00:00:00 2001
+From c9555ae246b9273cab9cb31fd8dc20a3210848bf Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 03:10:06 +0530
 Subject: [PATCH 14/28] dflash2: add no_rope_layers, WideResidual block_readout
@@ -139,7 +139,7 @@ index 4b61322d..34721397 100644
  
  
 diff --git a/exllamav3/generator/generator.py b/exllamav3/generator/generator.py
-index 9cdf4b9d..fa6b9cc6 100644
+index 6c207dd9..5264ccc5 100644
 --- a/exllamav3/generator/generator.py
 +++ b/exllamav3/generator/generator.py
 @@ -874,20 +874,29 @@ class Generator:
@@ -179,10 +179,10 @@ index 9cdf4b9d..fa6b9cc6 100644
  
          # Regular generation
 diff --git a/exllamav3/modules/hyperconnections.py b/exllamav3/modules/hyperconnections.py
-index e31f469a..5c445744 100644
+index a22bbc7c..5f2092cb 100644
 --- a/exllamav3/modules/hyperconnections.py
 +++ b/exllamav3/modules/hyperconnections.py
-@@ -1295,7 +1295,7 @@ class WideResidual(Module):
+@@ -1296,7 +1296,7 @@ class WideResidual(Module):
          """(weight, eps, constant_bias, constant_scale) when the RMSNorm can run inside wr_site, else None"""
          if not (
              isinstance(norm, RMSNorm) and not norm.span_heads and norm.groups == 1 and
@@ -191,7 +191,7 @@ index e31f469a..5c445744 100644
              (norm.weight is None or (norm.weight.device == dev and norm.weight.numel() == D and
                                       norm.weight.dtype in (torch.half, torch.bfloat16) and
                                       norm.weight.is_contiguous() and (norm.weight.data_ptr() & 7) == 0))
-@@ -1374,6 +1374,14 @@ class WideResidual(Module):
+@@ -1375,6 +1375,14 @@ class WideResidual(Module):
          ext.wr_site(*call)
          if matched_pend:
              params.pop("hc_pending", None)

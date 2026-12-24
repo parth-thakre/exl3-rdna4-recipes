@@ -1,4 +1,4 @@
-From c7f54c0c9e35a71921fc9bcc73ba6dd37d2dab8e Mon Sep 17 00:00:00 2001
+From 94e82c7e2a3c0066698009396c6f27a4c4fbac17 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 23:04:49 +0530
 Subject: [PATCH 06/28] Shortcut MoE: issue the CPU split job before the
@@ -30,12 +30,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 tests/modules/test_nemochonk_moe_early.py
 
 diff --git a/exllamav3/modules/block_sparse_mlp.py b/exllamav3/modules/block_sparse_mlp.py
-index c44b7061..8441f944 100644
+index e4bf4134..a6238f7d 100644
 --- a/exllamav3/modules/block_sparse_mlp.py
 +++ b/exllamav3/modules/block_sparse_mlp.py
-@@ -49,6 +49,10 @@ FUSED_DET = os.environ.get("EXL3_MOE_FUSED_DET", "1") != "0"
- # Prefill internal sub-chunk size (shared experts accumulation + FUSED_DET scratch wave cap); 0 disables
- _moe_sub_chunk = int(os.environ.get("EXL3_PREFILL_SUB_CHUNK", "4096"))
+@@ -66,6 +66,10 @@ def _index_accum(dst: torch.Tensor, idx: torch.Tensor, src: torch.Tensor):
+     else:
+         dst.index_add_(0, idx, src)
  
 +# Shortcut-MoE early CPU issue (see BlockSparseMLP.can_issue_early); EXL3_MOE_EARLY_ISSUE=0 restores
 +# issuing the CPU split job from inside forward(), after the block's mixer, for A/B testing
@@ -44,7 +44,7 @@ index c44b7061..8441f944 100644
  @dataclass
  class FusedBuffers:
      temp_state_g: torch.Tensor
-@@ -1373,6 +1377,56 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -1390,6 +1394,56 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
          return ok
  
  
@@ -101,7 +101,7 @@ index c44b7061..8441f944 100644
      @override
      def forward(
          self,
-@@ -1381,6 +1435,9 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -1398,6 +1452,9 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
          out_dtype: torch.dtype | None = None
      ) -> torch.Tensor:
  
@@ -111,7 +111,7 @@ index c44b7061..8441f944 100644
          if self.alt_residual_channel:
              y = params["residual"].view(-1, self.hidden_size)
          else:
-@@ -1430,106 +1487,113 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -1447,106 +1504,113 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
          # through BC_GatedMLP's own multi-row graph ahead of the kernel (see mlp.py)
          bszn_eligible = self.bc is not None and bsz <= self._bszn_max()
  
@@ -325,7 +325,7 @@ index c44b7061..8441f944 100644
          fhs_ext = None
          if self.cpu_offload:
 diff --git a/exllamav3/modules/transformer.py b/exllamav3/modules/transformer.py
-index 508c688d..b4586cf1 100644
+index 003f2e6c..1b3f1e0a 100644
 --- a/exllamav3/modules/transformer.py
 +++ b/exllamav3/modules/transformer.py
 @@ -197,6 +197,25 @@ class TransformerBlock(Module):

@@ -2418,7 +2418,7 @@
 
   // ── Load / unload ────────────────────────────────────────────────────────
   /**
-   * POST /v1/model/load body for a recipe profile. TabbyAPI d6c644d takes every recipe setting per request; only
+   * POST /v1/model/load body for a recipe profile. TabbyAPI e0a192d8 takes every recipe setting per request; only
    * model_dir, draft_model_dir, memory.* (e.g. sysmem_recurrent_cache) and the EXL3_* environment stay as started.
    */
   function loadBody(p) {
@@ -2865,7 +2865,7 @@
       name: 'Codex CLI',
       group: 'Coding agents',
       status: 'best',
-      ref: 'codex-cli 0.179 (--profile layers $CODEX_HOME/<name>.config.toml; wire_api "responses" only); TabbyAPI d6c644d has no /v1/responses',
+      ref: 'codex-cli 0.179 (--profile layers $CODEX_HOME/<name>.config.toml; wire_api "responses" only); TabbyAPI e0a192d8 has no /v1/responses',
       render: (c) => {
         const eff = CODEX_EFFORTS.includes(c.effort) ? c.effort : null;
         return {
@@ -2898,7 +2898,7 @@
       name: 'Claude Code',
       group: 'Coding agents',
       status: 'best',
-      ref: 'TabbyAPI d6c644d has no /v1/messages; Claude Code reads ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, ANTHROPIC_MODEL',
+      ref: 'TabbyAPI e0a192d8 has no /v1/messages; Claude Code reads ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, ANTHROPIC_MODEL',
       render: (c) => ({
         lede: 'Claude Code speaks the Anthropic Messages API, which TabbyAPI does not serve. The same LiteLLM proxy as for Codex translates it; Claude Code then talks to the proxy.',
         file: 'litellm.yaml',
@@ -3053,7 +3053,7 @@
       name: 'curl',
       group: 'Code',
       status: 'source',
-      ref: 'TabbyAPI d6c644d endpoints/OAI (stream_options.include_usage, timings)',
+      ref: 'TabbyAPI e0a192d8 endpoints/OAI (stream_options.include_usage, timings)',
       render: (c) => ({
         lede: 'Plain HTTP. With <code>stream_options.include_usage</code>, the last chunk before <code>[DONE]</code> carries <code>usage</code> and <code>timings</code>, TabbyAPI\'s own speed figures.',
         fileLabel: 'Shell',
@@ -3073,7 +3073,7 @@
       name: 'Python',
       group: 'Code',
       status: 'source',
-      ref: 'TabbyAPI d6c644d endpoints/OAI; openai-python',
+      ref: 'TabbyAPI e0a192d8 endpoints/OAI; openai-python',
       render: (c) => ({
         lede: 'The <code>openai</code> package with TabbyAPI\'s base URL: a streamed answer (reasoning arrives in <code>reasoning_content</code>)' + (c.tools ? ', then a tool call.' : '.'),
         file: 'tabby_client.py',
@@ -3120,7 +3120,7 @@
       name: 'TypeScript',
       group: 'Code',
       status: 'source',
-      ref: 'TabbyAPI d6c644d endpoints/OAI; openai-node',
+      ref: 'TabbyAPI e0a192d8 endpoints/OAI; openai-node',
       render: (c) => ({
         lede: 'The <code>openai</code> npm package. Extra fields such as <code>reasoning_effort</code> pass straight through to TabbyAPI.',
         file: 'tabby-client.mts',

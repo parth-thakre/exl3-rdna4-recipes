@@ -1,4 +1,4 @@
-From 997f1b308ad5d0cc347e6808aaff0545bdb05c4f Mon Sep 17 00:00:00 2001
+From bb72c4b353f2cbf2c84edded6424a725b5f70286 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 00:17:39 +0530
 Subject: [PATCH 11/28] Routing: single-row single-group DS3 routing in one
@@ -27,10 +27,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  4 files changed, 172 insertions(+), 1 deletion(-)
 
 diff --git a/exllamav3/exllamav3_ext/bindings.cpp b/exllamav3/exllamav3_ext/bindings.cpp
-index a544e31d..650f25b7 100644
+index de1d3752..b47679a8 100644
 --- a/exllamav3/exllamav3_ext/bindings.cpp
 +++ b/exllamav3/exllamav3_ext/bindings.cpp
-@@ -131,6 +131,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+@@ -132,6 +132,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
      m.def("routing_ds3_nogroup", &routing_ds3_nogroup, "routing_ds3_nogroup");
      m.def("routing_ds3_group", &routing_ds3_group, "routing_ds3_group");
      m.def("routing_gemv_f32", &routing_gemv_f32, "routing_gemv_f32");
@@ -221,7 +221,7 @@ index 815c6759..0a886da5 100644
 +    at::Tensor counter
 +);
 diff --git a/exllamav3/modules/block_sparse_mlp_routing.py b/exllamav3/modules/block_sparse_mlp_routing.py
-index c4bba3ff..360e03e2 100644
+index 154710c1..56613431 100644
 --- a/exllamav3/modules/block_sparse_mlp_routing.py
 +++ b/exllamav3/modules/block_sparse_mlp_routing.py
 @@ -22,6 +22,9 @@ ROUTING_CACHE_ROWS = 128
@@ -234,7 +234,7 @@ index c4bba3ff..360e03e2 100644
  # Grouped DS3 routers project decode/MTP-class row counts (<= _ROUTING_F32_FAST_MIN_R) with the fixed-order fp32
  # kernel (the same bits per row as the single-row GEMV) instead of an fp32 matmul; 0 keeps the matmul
  _ds3_rows_fixed = os.environ.get("EXL3_ROUTING_DS3_ROWS", "1") != "0"
-@@ -97,6 +100,7 @@ class RoutingCFG:
+@@ -99,6 +102,7 @@ class RoutingCFG:
      gate_tensor_f32: torch.Tensor | None = None       # grouped DS3 router: fp32 gate for multi-row logits, lazy
      e_score_bias_f32: torch.Tensor | None = None      # grouped DS3 router: fp32 selection bias, lazy
      router_logits_f32_bsz1: torch.Tensor | None = None   # grouped DS3 router: single-row fp32 logits, lazy
@@ -242,7 +242,7 @@ index c4bba3ff..360e03e2 100644
      logits_dtype: torch.dtype = torch.half   # std routers: float = fp32 projection, top-k on unrounded logits
  
  
-@@ -230,8 +234,18 @@ def routing_ds3(bsz, cfg, y, params):
+@@ -232,8 +236,18 @@ def routing_ds3(bsz, cfg, y, params):
          if cfg.router_logits_f32_bsz1 is None:
              cfg.router_logits_f32_bsz1 = torch.empty((1, E), dtype = torch.float, device = y.device)
          logits = cfg.router_logits_f32_bsz1

@@ -4,10 +4,10 @@ TEST DOUBLE — Mock TabbyAPI Server (stdlib-only, zero dependencies).
 
 THIS IS A TEST DOUBLE FOR FRONTEND DEVELOPMENT AND CONTRACT TESTING.
 It does NOT run ExLlamaV3, does NOT touch any GPU, and returns deterministic
-synthetic responses that mirror TabbyAPI commit d6c644d (pinned in
+synthetic responses that mirror TabbyAPI commit e0a192d8 (pinned in
 setup/versions.sh).
 
-Mirrored routes & behaviours (verified against TabbyAPI d6c644d):
+Mirrored routes & behaviours (verified against TabbyAPI e0a192d8):
   - GET  /health                  (no auth; returns {"status": "healthy", "issues": []})
   - GET  /v1/model                (auth if --api-key; ModelCard with parameters/meta/max_model_len)
   - GET  /v1/models               (auth if --api-key/--admin-key; ModelList, full list for admin key)
@@ -28,8 +28,8 @@ default network.allowed_origins=["*"] (allow_credentials=False, allow_methods=["
 allow_headers=["*"], no Access-Control-Allow-Private-Network header).
 
 Note on parameters.draft in /v1/model:
-  In real TabbyAPI d6c644d, ModelCardParameters defines `draft: Optional[ModelCard] = None`
-  (endpoints/core/types/model.py:30), but ExLlamaV3's model_info() (backends/exllamav3/model.py:1204)
+  In real TabbyAPI e0a192d8, ModelCardParameters defines `draft: Optional[ModelCard] = None`
+  (endpoints/core/types/model.py:30), but ExLlamaV3's model_info() (backends/exllamav3/model.py:1199)
   does not populate `parameters.draft` (it stays null). When --draft-model is passed to this
   test double, draft stats ARE reported in `usage.completion_tokens_details` and `timings`,
   and `parameters.draft` is populated with a draft ModelCard so UI layouts can test both
@@ -157,7 +157,7 @@ class MockState:
                 "prompt_template": self.prompt_template,
                 "prompt_template_content": None,
                 "use_vision": self.use_vision,
-                # ExLlamaV3 model_info() never fills this in d6c644d; the drafter is on /v1/model/draft/list
+                # ExLlamaV3 model_info() never fills this in e0a192d8; the drafter is on /v1/model/draft/list
                 "draft": None,
             }
         return {
@@ -207,7 +207,7 @@ class MockState:
                 "backend": {
                     "name": "exllamav3",
                     "version": "1.7.4-mock",
-                    "commit": "mock-d6c644d",
+                    "commit": "mock-e0a192d8",
                 },
             }
 
@@ -442,7 +442,7 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
         return bool(self.state.api_key or self.state.admin_key)
 
     def _verify_key(self, token: str, key_type: str) -> bool:
-        # Mirrors common/auth.py:50-57 (admin_key is valid for api_key calls too)
+        # Mirrors common/auth.py:49-56 (admin_key is valid for api_key calls too)
         if key_type == "admin_key":
             return bool(self.state.admin_key and token == self.state.admin_key)
         if key_type == "api_key":
@@ -453,7 +453,7 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
         return False
 
     def _get_key_permission(self) -> str:
-        # Mirrors common/auth.py:210-235
+        # Mirrors common/auth.py:209-234
         if not self._auth_enabled():
             return "admin"
         test_key = (
@@ -476,7 +476,7 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
         x_api_key = self.headers.get("X-API-Key")
         authorization = self.headers.get("Authorization")
 
-        # Mirrors common/auth.py:237-260 (check_api_key)
+        # Mirrors common/auth.py:236-259 (check_api_key)
         if x_api_key:
             if not self._verify_key(x_api_key, "api_key"):
                 self._send_json(401, {"detail": "Invalid API key"})
@@ -500,7 +500,7 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
         x_admin_key = self.headers.get("X-Admin-Key")
         authorization = self.headers.get("Authorization")
 
-        # Mirrors common/auth.py:263-285 (check_admin_key)
+        # Mirrors common/auth.py:262-284 (check_admin_key)
         if x_admin_key:
             if not self._verify_key(x_admin_key, "admin_key"):
                 self._send_json(401, {"detail": "Invalid admin key"})
@@ -518,7 +518,7 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
         return False
 
     def _check_model_loaded(self) -> bool:
-        # Mirrors common/model.py:437-446 (check_model_container)
+        # Mirrors common/model.py:448-457 (check_model_container)
         if not self.state.loaded:
             self._send_json(503, {"detail": "No models are currently loaded."})
             return False
@@ -710,7 +710,7 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
         self._send_json(404, {"detail": "Not Found"})
 
     def _handle_model_load(self, body: Dict[str, Any]) -> None:
-        # Mirrors endpoints/core/router.py:222-246 and endpoints/core/utils/model.py:196-265
+        # Mirrors endpoints/core/router.py:222-246 and endpoints/core/utils/model.py:201-270
         if "model_name" not in body or body["model_name"] is None:
             self._send_json(422, {"detail": "model_name is required"})
             return
@@ -749,7 +749,7 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(f": ping - {time.strftime('%Y-%m-%d %H:%M:%S')}\r\n\r\n".encode("utf-8"))
         self.wfile.flush()
 
-        # Already loaded check (mirrors common/model.py:233-239)
+        # Already loaded check (mirrors common/model.py:244-250)
         if self.state.loaded and self.state.model_name == model_name:
             send_load_event("model", 1, 1, "processing")
             send_load_event("model", 1, 1, "finished")
@@ -761,7 +761,7 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
         draft_name = draft_cfg.get("draft_model_name") if draft_mode == "model" else None
         warmup = bool(body.get("warmup", False))
 
-        # Order matches common/model.py:283-295: vision -> draft -> model -> warmup
+        # Order matches common/model.py:294-306: vision -> draft -> model -> warmup
         stages: List[str] = []
         if use_vision:
             stages.append("vision")
@@ -1050,7 +1050,7 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, payload)
             return
 
-        # Streaming SSE response (mirrors endpoints/OAI/utils/chat_completion.py:1069-1179)
+        # Streaming SSE response (mirrors endpoints/OAI/utils/chat_completion.py:1064-1166)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -1186,7 +1186,7 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
                 self.state, prompt_tokens, cached_tokens, gen_tokens, prompt_time, gen_time
             )
 
-            # 3. Final chunk (mirrors chat_completion.py:1138-1178)
+            # 3. Final chunk (mirrors chat_completion.py:1128-1165)
             if include_usage:
                 # TabbyAPI suppresses finish_reason on the previous chunk and emits it on the usage chunk
                 usage_chunk: Dict[str, Any] = {
@@ -1243,7 +1243,7 @@ def make_server(
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description="Test double mocking TabbyAPI (commit d6c644d) for dashboard dev & contract tests."
+        description="Test double mocking TabbyAPI (commit e0a192d8) for dashboard dev & contract tests."
     )
     p.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     p.add_argument("--port", type=int, default=18096, help="Bind port (default: 18096)")

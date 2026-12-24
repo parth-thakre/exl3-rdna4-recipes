@@ -115,7 +115,7 @@ Sharing the GPU with a desktop? Use **Qwen3.8 at 96k**, [offload more Qwen4 expe
 
 ## Speedups
 
-Built on patched [ExLlamaV3](https://github.com/turboderp-org/exllamav3) (`v1.7.5`, `603c31c4`) and unmodified [TabbyAPI](https://github.com/theroyallab/tabbyAPI) (`d6c644d`).
+Built on patched [ExLlamaV3](https://github.com/turboderp-org/exllamav3) (`dev` `62258151`, `v1.7.5` + 53 commits) and unmodified [TabbyAPI](https://github.com/theroyallab/tabbyAPI) (`e0a192d8`). The table was measured on the previous `v1.7.5` base (`603c31c4`); the [rebase check](notes/measurements.md#62258151-since-2026-12-24) compares the two.
 
 Direct ExLlamaV3 A/B on RX 9070 XT + Ryzen 7 9700X (ROCm 7.2, Q4 KV):
 

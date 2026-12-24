@@ -1,4 +1,4 @@
-From ae1e9cfd400a285c17a3ff1781b429ecb835a378 Mon Sep 17 00:00:00 2001
+From 7eac6f599a78396a9079159cc00f3d7a317b626a Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 04:23:05 +0530
 Subject: [PATCH 17/28] mlp: use fused ext.clamped_relu2_mul for rows > 1 and

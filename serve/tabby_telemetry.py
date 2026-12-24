@@ -43,7 +43,7 @@ Proxy & Privacy Behaviour:
     the proxy injects `"stream_options": {"include_usage": true}` so upstream
     emits token counts and timings. An explicit false is kept, and then no token
     counts are logged. The final usage chunk is forwarded unchanged
-    (TabbyAPI d6c644d keeps `choices: [{"index": 0, "delta": {}, ...}]`, so
+    (TabbyAPI e0a192d8 keeps `choices: [{"index": 0, "delta": {}, ...}]`, so
     OpenAI-compatible clients tolerate it cleanly).
   - When a client goes away, the connection to TabbyAPI is closed too, so the GPU doesn't
     finish an answer that nobody will read.

@@ -1,52 +1,14 @@
-From db2b7738028805883f724f7c534fba5820fe45de Mon Sep 17 00:00:00 2001
+From 1117d8a65acc739dafc0084d8420bb5534467500 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 04:46:43 +0530
-Subject: [PATCH 20/28] rocm: vectorize fp32 routing dot products and enable
- BC_Attention for NoPE QK-RMSNorm
+Subject: [PATCH 20/28] rocm: vectorize fp32 routing dot products
 
+The BC_Attention half of this commit (in-place QK-RMSNorm on NoPE layers)
+landed upstream in e260c079 (#820).
 ---
- .../exllamav3_ext/libtorch/attention.cpp      |  19 +-
- exllamav3/exllamav3_ext/routing.cu            | 205 ++++++++++++++----
- exllamav3/modules/attention_fn/bc_attn.py     |  10 +-
- 3 files changed, 189 insertions(+), 45 deletions(-)
+ exllamav3/exllamav3_ext/routing.cu | 205 +++++++++++++++++++++++------
+ 1 file changed, 166 insertions(+), 39 deletions(-)
 
-diff --git a/exllamav3/exllamav3_ext/libtorch/attention.cpp b/exllamav3/exllamav3_ext/libtorch/attention.cpp
-index 4a057e18..e72fb603 100644
---- a/exllamav3/exllamav3_ext/libtorch/attention.cpp
-+++ b/exllamav3/exllamav3_ext/libtorch/attention.cpp
-@@ -1065,9 +1065,9 @@ void BC_Attention::run_gr
- 
-     // Fused head norm + RoPE, in place on the statics. All position sources and inv_freq are
-     // patched per call; the kernel branches on the pointers at runtime, so one graph covers the
--    // scalar/positions/position_ids modes. NoPE modules (no inv_freq, and by eligibility no
--    // fused head norms either) skip the stage entirely; whether the stage exists must be
--    // constant between capture and replay, so it keys on the member alone
-+    // scalar/positions/position_ids modes. NoPE modules (no inv_freq) skip RoPE and apply
-+    // standalone per-head RMSNorm when q_norm/k_norm are present (e.g. DFlash2 NoPE layers);
-+    // whether the stage exists is constant between capture and replay, keyed on members alone.
-     TORCH_CHECK(inv_freq || !inv_freq_override, "BC_Attention: inv_freq override on a NoPE module");
-     if (inv_freq)
-     {
-@@ -1077,6 +1077,19 @@ void BC_Attention::run_gr
-                 attn_factor, q_norm, k_norm, norm_eps, norm_constant_bias, l4_scaling_beta,
-                 l4_scaling_original, rotate_dims, 0, graph);
-     }
-+    else if (q_norm || k_norm)
-+    {
-+        if (q_norm)
-+        {
-+            at::Tensor q2h = s.q4.view({R * num_q_heads, head_dim});
-+            rms_norm_gr(q2h, q_norm, q2h, norm_eps, norm_constant_bias, 1.0f, graph);
-+        }
-+        if (k_norm)
-+        {
-+            at::Tensor k2h = s.k4.view({R * num_kv_heads, head_dim});
-+            rms_norm_gr(k2h, k_norm, k2h, norm_eps, norm_constant_bias, 1.0f, graph);
-+        }
-+    }
- 
-     // Head clips, in place on the statics, and the relative bias table: the clipped relative states through
-     // the bank. The positions (log position scales) are patched per call
 diff --git a/exllamav3/exllamav3_ext/routing.cu b/exllamav3/exllamav3_ext/routing.cu
 index 3812c104..38a8dd97 100644
 --- a/exllamav3/exllamav3_ext/routing.cu
@@ -310,24 +272,3 @@ index 3812c104..38a8dd97 100644
          }
      }
  
-diff --git a/exllamav3/modules/attention_fn/bc_attn.py b/exllamav3/modules/attention_fn/bc_attn.py
-index f04964e5..3c062b07 100644
---- a/exllamav3/modules/attention_fn/bc_attn.py
-+++ b/exllamav3/modules/attention_fn/bc_attn.py
-@@ -1150,9 +1150,13 @@ def _module_eligible(m, split_inputs: bool = False):
-         bc_attn_enable and
-         _qsa_module_eligible(m) and
-         _inkling_stages_eligible(m, split_inputs) and
--        # NoPE is supported (the rope stage is skipped), but the head norms run inside the rope
--        # kernel, so a norm-only module without rope has nowhere to apply them
--        (m.rope is not None or m.q_norm is None or clip) and
-+        # NoPE is supported (the rope stage is skipped); NoPE modules with per-head Q/K RMSNorm
-+        # (e.g. DFlash2 NoPE layers) run standalone rms_norm_gr in place when unit constant_scale.
-+        (m.rope is not None or m.q_norm is None or clip or (
-+            m.q_norm_tensor is not None and
-+            getattr(m.q_norm, "constant_scale", 1.0) == 1.0 and
-+            getattr(m.k_norm, "constant_scale", 1.0) == 1.0
-+        )) and
-         # Gates: interleaved, full and headwise are all graphed; the headwise (always-fp16)
-         # projection runs as a captured cublas gemm over the statically staged input, so it
-         # needs a weight that passes the fp16-gate checks

@@ -1,4 +1,4 @@
-From 31dcefe7ef99b1a657dd3eff564ef4c166e92931 Mon Sep 17 00:00:00 2001
+From ed68e5b1a15251f2dc4e928480ffaa1690475305 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 14:09:44 +0530
 Subject: [PATCH 27/28] Phase 5.2: keep watchdog active through shutdown() GPU

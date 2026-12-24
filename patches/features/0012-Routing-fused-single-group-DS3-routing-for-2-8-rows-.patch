@@ -1,4 +1,4 @@
-From 118c7d3c889edaf5fa45a7470dd41c9a8ecfbf64 Mon Sep 17 00:00:00 2001
+From 3ab6c5d17d9f2d971cdba5c899c2d9066f38158a Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 00:25:35 +0530
 Subject: [PATCH 12/28] Routing: fused single-group DS3 routing for 2-8 rows
@@ -191,7 +191,7 @@ index 12e331d4..ef73ccf1 100644
      (
          (const half*) hidden.data_ptr(),
 diff --git a/exllamav3/modules/block_sparse_mlp_routing.py b/exllamav3/modules/block_sparse_mlp_routing.py
-index 360e03e2..4a53b32f 100644
+index 56613431..d263fbd0 100644
 --- a/exllamav3/modules/block_sparse_mlp_routing.py
 +++ b/exllamav3/modules/block_sparse_mlp_routing.py
 @@ -25,6 +25,7 @@ _ROUTING_F32_FAST_MIN_R = 64
@@ -202,9 +202,9 @@ index 360e03e2..4a53b32f 100644
  # Grouped DS3 routers project decode/MTP-class row counts (<= _ROUTING_F32_FAST_MIN_R) with the fixed-order fp32
  # kernel (the same bits per row as the single-row GEMV) instead of an fp32 matmul; 0 keeps the matmul
  _ds3_rows_fixed = os.environ.get("EXL3_ROUTING_DS3_ROWS", "1") != "0"
-@@ -253,7 +254,17 @@ def routing_ds3(bsz, cfg, y, params):
+@@ -255,7 +256,17 @@ def routing_ds3(bsz, cfg, y, params):
          _, selected_experts, routing_weights = _routing_buffers(cfg, bsz, y.device)
-         logits = g_tensor_cache.get_bucketed(y.device, bsz * E, torch.float, "moe_route_logits_f32").view(bsz, E)
+         logits = g_tensor_cache.get(y.device, (ROUTING_CACHE_ROWS, E), torch.float, "moe_route_logits_f32")[:bsz]
          y2 = y.view(-1, y.shape[-1])
 -        ext.routing_gemv_f32(y2 if y2.is_contiguous() else y2.contiguous(), cfg.gate_tensor_t, logits)
 +        y2 = y2 if y2.is_contiguous() else y2.contiguous()
