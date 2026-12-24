@@ -953,13 +953,16 @@ class ControllerTest(ServerCase):
         for m in listing["models"]:
             self.assertEqual(list(m["modes"]), ["desktop", "full_gpu"])
             for recipe in m["modes"].values():
-                self.assertEqual(set(recipe), {"fit", "fit_reason", "context", "slots", "env", "note"})
+                self.assertEqual(set(recipe), {"fit", "fit_reason", "context", "slots", "speed_tps", "env", "note"})
             self.assertEqual((m["fit"], m["fit_reason"]), (m["modes"]["full_gpu"]["fit"], m["modes"]["full_gpu"]["fit_reason"]))
         self.machine.held(1300)
         listing = self.get("/api/models")
         rows = {m["id"]: m for m in listing["models"]}
         self.assertEqual(listing["default_mode"], "desktop")
         self.assertEqual((rows["qwen4-256k"]["fit"], rows["qwen4-256k"]["advanced"]), ("good", {"SPLIT": "160"}))
+        speeds = {i: tuple(r["speed_tps"] for r in m["modes"].values()) for i, m in rows.items()}
+        self.assertEqual((speeds["qwen4-256k"], rows["qwen4-256k"]["speed_tps"]), ((117.4, 162), 117.4))
+        self.assertEqual((speeds["qwen38-96k"], speeds["nemochonk-256k"]), ((162.3, 155.0), (None, 117.4)), "None: not measured")
         one_m = rows["qwen4-1m"]["modes"]
         self.assertEqual((one_m["desktop"]["fit"], one_m["desktop"]["fit_reason"]), ("none", "1M context needs the full GPU"))
         self.assertEqual((one_m["full_gpu"]["fit"], one_m["full_gpu"]["env"]), ("tight", {"CTX": "1m", "SPLIT": "240"}))

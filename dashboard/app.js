@@ -1476,6 +1476,14 @@
     return state.data.profiles.filter((p) => p.family === fam && p.max_seq_len === msl);
   }
 
+  /**
+   * EXL3 Companion only accepts a probe with the token of a page it opened, which that page keeps in this tab's
+   * sessionStorage (serve/companion/ui/api.js). Sent to the companion's own /api/ and nowhere else.
+   */
+  function companionHeaders(base, path) {
+    if (!location.pathname.startsWith('/advanced/') || base !== location.origin || !path.startsWith('/api/')) return {};
+    try { const t = sessionStorage.getItem('exl3:session'); return t ? { 'X-EXL3-Token': t } : {}; } catch { return {}; }
+  }
   async function apiFetch(path, opts = {}) {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), opts.timeout || PROBE_TIMEOUT_MS);
@@ -1486,7 +1494,7 @@
     try {
       const res = await fetch(`${opts.base || live.base}${path}`, {
         method: opts.method || 'GET',
-        headers: { ...(opts.auth === false ? {} : authHeaders('key' in opts ? opts.key : live.key)), ...(opts.body ? { 'Content-Type': 'application/json' } : {}) },
+        headers: { ...(opts.auth === false ? {} : authHeaders('key' in opts ? opts.key : live.key)), ...(opts.body ? { 'Content-Type': 'application/json' } : {}), ...companionHeaders(opts.base || live.base, path) },
         body: opts.body ? JSON.stringify(opts.body) : undefined,
         signal: ctrl.signal,
         cache: 'no-store',

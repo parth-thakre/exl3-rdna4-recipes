@@ -274,16 +274,17 @@ class Models:
             for mode in MODES:
                 recipe, fit = p.recipe(mode), p.fit(m, self.catalog.card_mib, mode)
                 modes[mode] = {
-                    "fit": fit["fit"], "fit_reason": fit["reason"], **{k: recipe[k] for k in ("context", "slots", "env", "note")},
+                    "fit": fit["fit"], "fit_reason": fit["reason"], **{k: recipe[k] for k in ("context", "slots", "speed_tps", "env", "note")},
                 }
             env = p.settings(default)
             on_disk = p.disk_bytes(folder, env)
-            keys = ("tagline", "context", "slots", "vision", "tools", "min_ram_gb", "download_gb", "speed_tps", "presets", "overrides")
+            keys = ("tagline", "context", "slots", "vision", "tools", "min_ram_gb", "download_gb", "presets", "overrides")
             rows.append({
                 "id": p.id, "name": p.name, **{k: p[k] for k in keys},
                 "opt_in": bool(p.data.get("opt_in")), "downloaded": p.downloaded(folder, env),
                 "disk_gb": round(on_disk / 1e9, 1), "fit": modes[default]["fit"], "fit_reason": modes[default]["fit_reason"],
-                "recommended": p.id == best, "advanced": {k: v for k, v in env.items() if k != "MODEL"}, "modes": modes,
+                "speed_tps": modes[default]["speed_tps"], "recommended": p.id == best,
+                "advanced": {k: v for k, v in env.items() if k != "MODEL"}, "modes": modes,
             })
         return {"active": self.active(), "alias": MODEL_ALIAS, "default_mode": default, "models": rows}
 

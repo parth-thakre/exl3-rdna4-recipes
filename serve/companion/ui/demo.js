@@ -8,12 +8,12 @@ const system = {
   recommendation: {profile_id:'nemochonk-256k', fit:'tight', reasons:['Flagship 95B quality on 32 GB RAM', 'Zero retries at 256k']}
 };
 const default_mode = system.gpu.held_mib >= 200 ? 'desktop' : 'full_gpu';
-function recipe(k, slots, fit, note, env = {CTX:k + 'k'}) {
-  return {context:k * 1024 - 256, slots, fit, note, env, fit_reason:fit === 'good' ? null : note};
+function recipe(k, slots, fit, note, env = {CTX:k + 'k'}, speed = {}) {
+  return {...speed, context:k * 1024 - 256, slots, fit, note, env, fit_reason:fit === 'good' ? null : note};
 }
 const models = [
   ['nemochonk-256k', 'NemoChonk 95B', 34.1, 117.4,
-    recipe(256, 2, 'tight', '400 experts per layer in RAM to leave desktop headroom.', {SPLIT:'400'}),
+    recipe(256, 2, 'tight', '400 experts per layer in RAM to leave desktop headroom.', {SPLIT:'400'}, {speed_tps:null}),
     recipe(256, 2, 'tight', '368 experts per layer in RAM. Close other apps first.', {SPLIT:'368'})],
   ['glimmer-256k', 'Muse-Glimmer 1.5', 16.3, 128.2,
     recipe(128, 2, 'tight', 'Shorter context to leave room for the desktop.'),
@@ -23,19 +23,19 @@ const models = [
     recipe(128, 2, 'good', 'Full context with higher precision weights.')],
   ['qwen38-96k', 'Qwen3.8 27B', 14.3, 162.3,
     recipe(96, 3, 'good', 'Leaves room for a busy desktop.'),
-    recipe(128, 3, 'good', 'Longer context on a free card.')],
+    recipe(128, 3, 'good', 'Longer context on a free card.', {CTX:'128k'}, {speed_tps:155})],
   ['inkling-128k', 'Inkling 2 Mini', 13.3, 152.5,
-    recipe(128, 1, 'tight', 'MTP drafting with one request at a time.', {BATCH:'1', DRAFT:'mtp'}),
+    recipe(128, 1, 'tight', 'MTP drafting with one request at a time.', {BATCH:'1', DRAFT:'mtp'}, {speed_tps:null}),
     recipe(128, 3, 'good', 'DFlash2 drafting with up to three requests at once.', {BATCH:'3', DRAFT:'dflash2'})],
   ['qwen4-256k', 'Qwen4 35B', 39.6, 162,
-    recipe(256, 4, 'good', '160 experts per layer in RAM to leave desktop headroom.', {SPLIT:'160'}),
+    recipe(256, 4, 'good', '160 experts per layer in RAM to leave desktop headroom.', {SPLIT:'160'}, {speed_tps:117.4}),
     recipe(256, 4, 'good', '128 experts per layer in RAM on a free card.', {SPLIT:'128'})],
   ['qwen4-1m', 'Qwen4 35B · 1M', 39.6, 98.2,
     recipe(1024, 1, 'none', '1M context requires Full GPU and a free card.', {}),
     recipe(1024, 1, 'good', '1M context for a single request on a free card.', {CTX:'1m', SPLIT:'240'})]
 ].map(([id,name,download_gb,speed_tps,desktop,full_gpu]) => ({
-  id,name,download_gb,speed_tps,vision:id !== 'qwen4-1m',tools:true,downloaded:false,
-  ...(default_mode === 'desktop' ? desktop : full_gpu), modes:{desktop,full_gpu}
+  id,name,download_gb,vision:id !== 'qwen4-1m',tools:true,downloaded:false,
+  speed_tps,...(default_mode === 'desktop' ? desktop : full_gpu), modes:{desktop:{speed_tps,...desktop},full_gpu:{speed_tps,...full_gpu}}
 }));
 let active = {state:'stopped'};
 const search = {id:'searxng', name:'SearXNG', state:'not_installed', owned:false, actions:['install','connect']};

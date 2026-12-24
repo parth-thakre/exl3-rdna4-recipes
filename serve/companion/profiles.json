@@ -18,7 +18,7 @@
       "env": {"MODEL": "qwen4"},
       "requires": {"ram_gib": 28, "available_gib": 16, "ssd": true, "avx2": true},
       "modes": {
-        "desktop": {"max_held_mib": 2200, "fit": "good", "env": {"SPLIT": "160"}, "note": "Keeps 160 of 256 experts per layer in RAM, which leaves about 2 GB for your desktop"},
+        "desktop": {"max_held_mib": 2200, "fit": "good", "env": {"SPLIT": "160"}, "speed_tps": 117.4, "note": "Keeps 160 of 256 experts per layer in RAM, which leaves about 2 GB for your desktop"},
         "full_gpu": {"max_held_mib": 900, "fit": "good", "env": {"SPLIT": "128"}, "note": "Keeps 128 of 256 experts per layer in RAM and uses the rest of the card"}
       },
       "overrides": {
@@ -147,7 +147,7 @@
       "requires": {"ram_gib": 14, "available_gib": 6},
       "modes": {
         "desktop": {"max_held_mib": 2100, "fit": "good", "env": {"CTX": "96k"}, "note": "Leaves about 2 GB for your desktop"},
-        "full_gpu": {"max_held_mib": 1000, "fit": "good", "env": {"CTX": "128k"}, "context": 130816, "note": "Uses 128k context, which fits next to a light desktop at most"}
+        "full_gpu": {"max_held_mib": 1000, "fit": "good", "env": {"CTX": "128k"}, "context": 130816, "speed_tps": 155.0, "note": "Uses 128k context, which fits next to a light desktop at most"}
       },
       "overrides": {
         "CTX": {"label": "Context", "values": ["64k", "96k", "128k"]},
@@ -176,7 +176,7 @@
       "env": {"MODEL": "inkling"},
       "requires": {"ram_gib": 14, "available_gib": 6},
       "modes": {
-        "desktop": {"max_held_mib": 1000, "fit": "tight", "env": {"BATCH": "1", "DRAFT": "mtp"}, "slots": 1, "note": "Slower drafting and one request at a time, to leave room for your desktop"},
+        "desktop": {"max_held_mib": 1000, "fit": "tight", "env": {"BATCH": "1", "DRAFT": "mtp"}, "slots": 1, "speed_tps": null, "note": "Slower drafting and one request at a time, to leave room for your desktop"},
         "full_gpu": {"max_held_mib": 100, "fit": "good", "env": {"BATCH": "3", "DRAFT": "dflash2"}, "note": "Three requests at once with the faster drafter"}
       },
       "overrides": {
@@ -208,7 +208,7 @@
       "env": {"MODEL": "nemochonk"},
       "requires": {"ram_gib": 28, "available_gib": 25, "avx2": true},
       "modes": {
-        "desktop": {"max_held_mib": 1100, "fit": "tight", "env": {"SPLIT": "400"}, "note": "Keeps 400 of 512 experts per layer in RAM to leave room for your desktop. Uses 24–28.5 GiB of RAM, so close other apps first"},
+        "desktop": {"max_held_mib": 1100, "fit": "tight", "env": {"SPLIT": "400"}, "speed_tps": null, "note": "Keeps 400 of 512 experts per layer in RAM to leave room for your desktop. Uses 24–28.5 GiB of RAM, so close other apps first"},
         "full_gpu": {"max_held_mib": 100, "fit": "tight", "env": {"SPLIT": "368"}, "note": "Uses 24–28.5 GiB of RAM, so close other apps first"}
       },
       "overrides": {

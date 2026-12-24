@@ -34,9 +34,10 @@ class Profile:
           env, context, slots   what it runs with
           fit                   how well it runs when it has the room; none if the profile has no such mode
           max_held_mib          memory that other apps may use. More rules out desktop, and full_gpu asks first.
+          speed_tps             measured speed on code; None if nobody measured this mode's settings
           note                  what the mode does, for the user
         """
-        return {"context": self["context"], "slots": self["slots"], **self["modes"][mode]}
+        return {"context": self["context"], "slots": self["slots"], "speed_tps": self["speed_tps"], **self["modes"][mode]}
 
     def settings(self, mode: str, overrides: Mapping[str, str] = {}) -> dict[str, str]:
         """The environment for container/run.sh."""

@@ -41,6 +41,8 @@ export function settings(s) {
         ${s.report?.report_id ? button('report','Copy report') : button('refresh','Refresh','','quiet')}</div>
       <ul class="report">${[...issues,...(rows.length ? rows : hardware(s.system))].map(check).join('')}</ul>
     </section>
+    <div class="line row"><span>Benchmarks and live requests</span>
+      <div class="actions"><a class="button" href="/advanced/">Open dashboard</a></div></div>
     <details class="logs"><summary>${icon('chevron')}Logs</summary>
       <p>${esc(cpu?.name)} · ${esc(cpu?.simd)} · ${esc(gpu.name)} · ${esc(gpu.gfx)}</p>
       ${[...s.jobs.values()].reverse().map(j => `<div class="line row"><span>${esc([plain(j.kind),j.target,plain(j.state)].filter(Boolean).join(' · '))}</span>
