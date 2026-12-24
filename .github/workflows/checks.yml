@@ -21,7 +21,12 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/install.ps1", [ref]$null, [ref]$errs)
           if ($errs) { $errs; exit 1 }
       - name: Python
-        run: python3 -m compileall -q bench kernels .github/scripts
+        run: python3 -m compileall -q bench kernels serve .github/scripts
+      - name: Dashboard and telemetry
+        run: |
+          python3 dashboard/scripts/validate_data.py
+          python3 dashboard/scripts/contract_test.py
+          python3 serve/test_tabby_telemetry.py
       - name: Links and configs
         run: |
           python3 -m venv "$RUNNER_TEMP/venv" && "$RUNNER_TEMP/venv/bin/pip" install -q PyYAML==6.0.3
