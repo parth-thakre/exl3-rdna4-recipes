@@ -5,14 +5,14 @@ TabbyAPI needs no patch because it accepts ROCm GPUs natively since `2fd6cc7` (t
 
 | File | Applied by `setup/build_exllamav3.sh` | Contents |
 |---|---|---|
-| `exllamav3-rdna4.patch` | Always | Full combined diff: `git diff 62258151 d3302a78` (58 files). |
-| `features/*.patch` | No | Same changes split into 28 atomic commits for reading and review. |
+| `exllamav3-rdna4.patch` | Always | Full combined diff: `git diff 62258151 11e306bf` (61 files). |
+| `features/*.patch` | No | Same changes split into 30 atomic commits for reading and review. |
 | `previous/exllamav3-rdna4-603c31c4.patch` | Only if you select the `603c31c4` base (`setup/versions.sh`) | Unchanged 28-commit patch for the previous `603c31c4` (`v1.7.5`) base. |
 | `previous/exllamav3-rdna4-7c6c5b1f.patch` | Only if you select the `7c6c5b1f` base (`setup/versions.sh`) | Unchanged 6-commit patch for the older `7c6c5b1f` base. |
 | `previous/exllamav3-rdna4-0662fac.patch` | Only if you select the `0662fac` base (`setup/versions.sh`) | Unchanged patch for the older `0662fac` base. |
 | `previous/pr423-dflash2-rejection-sampling-0662fac.patch` | Only with `WITH_PR423=1` on the `0662fac` base | Open upstream PR #423 by Rafa ([@rafatxf](https://github.com/rafatxf)), including review fixes. |
 
-`feat/rdna4-on-62258151` (tip `d3302a78`) is our verified branch on `62258151`. The combined patch is the validated artifact that `setup/build_exllamav3.sh` compiles. The 28 files in `features/` are `git format-patch` output from `62258151..d3302a78`; applying `exllamav3-rdna4.patch` with `git apply` or all 28 patches in order with `git am` on `62258151` yields the byte-identical tree (`e9b453ea`).
+`feat/rdna4-public-62258151` (tip `11e306bf`) is our verified branch on `62258151`: the 28 rebased commits (`feat/rdna4-on-62258151`, tip `d3302a78`) plus two vetted picks. The combined patch is the validated artifact that `setup/build_exllamav3.sh` compiles. The 30 files in `features/` are `git format-patch` output from `62258151..11e306bf`; applying `exllamav3-rdna4.patch` with `git apply` or all 30 patches in order with `git am` on `62258151` yields the byte-identical tree (`8565ee60`).
 
 ## Commit breakdown
 
@@ -55,7 +55,16 @@ To isolate a regression, [retry with upstream kernel settings](../docs/troublesh
 20. `0023` (`3e51f9a7`): fuse `routed_latent_norm` RMSNorm into `moe_split_collect_add_norm_flags` (`-28` launches/step; `660` total steady-state launches/iter).
 21. `0025`–`0028` (`3f09de6e`, `47ac73c1`, `ed68e5b1`, `d3302a78`): Phase 5 hardening — packed 64-bit `(gen, nt)` atomic `StagePool`, separate `__shared__ float s_inv` + bit-exact `norm.cu` parity (`144/144` multi-row `torch.equal`), transactional prefill & stage ring, abort-gated flag publishes + CAS-max monotonic poison + CUDA-memops watchdog through `shutdown()` GPU stream drainage, single-expert `act=6` fallback, GDP direct-scan slot validation, unified/sanitized stats JSON loader, DS3 graph-capture fallback, and full-`iterate()` hot-poll cleanup.
 
-All fixes from the independent adversarial reviews ([`notes/reviews.md`](../notes/reviews.md)) are folded into these 28 commits.
+### Vetted picks (`0029`–`0030`, 2026-12-24)
+
+Changes from open upstream PRs, reviewed three ways, fixed, tested and A/B benchmarked one at a time on `62258151`. Each is one commit under its author's name; the commit message lists what we changed. Numbers and the ones we dropped are in [the pick measurements](../notes/measurements.md#upstream-picks-on-62258151-2026-12-24).
+
+- `0029` (`f5d0c393`, [#835](https://github.com/turboderp-org/exllamav3/pull/835) by lazm0): post-norm, residual add and next pre-norm in one launch (Muse-Glimmer, about 100 launches a pass). Bit-identical; `EXL3_SANDWICH_NORM=0` turns it off. Fixed: a missing barrier between the kernel's two reductions, NaN after an fp16 residual overflow, fp32 norm weights reaching a kernel that rejects them (they now stay unfused), missing shape / device / contiguity checks, and the early CPU MoE issue reading an unfinished residual. Off under tensor parallelism.
+- `0030` (`11e306bf`, from [#834](https://github.com/turboderp-org/exllamav3/pull/834) by lazm0): 32-bit funnel-shift unpack for 3 bpw. Bit-identical. As proposed it slowed the 1-row and 32-row kernels by 4 to 6%, so it is used only in the 8- and 16-row WMMA tiles, where it saves 4 to 5% per projection. The rest of #834 is not included.
+
+Dropped after benchmarking: [#791](https://github.com/turboderp-org/exllamav3/pull/791) (batched MoE reconstruct above 128 rows by default on gfx12). It only changes two defaults, and on this stack 16k prefill got 0.6 to 1.2% slower on NemoChonk and Qwen4; `0018`'s native tiles already cover those rows. To try it: `EXL3_MOE_BATCH_RECON=1 EXL3_MOE_FUSED_ROWS=128`. Not pulled in: #798, #755, #788, #813, #816, #821, #836, `EXL3_DFLASH2_PIN_CONV`, and bernardolsp's `exl3-glimmer-512k`, `exl3-nemo-next`, `exl3-tree16-gfx12` and `exl3-rope-asymkv-gfx12` patches.
+
+All fixes from the independent adversarial reviews ([`notes/reviews.md`](../notes/reviews.md)) are folded into the first 28 commits.
 
 ## Porting history
 
@@ -160,8 +169,8 @@ Enable it on the previous base with `WITH_PR423=1 setup/build_exllamav3.sh` (plu
 `setup/regen_patches.sh` generates the combined diff, per-commit files under `features/`, and mail patches from a local checkout carrying the work branch. The current files came from:
 
 ```bash
-setup/regen_patches.sh --repo "$WORK" 622581511f8c06dbf4392d07084910752101bb58 feat/rdna4-on-62258151
-setup/regen_patches.sh --features patches/features --repo "$WORK" 622581511f8c06dbf4392d07084910752101bb58 feat/rdna4-on-62258151
+setup/regen_patches.sh --repo "$WORK" 622581511f8c06dbf4392d07084910752101bb58 feat/rdna4-public-62258151
+setup/regen_patches.sh --features patches/features --repo "$WORK" 622581511f8c06dbf4392d07084910752101bb58 feat/rdna4-public-62258151
 ```
 
 After porting to a newer upstream commit, regenerate the patches and update `EXLLAMAV3_COMMIT` in `setup/versions.sh`.

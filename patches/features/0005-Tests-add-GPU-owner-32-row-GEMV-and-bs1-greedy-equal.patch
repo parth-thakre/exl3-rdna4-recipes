@@ -1,7 +1,7 @@
 From 62a650d1e3f6f931f7012a658902b2535f44f36b Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 00:47:39 +0530
-Subject: [PATCH 05/28] Tests: add GPU-owner 32-row GEMV and bs1 greedy
+Subject: [PATCH 05/30] Tests: add GPU-owner 32-row GEMV and bs1 greedy
  equality tests
 
 Add standalone GPU-owner verification suites:

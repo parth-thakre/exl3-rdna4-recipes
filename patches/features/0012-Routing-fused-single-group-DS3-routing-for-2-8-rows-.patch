@@ -1,7 +1,7 @@
 From 3ab6c5d17d9f2d971cdba5c899c2d9066f38158a Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 00:25:35 +0530
-Subject: [PATCH 12/28] Routing: fused single-group DS3 routing for 2-8 rows
+Subject: [PATCH 12/30] Routing: fused single-group DS3 routing for 2-8 rows
  (verify windows, small batches)
 
 routing_ds3_bsz1_fused now takes (R, k) inputs for R <= 8. The projection

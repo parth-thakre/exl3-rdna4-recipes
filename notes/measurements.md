@@ -917,7 +917,7 @@ same chart: 0.0306.
 
 #### 62258151 (since 2026-12-24)
 
-Since 2026-12-24 the recipe builds ExLlamaV3 `62258151` (`dev`, `603c31c4` + 53 commits) with the same 28 commits rebased (`d3302a78`) and TabbyAPI `main` `e0a192d8`. What changed in the patches and why is in [`patches/README.md`](../patches/README.md#porting-history). **Speed is unchanged:** this is a maintenance rebase, not a speedup.
+Since 2026-12-24 the recipe builds ExLlamaV3 `62258151` (`dev`, `603c31c4` + 53 commits) with the same 28 commits rebased (`d3302a78`) and TabbyAPI `main` `e0a192d8`, plus two upstream picks (`11e306bf`, [measured below](#upstream-picks-on-62258151-2026-12-24)). What changed in the patches and why is in [`patches/README.md`](../patches/README.md#porting-history). **Speed is unchanged:** this is a maintenance rebase, not a speedup.
 
 | Direct ExLlamaV3, tok/s | `ba2aaf4c` on `603c31c4` | `d3302a78` on `62258151` | Change |
 |:---|---:|---:|---:|
@@ -949,6 +949,50 @@ NemoChonk SC2.60bpw: serving profile (`256k` Q4 KV, `SPLIT=368`, MTP dyn3 `c=0.5
 - **Kernels:** `test_gemv32.py` (Qwen3.8, rows 1 to 32) and the 3.5 bpw half-integer WMMA check pass.
 - **Parity against `ba2aaf4c`'s stored logits:** Muse-Glimmer and Qwen4 pass. NemoChonk misses one of its limits, `code/d4` 95th-percentile KL (`0.0056` against `0.0034`), and does so on every run. Its MoE layers and decode blocks are bit-identical; the difference is upstream's new GatedDeltaNet prefill tiles, and with `EXL3_ROCM_FLA_TUNE=0` and the old QSA prefill tile forced it passes with the old single-sequence decode numbers (forcing the QSA tile alone changes nothing). Both tile sets are equally far from an fp64 reference (`5.51e-03`), and perplexity is unchanged (`1.227` code, `7.25` prose).
 - **Live TabbyAPI `e0a192d8`:** tool call, JSON schema and a clean server log on NemoChonk, Muse-Glimmer and Qwen4; an image request (shapes, colors, exact text) passes on NemoChonk and Muse-Glimmer. NemoChonk takes `19.5` and `17.8 ms` per round, against `19.1` and `18.6 ms` for the old engine on `d6c644d` (sampled text, `95.7`-`101.9` against `99.7`-`102.9 tok/s`), so no change beyond run-to-run noise.
+
+##### Upstream picks on 62258151 (2026-12-24)
+
+Each pick against the same build without it (its own switch, or a second library for the 3 bpw unpack), two runs a side in the order without, with, with, without. Muse-Glimmer 3.5 bpw `128k` + DFlash2 4.0 bpw serving profile (`EXL3_DEC_Q4W=1`, `chunk=1024`) (the December 19 quants) unless noted; both sides write the same stored texts. `0` allocator retries.
+
+**Fused sandwich norms (`0029`, #835), on by default.** Every parity number is identical with it on, off, and on the plain rebase.
+
+| | Without | With | Change |
+|:---|---:|---:|---:|
+| code, tok/s | 89.2 / 88.7 | 89.5 / 89.4 | +0.6% |
+| prose, tok/s | 43.6 / 43.4 | 43.8 / 43.7 | +0.7% |
+| JSON, tok/s | 168.1 / 167.8 | 169.2 / 169.2 | +0.7% |
+| reasoning, tok/s | 93.6 / 93.2 | 94.1 / 94.0 | +0.7% |
+| tool call, tok/s | 122.8 / 122.4 | 123.5 / 123.5 | +0.8% |
+| 2 requests, tok/s | 154.1 / 153.8 | 154.9 / 154.9 | +0.6% |
+| 16-row round, ms | 43.57 / 43.82 | 43.45 / 43.47 | -0.5% |
+| prefill 16k, tok/s | 2,023 / 2,020 | 2,020 / 2,022 | -0.0% |
+
+**3 bpw unpack (`0030`, from #834)**, Muse-Glimmer 3.0 bpw at `128k`. Outputs are bit-identical. Sum over a layer's projections: 4 rows `472 -> 454`, 8 rows `493 -> 473`, 16 rows `560 -> 531 µs`; 1 and 32 rows unchanged. End to end it is barely above noise:
+
+| | Without | With | Change |
+|:---|---:|---:|---:|
+| code, tok/s | 88.0 / 87.4 | 88.2 / 88.0 | +0.5% |
+| prose, tok/s | 43.1 / 42.9 | 43.3 / 43.2 | +0.5% |
+| JSON, tok/s | 165.8 / 165.3 | 166.6 / 166.5 | +0.6% |
+| 16-row round, ms | 42.92 / 43.23 | 42.85 / 42.92 | -0.4% |
+
+**Dropped: batched MoE reconstruct above 128 rows (#791).** Peak VRAM on NemoChonk's default profile fell by about 90 MiB, but long prefill got slower in all three setups:
+
+| | Without | With | Change |
+|:---|---:|---:|---:|
+| NemoChonk `SPLIT=368`, `chunk=2048`, prefill 4k | 1,594 / 1,582 | 1,588 / 1,581 | -0.2% |
+| NemoChonk `SPLIT=368`, `chunk=2048`, prefill 16k | 1,790 / 1,782 | 1,775 / 1,776 | -0.6% |
+| NemoChonk `SPLIT=352`, `chunk=4096`, prefill 4k | 1,966 / 2,012 | 2,027 / 2,036 | +2.1% |
+| NemoChonk `SPLIT=352`, `chunk=4096`, prefill 16k | 2,346 / 2,340 | 2,322 / 2,316 | -1.0% |
+| Qwen4 `SPLIT=128`, prefill 4k | 2,709 / 2,723 | 2,669 / 2,674 | -1.6% |
+| Qwen4 `SPLIT=128`, prefill 16k | 2,927 / 2,940 | 2,884 / 2,910 | -1.2% |
+
+**The two kept picks together (`11e306bf`) against the plain rebase.** The full suite, the NemoChonk and Qwen4 parity runs, and the NemoChonk speed and TabbyAPI runs used a clean build of `232c9bfe`, which also had an opt-in, Python-only DFlash change that was dropped before release; the compiled code is the same. The module, norm, generator, cache and tokenizer tests, Muse-Glimmer parity and the Muse-Glimmer TabbyAPI run were repeated on `11e306bf`.
+
+- Tests: `7,996 passed, 38 failed` without the dropped change's 7, against `7,910 passed, 38 failed` for the rebase (the run above plus 6 replay cases and `test_benchmark_tiers_sub_1s`, which passes alone). The failures are the same 38; all 86 added tests pass. Two tests that need free VRAM or an idle card failed next to other groups and pass alone.
+- Parity at default settings: Muse-Glimmer and Qwen4 pass, and Muse-Glimmer's numbers are the rebase's own (over three runs each, both trees alternate between the same two results in two batched rows). NemoChonk misses the same single limit as the rebase, for the reason given above.
+- NemoChonk speed is unchanged, since no kept pick touches it: code `91.4 / 98.2 -> 95.9 / 97.7 tok/s`, 16k prefill `1,845 / 1,871 -> 1,839 / 1,872 tok/s`.
+- TabbyAPI `e0a192d8`: tool call, JSON schema and a clean log on NemoChonk and Muse-Glimmer.
 
 #### 7c6c5b1f (2026-12-20 to 2026-12-21)
 

@@ -6,12 +6,13 @@
 # ExLlamaV3 dev at 62258151 (2026-12-23, 603c31c4 + 53 commits; still versioned v1.7.5): includes NemoChonk-Nano-95B-A7B
 # (WideResidual, Gated DeltaProduct, NoPE Sparse MQA, Latent Shortcut MoE, Pixtral Vision), DFlash2 host codebooks,
 # PR #641 adaptive draft reach cut, looped DFlash2 (#713), QSA/DSA hot-token cache, and ROCm/gfx1201 support.
-# Our patch is `git diff <commit> d3302a78`: 28 atomic commits (feat/rdna4-on-62258151), combining the 5-commit
+# Our patch is `git diff <commit> 11e306bf`: 30 atomic commits (feat/rdna4-public-62258151), combining the 5-commit
 # RDNA4 base (split-decode Q4W/tuning, gfx12 WMMA multi-row GEMV including half-integer 1.5/2.5/3.5 bpw, 32-row
 # GatedMLP, GPU-owner tests) with 23 RDNA4 + Zen 5 AVX-512 performance and hardening commits (shortcut CPU-split
 # early issue, fused WideResidual site/collect+RMSNorm, fused DS3 routing, 128x64 GDP direct scan, wave32 coop MoE,
 # single-launch fused-had GEMV, AVX-512 VBMI wide MoE + NT StagePool + act=6 streamed prefill, heterogeneous split
-# balancing, NemoChonk DFlash2 block_readout/no_rope support, and full Phase 0/5 safety hardening); see patches/README.md.
+# balancing, NemoChonk DFlash2 block_readout/no_rope support, and full Phase 0/5 safety hardening) and 2 vetted
+# upstream picks (fused sandwich norms, 3 bpw unpack); see patches/README.md.
 # Previous bases are still available:
 #   EXLLAMAV3_COMMIT=603c31c4bc6c209b9893dbdfcbaebba8753c3807 EXLLAMAV3_PATCH=patches/previous/exllamav3-rdna4-603c31c4.patch
 #   EXLLAMAV3_COMMIT=7c6c5b1f0abbce20ef7ef2c33148d8914f3fdbaa EXLLAMAV3_PATCH=patches/previous/exllamav3-rdna4-7c6c5b1f.patch

@@ -129,7 +129,7 @@ Direct ExLlamaV3 A/B on RX 9070 XT + Ryzen 7 9700X (ROCm 7.2, Q4 KV):
 
 At **native 1M context**, Qwen4 holds **1,880 tok/s** prefill at `1,032k` (~9m 15s, **3/3 needles verbatim**, `0.96 GiB` VRAM free).
 
-<details><summary>What the 28-commit RDNA4 &amp; Zen 5 patch stack adds</summary>
+<details><summary>What the 30-commit RDNA4 &amp; Zen 5 patch stack adds</summary>
 
 - **GPU roofline kernels (`96–100%` GDDR6 roof, `-40%` launches)** — `gfx12` WMMA multi-row GEMV (integer & half-integer `1.5/2.5/3.5 bpw`), single-launch fused-Hadamard GEMV, native wave32 `exl3_moe_coop` (`565.5 GB/s`), `128×64` Gated DeltaProduct direct scan (`2.81×`), fused `WideResidual` sites & collect+RMSNorm, fused DS3 routing, 32-row graphed `GatedMLP`, and split-decode Q4W tuning.
 - **Zen 5 AVX-512 CPU MoE & prefill (`98.6%` DDR5 roof)** — `57.2 GB/s` AVX-512 VBMI wide `m<=8` microkernel, vectorized `clamped_relu2`, persistent NT `StagePool`, `act=6` fused streamed prefill (`3.60×` faster prefill), early CPU-split issue, and global-greedy heterogeneous per-layer GPU/CPU split (`EXL3_MOE_SPLIT_BALANCE=1`).
@@ -150,7 +150,7 @@ At **native 1M context**, Qwen4 holds **1,880 tok/s** prefill at `1,032k` (~9m 1
 | [Windows 11 (WSL2)](docs/wsl2.md) | `.wslconfig`, page file & WDDM budgets, Ubuntu 22.04/24.04 benchmarks |
 | [Container](container/README.md) · [Open WebUI](serve/open-webui.md) | Docker/Podman flags, storage, image builds, web chat |
 | [Troubleshooting](docs/troubleshooting.md) | Host ROCm packages, GPU hang triage (`./triage.sh`), startup fixes |
-| [Patches](patches/README.md) · [Measurements](notes/measurements.md) | 28-commit stack, methodology, [benchmarks](bench/README.md), [kernels](kernels/README.md), [log](notes/research-log.md), [reviews](notes/reviews.md) |
+| [Patches](patches/README.md) · [Measurements](notes/measurements.md) | 30-commit stack, methodology, [benchmarks](bench/README.md), [kernels](kernels/README.md), [log](notes/research-log.md), [reviews](notes/reviews.md) |
 
 <details><summary>Credits and licences</summary>
 

@@ -1,7 +1,7 @@
 From c9555ae246b9273cab9cb31fd8dc20a3210848bf Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 03:10:06 +0530
-Subject: [PATCH 14/28] dflash2: add no_rope_layers, WideResidual block_readout
+Subject: [PATCH 14/30] dflash2: add no_rope_layers, WideResidual block_readout
  taps, and CPU MoE hot-poll
 
 ---

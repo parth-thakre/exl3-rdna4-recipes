@@ -1,7 +1,7 @@
 From 0247cea9445f0d3c589b020a2d4901648a0f0ee1 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 00:17:39 +0530
-Subject: [PATCH 10/28] Routing: fixed-order fp32 projection for
+Subject: [PATCH 10/30] Routing: fixed-order fp32 projection for
  decode/MTP-class rows of DS3 routers
 
 routing_ds3 projected every multi-row call with torch.matmul on an fp32 copy
