@@ -82,7 +82,7 @@
       "env": {"MODEL": "glimmer"},
       "requires": {"ram_gib": 14, "available_gib": 6},
       "modes": {
-        "desktop": {"max_held_mib": 1000, "fit": "tight", "env": {"CTX": "128k"}, "context": 130816, "speed_tps": null, "note": "Uses 128k context to leave room for your desktop; not tested next to one"},
+        "desktop": {"max_held_mib": 950, "fit": "tight", "env": {"CTX": "128k"}, "context": 130816, "speed_tps": null, "note": "Uses 128k context to leave room for your desktop"},
         "full_gpu": {"max_held_mib": 100, "fit": "tight", "env": {"CTX": "256k"}, "note": "Fills the card at full context"}
       },
       "overrides": {
@@ -114,7 +114,7 @@
       "env": {"MODEL": "glimmer35"},
       "requires": {"ram_gib": 14, "available_gib": 6},
       "modes": {
-        "desktop": {"max_held_mib": 1000, "fit": "tight", "env": {"CTX": "64k"}, "context": 65280, "speed_tps": null, "note": "Uses 64k context to leave room for your desktop; not tested next to one"},
+        "desktop": {"max_held_mib": 700, "fit": "tight", "env": {"CTX": "64k"}, "context": 65280, "speed_tps": null, "note": "Uses 64k context to leave room for your desktop; not tested next to one with the current weights"},
         "full_gpu": {"max_held_mib": 100, "fit": "good", "env": {"CTX": "128k"}, "note": "Tested only with the card free"}
       },
       "overrides": {
@@ -194,22 +194,21 @@
       "id": "nemochonk-256k",
       "name": "NemoChonk Nano 95B",
       "tagline": "Highest quality; close other apps first",
-      "opt_in": true,
       "context": 261888,
       "slots": 2,
       "vision": true,
       "tools": true,
       "min_ram_gb": 32,
       "download_gb": 34.1,
-      "speed_tps": 117.4,
+      "speed_tps": 97,
       "vram_peak_mib": 16136,
       "served_model": "NemoChonk-Nano-95B-A7B-EXL3-SC2.60bpw",
       "container_model": "nemochonk",
       "env": {"MODEL": "nemochonk"},
-      "requires": {"ram_gib": 28, "available_gib": 25, "avx2": true},
+      "requires": {"ram_gib": 28, "available_gib": 25.2, "avx2": true},
       "modes": {
-        "desktop": {"max_held_mib": 1100, "fit": "tight", "env": {"SPLIT": "400"}, "speed_tps": null, "note": "Keeps 400 of 512 experts per layer in RAM to leave room for your desktop. Uses 24–28.5 GiB of RAM, so close other apps first"},
-        "full_gpu": {"max_held_mib": 100, "fit": "tight", "env": {"SPLIT": "368"}, "note": "Uses 24–28.5 GiB of RAM, so close other apps first"}
+        "desktop": {"max_held_mib": 1100, "fit": "tight", "available_gib": 27, "env": {"SPLIT": "400"}, "speed_tps": null, "note": "Keeps 400 of 512 experts per layer in RAM to leave room for your desktop. That needs more RAM than most 32 GB computers have free"},
+        "full_gpu": {"max_held_mib": 100, "fit": "tight", "env": {"SPLIT": "368"}, "note": "Keeps 368 of 512 experts per layer in RAM and fills the card, so keep other apps closed"}
       },
       "overrides": {
         "SPLIT": {"label": "Experts per layer in RAM", "min": 352, "max": 511},

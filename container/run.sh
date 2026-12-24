@@ -34,6 +34,7 @@
 # ALLOW_NOT_STOCK=1 (don't ask before serving on an undervolted or power-limited card),
 # EXL3_QC_STAGING=0 (~0.2 GB less VRAM at 128k for 17-28% slower long-prompt prefill; notes/measurements.md).
 # Glimmer also accepts CTX=full|headroom above. For glimmer35, EXL3_INT8_SLICE_N defaults to 2048.
+# For nemochonk, EXL3_EMBED_STREAM defaults to 1 (token table on disk, 1.5 GB less RAM; 0 keeps it in RAM).
 # Every other EXL3_* variable (EXL3_TUNING=0 and the rest of setup/env.sh) and the ROCm debug variables AMD_LOG_LEVEL,
 # AMD_LOG_MASK, AMD_SERIALIZE_KERNEL, AMD_SERIALIZE_COPY and HIP_LAUNCH_BLOCKING are passed into the container too
 # (README, "GPU hangs and wrong output").
@@ -127,6 +128,10 @@ esac
 # reconstruction to 2,048 columns per slice to avoid a 256 MiB temporary allocation.
 if [ "$MODEL" = glimmer35 ]; then
     export EXL3_INT8_SLICE_N=${EXL3_INT8_SLICE_N:-2048}
+fi
+# NemoChonk with image input only fits in 32 GB of RAM if its 1.5 GB token table stays on disk. Same speed.
+if [ "$MODEL" = nemochonk ]; then
+    export EXL3_EMBED_STREAM=${EXL3_EMBED_STREAM:-1}
 fi
 if [ -n "${CTX:-}" ]; then
     if [ "$MODEL" = qwen4 ] && { [ "$CTX" = 1m ] || [ "$CTX" = 1M ]; }; then

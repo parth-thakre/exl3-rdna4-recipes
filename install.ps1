@@ -204,6 +204,9 @@
             if ($model -eq 'qwen4') {
                 Stop-Install "MODEL='qwen4' is not supported on Windows WSL2 (Qwen4's CPU-split MoE RAM conflicts with Windows' 1:1 GPU commit charge). Use qwen38, glimmer (or glimmer30), or inkling."
             }
+            if ($model -eq 'nemochonk') {
+                Stop-Install "MODEL='nemochonk' is not supported on Windows WSL2 (it needs about 25 GB of RAM for itself, and WSL2 gets at most about 20 GB of 32). Use glimmer (or glimmer30), qwen38, or inkling."
+            }
             Stop-Install "MODEL must be qwen38, glimmer, glimmer30, or inkling (got '$model')."
         }
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import tempfile
 from pathlib import Path
@@ -33,6 +34,7 @@ class Agent(Adapter):
     installer: tuple[str, tuple[str, ...]]
     installer_changes: str  # for the user, before it runs
     config_names: tuple[str, ...]
+    model_ref = f"exl3/{MODEL_ALIAS}"  # what the agent calls our model once it is added
     backs_up = True
 
     @property
@@ -50,7 +52,53 @@ class Agent(Adapter):
             raise ApiError("conflict", f"Install {self.name} first")
         return path
 
+    def paste(self) -> list[dict[str, str]]:
+        """
+        One command that adds our model to an agent we don't manage: one we can't find, such as under another user, or one
+        its user would rather change themselves. It has to run on this computer, the only one that reaches our address. It
+        only adds a model to choose, so their default stays. Empty until a model has run once, because the agent has to
+        know how much the model can read.
+        """
+        if self.rec.get("mode") or self.rec.get("owned"):
+            return []
+        context, vision = self.models.limits(ask=False)
+        if context is None:
+            return []
+        try:
+            self.require_context(context)
+        except ApiError:
+            return []
+        found = self.find(self.command)
+        label = "Or paste this in a terminal" if found else f"Already use {self.name} on this computer? Paste this in a terminal"
+        tool = shlex.quote(found or self.command)  # one that we found may not be on the user's PATH
+        write = self.paste_command(tool, context, bool(vision))
+        # Works in bash, zsh and fish. Any provider with this name that isn't exactly ours is left alone; ours is brought up
+        # to date. Both agents print an object if there is one, and OpenClaw prints its error as an object too. sed drops
+        # what is nested in it, such as models. Both refuse to change a settings file that they can't read.
+        section, field = self.paste_check
+        ours = shlex.quote(f'"{field}":"{self.apps.base_url}"')
+        theirs = (
+            f"{tool} config get {section} --json 2>/dev/null | tr -d ' \\n' | grep '^{{' | "
+            "sed -E ':a;s/(.)\\{[^{}]*\\}/\\1/;ta' | "
+            f"grep -vE '^.(\"ok\":false|\"error\":)' | grep -vF {ours}"
+        )
+        done = f"Added. Pick {self.model_ref} in {self.name}. After you switch models in EXL3 Companion, paste this again."
+        failed = (
+            f"Not added, or not completely. Either {self.name} isn't installed here, or it already has a provider named exl3, "
+            "which was left alone, or it refused a setting (see above)."
+        )
+        command = f'test -z "$({theirs})" && {write} && echo {shlex.quote(done)} || echo {shlex.quote(failed)}'
+        return [{"label": f"{label}, then pick {self.model_ref}", "command": command}]
+
+    paste_check: tuple[str, str]  # where our provider is, and its field with the address
+
+    def paste_command(self, tool: str, context: int, vision: bool) -> str:
+        raise NotImplementedError
+
     def entry(self) -> dict[str, Any]:
+        return {**self._entry(), "commands": self.paste()}
+
+    def _entry(self) -> dict[str, Any]:
         rec = self.rec
         wired = {
             "model": bool(rec.get("mode")), "executor": bool(rec.get("executor")), "search": rec.get("search", "off"),
@@ -226,6 +274,14 @@ class Hermes(Agent):
         if context < HERMES_MIN_CONTEXT:
             raise ApiError("conflict", f"Hermes needs a model with at least 64,000 tokens of context. This one has {context:,}.")
 
+    paste_check = ("providers.exl3", "api")
+
+    def paste_command(self, tool: str, context: int, vision: bool) -> str:
+        settings = self._model({"mode": "add", "context": context, "vision": vision})
+        return " && ".join(
+            f"{tool} config set {shlex.join([key, value if isinstance(value, str) else json.dumps(value)])}" for key, value in settings
+        )
+
     def _get(self, key: str) -> Any:
         """None if it isn't set. Hermes masks keys and tokens."""
         code, out, _ = self.ask([self.binary, "config", "get", key, "--json"])
@@ -370,16 +426,21 @@ class OpenClaw(Agent):
     command = "openclaw"
     folder = ".openclaw"
     config_names = ("openclaw.json",)
-    installer = ("https://openclaw.ai/install.sh", ("--no-onboard", "--no-prompt"))
-    installer_changes = (
-        "It installs OpenClaw with npm, and Node.js if that is missing. It may move npm's folder to ~/.npm-global (in ~/.npmrc), "
-        "and it changes PATH in your shell's startup files."
-    )
+    # Not install.sh: that one needs administrator rights if Node.js is missing or old, and this only if Git is missing
+    installer = ("https://openclaw.ai/install-cli.sh", ("--no-onboard",))
+    installer_changes = "It installs OpenClaw, with a Node.js of its own, in ~/.openclaw."
 
     def plan(self, body: dict[str, Any]) -> tuple[dict[str, Any], list[Change]]:
         if (self.home / self.folder / self.config_names[0]).is_symlink():
             raise ApiError("conflict", f"{self.target} is a symlink, and OpenClaw doesn't change settings through one")
         return super().plan(body)
+
+    paste_check = ("models.providers.exl3", "baseUrl")
+
+    def paste_command(self, tool: str, context: int, vision: bool) -> str:
+        provider = {**self._provider(None, context, vision), "apiKey": API_KEY}
+        patch = json.dumps({"models": {"providers": {"exl3": provider}}}, separators=(",", ":"))
+        return f"printf '%s\\n' {shlex.quote(patch)} | {tool} config patch --stdin"
 
     def _get(self, path: str) -> Any:
         """None if it isn't set. OpenClaw hides secrets."""

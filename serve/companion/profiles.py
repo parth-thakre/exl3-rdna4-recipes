@@ -13,6 +13,8 @@ SSD_OK = ("ssd", "unknown")
 SIMD_AVX2 = ("avx2", "avx512", "avx512-vbmi")
 DESKTOP, FULL_GPU = "desktop", "full_gpu"
 MODES = (DESKTOP, FULL_GPU)
+# What to suggest first. The last two also run on less RAM or next to a busier desktop.
+PICKS = ("nemochonk-256k", "glimmer-256k", "qwen4-256k", "qwen38-96k")
 # With this much of the card's memory in use, there is a desktop on it. Without one it is around 57 MiB.
 DESKTOP_HELD_MIB = 200
 
@@ -38,6 +40,10 @@ class Profile:
           note                  what the mode does, for the user
         """
         return {"context": self["context"], "slots": self["slots"], "speed_tps": self["speed_tps"], **self["modes"][mode]}
+
+    def free_ram_gib(self, mode: str) -> float:
+        """Free RAM it needs to start. Some modes need more than the others."""
+        return self["modes"][mode].get("available_gib", self["requires"]["available_gib"])
 
     def settings(self, mode: str, overrides: Mapping[str, str] = {}) -> dict[str, str]:
         """The environment for container/run.sh."""
@@ -168,8 +174,8 @@ class Profile:
         fit, reason = recipe["fit"], recipe["note"] if recipe["fit"] == "tight" else None
         if self.card_is_shared(m, mode):  # a warning and not a no: the user may be about to close them
             fit, reason = "tight", f"{others}, and this needs all of it"
-        elif m["available_gib"] is not None and m["available_gib"] < req["available_gib"]:
-            fit, reason = "tight", f"Only {m['available_gib']:.0f} GB of RAM is free; close other apps first"
+        elif m["available_gib"] is not None and m["available_gib"] < self.free_ram_gib(mode):
+            fit, reason = "tight", f"Needs about {self.free_ram_gib(mode)} GB of free RAM, and {m['available_gib']:.1f} GB is free; close other apps first"
         elif req.get("ssd") and m["storage"] == "unknown":
             fit, reason = "tight", "Couldn't tell whether the models folder is on an SSD, which this model needs"
         return {"fit": fit, "reason": reason}
@@ -206,16 +212,12 @@ class Catalog:
         return {p.id: p.fit(m, self.card_mib, mode) for p in self.profiles}
 
     def recommend(self, m: Mapping[str, Any]) -> dict[str, Any]:
-        """Qwen4 when the machine has room for it, else Qwen3.8. Everything else is the user's choice."""
+        """The first of PICKS that the machine has room for, else one that fits once other apps are closed."""
         fits, mode = self.fits(m), self.default_mode(m)
-        pick = None
-        qwen4 = fits["qwen4-256k"]
-        short_of_ram = m["available_gib"] is not None and m["available_gib"] < 16
-        if qwen4["fit"] != "none" and not short_of_ram:
-            pick = "qwen4-256k"
-        elif fits["qwen38-96k"]["fit"] != "none":
-            pick = "qwen38-96k"
-        others = [p.id for p in self.profiles if p.id != pick and not p.data.get("opt_in") and fits[p.id]["fit"] != "none"]
+        can = [i for i in PICKS if fits[i]["fit"] != "none"]
+        free = m["available_gib"] if m["available_gib"] is not None else m["ram_gib"] - 6  # a model is running, and hides it
+        pick = next((i for i in can if free >= self.require(i).free_ram_gib(mode)), can[-1] if can else None)
+        others = [p.id for p in self.profiles if p.id != pick and fits[p.id]["fit"] != "none"]
         if pick is None:
             why = [fits["qwen38-96k"]["reason"]]
             if m["gpu_ok"] and (m["held_mib"] or 0) > 2100:

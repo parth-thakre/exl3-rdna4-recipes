@@ -27,9 +27,15 @@ if TYPE_CHECKING:
     from controller import CompanionState
 
 MODEL_JOBS = ("start_model", "download_model", "stop_model")
+RUN_JOBS = ("start_model", "stop_model")  # what a model that is already downloaded has to wait for
 BEFORE_REPLACING = ("checking", "pulling_image", "downloading_model")  # run.sh hasn't touched the running model yet
-STOPPED_ON_PURPOSE = (0, 130, 137, 143)
+STOPPED_ON_PURPOSE = (0, 130, 143)
+KILLED = 137  # our own stop deletes the container, so something else killed it: mostly Linux, when RAM runs out
+OUT_OF_RAM = "The model was stopped, most likely because the computer ran out of RAM. Close other apps or browser tabs, then start it again."
 CONTAINER_TTL_S = 5.0
+SPEED_WINDOW_S = 900.0
+SPEED_AFTER_S = 20.0
+MAX_ETA_S = 24 * 3600
 PROGRESS_BAR = re.compile(r"\d+%\||^\s*(Fetching|Copying blob|Copying config)\b")
 
 
@@ -50,6 +56,11 @@ def require_confirmed(needed: list[tuple[str, str, str]], confirmed: list[str]) 
 
 def count_requests(n: int) -> str:
     return "1 request is" if n == 1 else f"{n} requests are"
+
+
+def boot_ms() -> int:
+    """When this computer started."""
+    return int((time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)) * 1000)
 
 
 class Models:
@@ -107,6 +118,7 @@ class Models:
                 "exit_code": int(st.get("ExitCode") or 0),
                 "oom": bool(st.get("OOMKilled")),
                 "started_ms": tabby_telemetry.parse_timestamp_ms(st.get("StartedAt")),
+                "finished_ms": tabby_telemetry.parse_timestamp_ms(st.get("FinishedAt")),
                 "env": dict(e.split("=", 1) for e in info["Config"].get("Env") or [] if "=" in e),
             }
         except (ValueError, KeyError, IndexError, TypeError):
@@ -164,9 +176,13 @@ class Models:
         if c and c["running"]:
             profile = self.running_profile()
             return {**out, "id": profile.id if profile else None, "state": "starting", "mode": self.running_mode(profile)}
-        if c and (c["oom"] or c["exit_code"] not in STOPPED_ON_PURPOSE):
+        # Shutting the computer down kills it as well, and that's no failure
+        killed_before_boot = c and c["exit_code"] == KILLED and 0 < (c["finished_ms"] or 0) < boot_ms()
+        if c and (c["oom"] or c["exit_code"] not in STOPPED_ON_PURPOSE) and not killed_before_boot:
             profile = next((p for p in self.catalog.profiles if p.matches(c["env"])), None)
-            why = "The model ran out of memory and stopped" if c["oom"] else "The model server stopped unexpectedly"
+            why = "The model server stopped unexpectedly"
+            if c["oom"] or c["exit_code"] == KILLED:
+                why = OUT_OF_RAM
             error = self._error or {"code": "server_exited", "message": why, "action": None}
             return {**out, "id": profile.id if profile else None, "state": "failed", "error": error}
         if self._error:
@@ -275,15 +291,16 @@ class Models:
                 recipe, fit = p.recipe(mode), p.fit(m, self.catalog.card_mib, mode)
                 modes[mode] = {
                     "fit": fit["fit"], "fit_reason": fit["reason"], **{k: recipe[k] for k in ("context", "slots", "speed_tps", "env", "note")},
+                    "vision": p.expected(mode, p.settings(mode))["vision"],
                 }
             env = p.settings(default)
             on_disk = p.disk_bytes(folder, env)
-            keys = ("tagline", "context", "slots", "vision", "tools", "min_ram_gb", "download_gb", "presets", "overrides")
+            keys = ("tagline", "context", "slots", "tools", "min_ram_gb", "download_gb", "presets", "overrides")
             rows.append({
                 "id": p.id, "name": p.name, **{k: p[k] for k in keys},
-                "opt_in": bool(p.data.get("opt_in")), "downloaded": p.downloaded(folder, env),
+                "downloaded": p.downloaded(folder, env),
                 "disk_gb": round(on_disk / 1e9, 1), "fit": modes[default]["fit"], "fit_reason": modes[default]["fit_reason"],
-                "speed_tps": modes[default]["speed_tps"], "recommended": p.id == best,
+                "speed_tps": modes[default]["speed_tps"], "vision": modes[default]["vision"], "recommended": p.id == best,
                 "advanced": {k: v for k, v in env.items() if k != "MODEL"}, "modes": modes,
             })
         return {"active": self.active(), "alias": MODEL_ALIAS, "default_mode": default, "models": rows}
@@ -336,9 +353,16 @@ class Models:
         if mode is not None and mode not in MODES:
             raise ApiError("bad_request", f"mode must be {' or '.join(MODES)}")
         overrides = profile.check_overrides(body.get("overrides", {}))
+        last = self.store.get("last_start") or {}
+        runs = (self.container() or {}).get("env") or {}  # which the user may have started without us since
+        same = all(runs.get(k) == v for k, v in (last.get("env") or {}).items() if k != "MODEL")
+        if body.get("restart") and same and last.get("profile_id") == profile.id and last.get("mode") in MODES:
+            mode, usual = last["mode"], profile.settings(last["mode"])
+            overrides = {k: v for k, v in (last.get("env") or {}).items() if k in profile["overrides"] and usual.get(k) != v}
         confirmed = confirm_list(body)
-        if self.jobs.active(MODEL_JOBS):
-            raise ApiError("busy", "Another model task is still running. Wait for it or cancel it first.")
+        other = self.jobs.active(RUN_JOBS)
+        if other:
+            raise ApiError("busy", "Another model task is still running. Wait for it or cancel it first.", job_id=other.id)
         engine = self._require_engine()
         up = self._is_up()
         if up and not (self.container(max_age=0) or {}).get("running"):
@@ -356,6 +380,10 @@ class Models:
             raise ApiError("conflict", f"{profile.name} won't fit: {fit['reason']}")
         env = profile.settings(mode, overrides)
         to_download = self._require_space(profile, env)
+        exclusive = RUN_JOBS if profile.downloaded(self.models_dir, env) else MODEL_JOBS
+        other = self.jobs.active(exclusive)
+        if other:
+            raise ApiError("busy", "Another model task is still running. Wait for it or cancel it first.", job_id=other.id)
 
         questions = []
         if profile.card_is_shared(m, mode):
@@ -380,10 +408,10 @@ class Models:
         need = profile["requires"]
         if m["ram_gib"] < need["ram_gib"]:
             questions.append(("low_ram", f"{profile.name} needs {profile['min_ram_gb']} GB of RAM.", "Start anyway"))
-        elif m["available_gib"] is not None and m["available_gib"] < need["available_gib"]:
+        elif m["available_gib"] is not None and m["available_gib"] < profile.free_ram_gib(mode):
             questions.append((
                 "low_ram",
-                f"{m['available_gib']:.0f} GB of RAM is free and {profile.name} works best with {need['available_gib']} GB. "
+                f"{m['available_gib']:.1f} GB of RAM is free and {profile.name} needs about {profile.free_ram_gib(mode)} GB. "
                 "Close other apps first.", "Start anyway",
             ))
         if to_download:
@@ -430,7 +458,7 @@ class Models:
                 job.log(f"Couldn't update the connected agents: {type(exc).__name__}: {exc}")
             return {"profile_id": profile.id, "alias": MODEL_ALIAS, "context": self.model_card().get("context")}
 
-        return self.jobs.start("start_model", profile.id, work, MODEL_JOBS, f"{profile.name} is ready")
+        return self.jobs.start("start_model", profile.id, work, exclusive, f"{profile.name} is ready")
 
     def download(self, profile_id: str) -> Job:
         profile = self.catalog.require(profile_id)
@@ -471,7 +499,7 @@ class Models:
             self._wait_for_vram()
             self._save_idle()
 
-        return self.jobs.start("stop_model", profile.id if profile else None, work, MODEL_JOBS, "Model stopped")
+        return self.jobs.start("stop_model", profile.id if profile else None, work, RUN_JOBS, "Model stopped")
 
     # ---- Helpers for jobs ----
 
@@ -578,10 +606,13 @@ class Models:
                 if job.phase == "downloading_model" and now - measured >= 1.0:
                     measured = now
                     done = min(profile.disk_bytes(folder, env), total)
-                    speed = [s for s in speed if now - s[0] <= 10.0] + [(now, done)]
+                    # Hugging Face's downloader keeps gigabytes in memory and writes them at once, so average over a while and
+                    # say nothing until something has arrived
+                    speed = [s for s in speed if now - s[0] <= SPEED_WINDOW_S] + [(now, done)]
                     span = now - speed[0][0]
-                    rate = max(0, int((done - speed[0][1]) / span)) if span >= 2.0 else None
-                    job.update(done_bytes=done, bytes_per_s=rate, eta_s=int((total - done) / rate) if rate else None)
+                    rate = int((done - speed[0][1]) / span) if span >= SPEED_AFTER_S else 0
+                    eta = int((total - done) / rate) if rate > 0 else None
+                    job.update(done_bytes=done, bytes_per_s=rate if rate > 0 else None, eta_s=eta if eta and eta <= MAX_ETA_S else None)
             handle(pending.decode("utf-8", "replace"))
             code = proc.wait()
         except BaseException:
@@ -624,7 +655,22 @@ class Models:
         log = "\n".join(job.lines()[-80:])
         if re.search(r"Insufficient VRAM|HIP out of memory|hipErrorOutOfMemory", log):
             return JobFailed("There isn't enough free graphics memory. Close apps that use the GPU, or choose a smaller model.", "insufficient_vram")
+        if "EXL3_HOST_MEM_RESERVE_MB" in log:  # ExLlamaV3 stops before the computer runs out
+            return JobFailed("There isn't enough free RAM. Close other apps or browser tabs, or choose a smaller model.", "insufficient_ram")
         if "No space left on device" in log:
             return JobFailed("The disk is full", "disk_full", "Free some space or choose another folder")
+        damaged = re.search(r".*(Required tensor .* not found|No such file.*safetensors|extends past end of file|Truncated safetensors|too small to be a safetensors|"
+            r"Invalid safetensors header|Size mismatch for).*", log)
+        if damaged:
+            profile = self.catalog.get(job.target)
+            # The drafter has a folder of its own, and may be the one that is damaged
+            folder = next((self.models_dir / f["dir"] for f in (profile["files"] if profile else ()) if f"/{f['dir']}" in damaged[0]), None)
+            fix = f"Delete {folder}, then start the model again to download it." if folder else "Open Logs to see which."
+            return JobFailed(f"Some of the model's files are missing or damaged. {fix}", "model_damaged")
+        if failure == "the server exited":
+            c = self._inspect()
+            if c and (c["oom"] or c["exit_code"] == KILLED):
+                return JobFailed(OUT_OF_RAM, "insufficient_ram")
+            return JobFailed("The model stopped while it was loading. Open Logs to see why.", "script_failed")
         message = re.sub(r"; see: .*$", "", failure) or "The launch script stopped without saying why"
         return JobFailed(message[:1].upper() + message[1:], "script_failed")

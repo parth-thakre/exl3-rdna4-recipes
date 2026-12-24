@@ -271,8 +271,8 @@ def detach(command: str, log: Path) -> None:
         os.close(fd)
 
 
-def run_unit(argv: list[str]) -> bool:
-    """False if systemd can't run it, as on a distribution without it."""
+def run_unit(argv: list[str]) -> bool | None:
+    """False if systemd can't run it, as on a distribution without it. None if the unit's name stays in use."""
     for _ in range(5):
         try:
             result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
@@ -283,20 +283,26 @@ def run_unit(argv: list[str]) -> bool:
         if "already" not in result.stderr:
             return False
         time.sleep(0.5)  # systemd is still clearing away the one that just stopped
-    return False
+    return None
 
 
 def start_service() -> None:
     names = sorted(k for k in os.environ if SERVICE_ENV.fullmatch(k))
     # KillMode=process: stopping the service mustn't take Podman's network helpers, and so the containers, with it
     argv = [
-        "systemd-run", "--user", f"--unit={UNIT}", "--collect", "--quiet", "--description=EXL3 Companion",
+        "--collect", "--quiet", "--description=EXL3 Companion",
         "-p", "KillMode=process", "-p", "Type=exec", *(f"--setenv={k}" for k in names), "--", own_command(), "daemon",
     ]
     log = STATE / "companion.log"
     where = str(log)
-    if run_unit(argv):
-        where = f"journalctl --user -u {UNIT}"
+    # Those helpers and apps also keep the stopped service's name in use, so the next one may need another
+    unit = UNIT
+    started = run_unit(["systemd-run", "--user", f"--unit={unit}", *argv])
+    if started is None:
+        unit = f"{UNIT}-{int(time.time())}"
+        started = run_unit(["systemd-run", "--user", f"--unit={unit}", *argv])
+    if started:
+        where = f"journalctl --user -u {unit}"
     else:
         detach("daemon", log)
     deadline = time.monotonic() + START_S

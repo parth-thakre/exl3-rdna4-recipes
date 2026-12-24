@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 API_KEY = "exl3-local"  # TabbyAPI in the container has no key; clients just refuse an empty one
 MASK = "••••••••"
 INSTALL_TIMEOUT_S = 3600.0
+QUIET_S = 180.0
 MAX_INSTALLER = 5_000_000
 PORT_TRIES = 20
 POLL_S = 1.0
@@ -294,6 +295,7 @@ class Adapter:
     def reason(self, output: str) -> str:
         """The line of a command's output most likely to say what went wrong."""
         lines = [line.strip() for line in output.splitlines() if line.strip()]
+        lines = [line for line in lines if not re.search(r"\bretrying\b", line, re.I)] or lines  # it did go on after that
         best = [line for line in lines if re.search(r"error|fail|denied|invalid|not |✗", line, re.I)]
         return redact((best or lines or [""])[-1], [*self.store.secret_values(), *self.apps.executor.secrets()])[:300]
 
@@ -321,7 +323,7 @@ class Adapter:
                 (shims / name).chmod(0o755)
             job.update(phase="installing", message=f"Installing {self.name}. This can take a few minutes.")
             path = os.pathsep.join([str(shims), self.tool_env["PATH"]])
-            code, out = self.execute(job, [shell, str(script), *args], INSTALL_TIMEOUT_S, {"PATH": path})
+            code, out = self._watched(job, [shell, str(script), *args], {"PATH": path})
         if code == 0:
             return
         if re.search(r"\bsudo\b|administrator privileges|password is required", out, re.I):
@@ -330,6 +332,29 @@ class Adapter:
                 "needs_action", "Run this in a terminal", by_hand,
             )
         raise JobFailed(f"{self.name} couldn't be installed: {self.reason(out) or f'exit code {code}'}", "install_failed")
+
+    def _watched(self, job: Job, argv: Sequence[str], env: Mapping[str, str]) -> tuple[int, str]:
+        """Run an installer, showing what it is doing, and say so if it has gone quiet: most of it is downloads."""
+        last, said = time.monotonic(), False
+
+        def log(line: str) -> None:
+            nonlocal last, said
+            last, said = time.monotonic(), False
+            if not PROGRESS_BAR.search(line):
+                job.log(line)
+            text = re.sub(r"^[\W_]+", "", job.clean(line)).strip()
+            if text:
+                job.update(message=f"Installing {self.name}: {text[:90]}")
+
+        def check() -> None:
+            nonlocal said
+            job.check_cancelled()
+            if not said and time.monotonic() - last > QUIET_S:
+                said = True
+                job.update(message=f"Installing {self.name}. Nothing new for {QUIET_S / 60:.0f} minutes: the download may be slow or stuck. "
+                                   "You can wait, or cancel and try again.")
+
+        return stream(argv, INSTALL_TIMEOUT_S, log, check, {**self.tool_env, **env})
 
 
 class ContainerApp(Adapter):

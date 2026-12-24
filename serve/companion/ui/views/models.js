@@ -43,13 +43,13 @@ function row(s, m, featured) {
   const selected = featured === m && m.fit !== 'none';
   const fit = {good:'Good fit', tight:'Tight', none:'Blocked'}[m.fit];
   const tone = m.fit === 'none' ? 'bad' : m.fit === 'tight' ? 'warn' : 'ok';
-  const label = running ? 'Running' : selected && m.fit === 'good' ? 'Recommended' : fit;
+  const label = running ? 'Running' : selected ? 'Recommended' : fit;
   const slots = m.slots && m.slots + (m.slots === 1 ? ' slot' : ' slots');
   const note = [m.note, m.fit_reason !== m.note && m.fit_reason, slots].filter(Boolean).join(' · ');
   return `<div role="group" aria-label="${esc(modelName(m))}" title="${esc(note)}" class="model row${running ? ' running' : ''}">
     <div class="identity">
       <span class="dot ${tone}" aria-hidden="true"></span><strong>${esc(modelName(m))}</strong>${badge(label)}
-      ${running && m.fit !== 'good' ? badge(fit) : label !== fit ? '<span class="sr">' + esc(fit) + '</span>' : ''}
+      ${(running || selected) && m.fit !== 'good' ? badge(fit) : label !== fit ? '<span class="sr">' + esc(fit) + '</span>' : ''}
       ${note ? '<span class="sr">' + esc(note) + '</span>' : ''}
     </div>
     <span class="spec mono">${esc(specs(m))}</span>

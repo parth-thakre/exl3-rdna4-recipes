@@ -162,6 +162,11 @@ tokens).
 
 ### NemoChonk-Nano-95B-A7B (2026-12-21)
 
+**Image input on 32 GB of RAM (2026-12-24):** with vision on, `SPLIT=368` and `256k`, loading stopped at the engine's 2 GiB
+free-RAM limit with 25.4 GiB available. With the token table on disk (`EXL3_EMBED_STREAM=1`, now the default) it loaded with
+25.2-25.4 GiB available and left at least 2.1 GiB. It passed code (91.0 and 102.7 tok/s, against 91.4 and 104.5 with vision off and
+the table in RAM), prose, a tool call, an image, a 26k prompt and three requests at once. `SPLIT=400` didn't load with 25.4 GiB.
+
 Full `v1.7.5` (`603c31c4`) RDNA4 + Zen 5 AVX-512 roofline campaign (`ba2aaf4c`, 28 commits above `603c31c4`) and
 15-cell unified quality evaluation on a dedicated 16 GB RX 9070 XT (`gfx1201`, `584.8 GB/s` measured raw GDDR6 read
 roof, ROCm 7.2 / PyTorch `2.13.0+rocm7.2`) + Ryzen 7 9700X (8-core Zen 5 AVX-512 VBMI, `58.01 GB/s` measured DDR5
@@ -283,6 +288,23 @@ The other rows used the same inference stack in the previous image with the new 
 - **3.5 bpw** at 128k with the upstream reconstruction slice size failed to allocate 256 MiB on a 120k prompt after
   code and vision. With `EXL3_INT8_SLICE_N=2048`, the repeat returned all four codes from 120,059 tokens at
   1,514 tok/s prefill and peaked at 15,711 MiB. The 96k and 256k runs also passed with that setting.
+
+#### Next to other apps (December 19 weights)
+
+ExLlamaV3 `62258151` with the 30-commit patch, DFlash2, two slots, Q4 cache, vision offload. Another process held VRAM before
+the server started. Each run did code, prose, a tool call, an image, a 26k prompt and three requests at once.
+
+| Weights, context | `chunk_size` | Card in use before | Result |
+|:---|---:|---:|:---|
+| 3.0 bpw, 128k | 2,048 | 57 MiB | passed; 1,780 tok/s prefill at 26k |
+| 3.0 bpw, 128k | 2,048 | 515 MiB | out of memory on the 26k prompt, and every request after it failed |
+| 3.0 bpw, 128k | 2,048 | 691 MiB | the same, in 3 of 3 runs; 2 GB was reserved but too fragmented for a 128 MiB block |
+| 3.0 bpw, 128k | 1,024 | 691 MiB | passed, 0 failed allocations; 1,648 tok/s prefill |
+| 3.0 bpw, 128k | 1,024 | 963 MiB | passed, 0 failed allocations; 873 tok/s prefill, 145 tok/s code |
+| 3.5 bpw, 64k | 1,024 | 963 MiB | passed; 1,673 tok/s prefill, 134 tok/s code |
+
+`EXL3_INT8_SLICE_N=2048` or `1024` on 3.0 bpw failed to load next to 691 or 963 MiB. The December 24 weights weren't
+measured this way.
 
 ### Muse-Glimmer-1.5-30B (2026-12-19)
 

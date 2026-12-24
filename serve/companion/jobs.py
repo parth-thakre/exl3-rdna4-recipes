@@ -89,8 +89,12 @@ class Job:
                 setattr(self, key, value)
             self._emit("progress", self.view())
 
+    def clean(self, text: str) -> str:
+        """Without secrets, for anything that is shown or kept."""
+        return redact(text, self._secret_values())
+
     def log(self, line: str) -> None:
-        line = redact(line, self._secret_values()).rstrip()[:2000]
+        line = self.clean(line).rstrip()[:2000]
         if not line:
             return
         with self._cond:

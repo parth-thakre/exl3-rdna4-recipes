@@ -19,7 +19,10 @@ const modelPath = id => 'models/' + segment(id);
 const appPath = id => 'apps/' + segment(id);
 const jobPath = id => 'jobs/' + segment(id);
 const getApp = id => s.apps.find(app => app.id === id);
-const hasActiveJob = () => [...s.jobs.values()].some(j => !finished(j));
+// Which tasks each button has to wait for. An app can install, and a model download, while another model starts or stops.
+const appJobs = ['_app'], modelJobs = ['_model'], runJobs = ['start_model', 'stop_model'];
+const waits = {start:runJobs, restart:runJobs, stop:runJobs, download:modelJobs, folder:modelJobs, configure:appJobs, connect:appJobs, chat:appJobs, saved:appJobs};
+const hasActiveJob = (kinds = ['']) => [...s.jobs.values()].some(j => !finished(j) && (!j.kind || kinds.some(k => j.kind.endsWith(k))));
 const canWrite = () => s.writable && !s.offline;
 const media = matchMedia('(prefers-color-scheme: dark)');
 for (const el of document.querySelectorAll('[data-icon]')) el.innerHTML = icon(el.dataset.icon);
@@ -50,9 +53,11 @@ matchMedia('(min-width: 760px)').addEventListener('change', ({matches}) => {
 
 function controls() {
   $('#readonly').hidden = !s.system || s.writable;
-  const busy = hasActiveJob();
   document.querySelectorAll('[data-write]').forEach(el => {
-    el.disabled = !canWrite() || s.sending || (busy && el.dataset.action !== 'cancel');
+    const action = el.dataset.action || '';
+    const downloads = action === 'start' && s.models.some(m => m.id === el.dataset.id && !m.downloaded);
+    const kinds = action.startsWith('app-') || el.dataset.config || el.dataset.connect ? appJobs : downloads ? modelJobs : waits[action];
+    el.disabled = !canWrite() || s.sending || (action !== 'cancel' && hasActiveJob(kinds));
   });
 }
 function render(focus = false) {
@@ -241,7 +246,7 @@ async function send(path, body = {}) {
     return send(path, {...body, confirm:[...(body.confirm || []), code]});
   }
   if (data?.job_id) {
-    watch({id:data.job_id, state:'queued', kind:path, target:path.split('/')[1]});
+    watch({id:data.job_id, state:'queued', target:path.split('/')[1]});
   } else {
     if (data?.checks || data?.report_id) s.report = data;
     await refresh(true);
@@ -369,6 +374,7 @@ async function handle(action, id) {
       }
       break;
     case 'start': return send(modelPath(id) + '/start', {mode:s.mode, overrides:{}, confirm:[]});
+    case 'restart': return send(modelPath(id) + '/start', {restart:true, mode:s.active.mode || s.mode, confirm:[]});
     case 'download': return send(modelPath(id) + '/download');
     case 'stop': return send('models/stop', {confirm:[]});
     case 'cancel': return send(jobPath(id) + '/cancel');

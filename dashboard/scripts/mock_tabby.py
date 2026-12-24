@@ -1208,7 +1208,8 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
             else:
                 emit_delta({}, chunk_finish=finish_reason, chunk_timings=timings)
 
-            # 4. Terminal [DONE]
+            # 4. Terminal [DONE], a moment later: some clients have hung up by then
+            time.sleep(0.05)
             send_sse("[DONE]")
 
             self.state.record_completion(

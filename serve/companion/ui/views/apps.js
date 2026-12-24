@@ -68,7 +68,7 @@ export const connecting = app => ({url: app.url || '', ...Object.fromEntries((co
 function connection(app, s) {
   const form = connections[app.id];
   const draft = s.connecting.get(app.id) || connecting(app);
-  return `<form class="settings" data-connect="${esc(app.id)}"><fieldset data-write disabled>
+  return `<form class="settings" data-connect="${esc(app.id)}"><fieldset data-write disabled data-connect="${esc(app.id)}">
     <legend class="sr">Connect your own ${esc(appName(app))}</legend>
     ${form.fields.map(key => `<label class="line setting">${fields[key][0]}
       <input class="field" name="${key}" value="${esc(draft[key])}" ${fields[key][1]}

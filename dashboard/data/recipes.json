@@ -351,7 +351,7 @@
       "context_tokens": 262144,
       "max_seq_len": 261888,
       "kv_cache": "Q4 (4-bit)",
-      "chunk_size": 2048,
+      "chunk_size": 1024,
       "max_batch_size": 2,
       "drafter": "DFlash2 EXL3 4.0 bpw mixed (15 tokens, 16 rows)",
       "cpu_split": "100% GPU (dense 30B, no CPU MoE offload)",
@@ -381,7 +381,7 @@
       "summary": "Dense 30B coding and vision model with 256k context in 16 GB of system RAM. Recalled the needle at every depth up to 253,916 tokens.",
       "caveats": [
         "Needs a free card: a 248k prompt peaked 61 MiB below the card's limit, and it wasn't tested next to a desktop. Lower CTX first if the display shares the GPU.",
-        "Speeds were measured on 40631551 with the December 19 weights, which Honkware has since replaced; the v1.7.5 container check used a different prompt set."
+        "Speeds and peak memory were measured on 40631551 at chunk_size 2,048 with the December 19 weights, which Honkware has since replaced; the v1.7.5 container check used a different prompt set."
       ],
       "commands": {
         "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=glimmer bash",

@@ -5,8 +5,10 @@ from __future__ import annotations
 import collections
 import http.client
 import json
+import os
 import re
 import secrets
+import socket
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -26,6 +28,19 @@ KEEP_REPORTS = 10
 # The filter triage.sh uses on the kernel log
 KERNEL_SOURCE = re.compile(r"amdgpu|kfd|\[drm", re.I)
 KERNEL_ERROR = re.compile(r"\b(error|fail\w*|fault|reset|hang|timeout|timed out|wedged|lost|corrupt\w*)\b", re.I)
+
+
+def anonymous(text: str) -> str:
+    """Without the names of the user and the computer: people paste reports in public."""
+    home = Path.home()
+    if home.name:
+        text = re.sub(rf"{re.escape(str(home))}(?![\w-]|\.\w)", "~", text)
+    text = re.sub(r"(\[\s*\d+\.\d+\]) \S+ (?=kernel:)", r"\1 this-computer ", text)  # the kernel log names the computer
+    names = {home.name: "user", os.environ.get("USER", ""): "user", socket.gethostname().split(".")[0]: "this-computer"}
+    for name, instead in names.items():
+        if len(name) >= 4 and name.lower() not in ("root", "user", "home", "linux", "fedora", "ubuntu", "localhost"):
+            text = re.sub(rf"(?<![\w]){re.escape(name)}(?![\w])", instead, text, flags=re.I)
+    return text
 
 
 class Diagnostics:
@@ -221,7 +236,7 @@ class Diagnostics:
                 lines = ["EXL3 Companion health report", f"Created {report['created_at']}", ""]
                 for c in report["checks"]:
                     lines.append(f"[{c['status']}] {c['title']}" + (f": {c['detail']}" if c["detail"] else ""))
-                report["text"] = redact("\n".join(lines + ["", self._triage()]), self.models.state._secret_values())
+                report["text"] = anonymous(redact("\n".join(lines + ["", self._triage()]), self.models.state._secret_values()))
             return report["text"]
 
     def _triage(self) -> str:

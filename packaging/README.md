@@ -22,7 +22,7 @@ AppImage with `--appimage-extract` and run `squashfs-root/AppRun`.
 | `exl3-companion status` | says what is running; exit code 3 if the service isn't |
 | `exl3-companion daemon`, `tray` | run one of them in the foreground |
 
-- **The service** runs as the user unit `exl3-companion` (`journalctl --user -u exl3-companion`). Without systemd it is a
+- **The service** runs as the user unit `exl3-companion` (`journalctl --user -u 'exl3-companion*'`; after a restart it may have a number at the end). Without systemd it is a
   background process that logs to `~/.local/state/exl3-rdna4/companion.log`.
 - **Port 8097 is fixed**, because apps are set up to use it. If `tabby_telemetry.py` has it, `open` asks before stopping it
   (`open --replace` doesn't ask). If something else has it, `open` says what.

@@ -18,6 +18,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import time
 import unittest
@@ -29,6 +30,7 @@ from test_controller import ServerCase, TempCase, write
 
 from companion import ApiError
 from companion.app_adapters import base, open_webui
+from companion import jobs
 from companion.jobs import Cancelled, JobFailed
 from companion.proc import stream
 
@@ -201,8 +203,8 @@ if args[:2] == ["config", "get"]:
         if not isinstance(node, dict) or part not in node: print(json.dumps({"error": "not set"})); sys.exit(1)
         node = node[part]
     print(json.dumps(node))
-elif args[:3] == ["config", "patch", "--file"]:
-    merge(config, json.loads(Path(args[3]).read_text())); check(config)
+elif args[:3] in (["config", "patch", "--file"], ["config", "patch", "--stdin"]):
+    merge(config, json.loads(Path(args[3]).read_text() if args[2] == "--file" else sys.stdin.read())); check(config)
     if "--dry-run" not in args: path.write_text(json.dumps(config, indent=1))
 elif args == ["config", "validate"]:
     check(config)
@@ -457,6 +459,11 @@ class AppCase(ServerCase):
             f'cp "{self.bin}/fake-executor" "$HOME/.local/bin/executor"\n'
         ).encode()
         self.do("executor", "install", RUN_IT)
+
+    def paste(self, command: str) -> str:
+        """Run it as the user would, in a shell of their own."""
+        env = {"HOME": str(self.home), "PATH": f"{self.bin}:/usr/bin:/bin"}
+        return subprocess.run(["bash", "-c", command], env=env, check=True, capture_output=True, text=True, timeout=30).stdout
 
     def last_ran(self, profile_id: str = "qwen4-256k") -> None:
         self.state.store.set(last_start={"profile_id": profile_id, "env": {}, "at": ""})
@@ -826,7 +833,7 @@ class ExecutorTest(AppCase):
 
     def test_running_an_installer_is_asked_first(self) -> None:
         for app_id, url in (
-            ("executor", "https://executor.sh/docs/install.sh"), ("hermes", "https://hermesagent.com/install.sh"), ("openclaw", "https://openclaw.ai/install.sh"),
+            ("executor", "https://executor.sh/docs/install.sh"), ("hermes", "https://hermesagent.com/install.sh"), ("openclaw", "https://openclaw.ai/install-cli.sh"),
         ):
             error = self.refused(app_id, "install")
             self.assertEqual((error["code"], error["confirm_code"], error["confirm"]), ("needs_confirm", "remote_installer", ["remote_installer"]))
@@ -843,6 +850,22 @@ class ExecutorTest(AppCase):
                              ("needs_action", "curl -fsSL https://executor.sh/docs/install.sh | sh -s -- 2.0.0-beta.104"))
         self.assertFalse((self.bin / "system-changed").exists())
         self.assertEqual(self.app("executor")["state"], "needs_action")
+
+    def test_an_installer_shows_what_it_does_and_when_it_is_stuck(self) -> None:
+        seen: list[str] = []
+        real = jobs.Job.update
+        def update(job: Any, **values: Any) -> None:
+            seen.append(values.get("message") or "")
+            real(job, **values)
+        self.installers["https://executor.sh/docs/install.sh"] = (
+            b"#!/bin/sh\necho '  python:  22.0%  16.0 MiB / 72.7 MiB'\nsleep 1\necho 'error: no space on the device'\n"
+            b"echo 'network request failed; retrying in 2s (1/4)'\nexit 1\n"
+        )
+        with mock.patch.object(jobs.Job, "update", update), mock.patch.object(base, "QUIET_S", 0.3):
+            view = self.do("executor", "install", RUN_IT, want="failed")
+        self.assertIn("Installing Executor: python:  22.0%  16.0 MiB / 72.7 MiB", seen)
+        self.assertTrue(any("slow or stuck" in m for m in seen), seen)
+        self.assertIn("no space on the device", view["message"])  # and not the retry, which it got over
 
     def test_an_interrupted_install_is_not_the_users_own(self) -> None:
         self.fake("fake-executor", FAKE_EXECUTOR)
@@ -926,6 +949,36 @@ class HermesTest(AppCase):
         self.assertEqual((stat.S_IMODE(self.config.stat().st_mode), stat.S_IMODE(self.env.stat().st_mode)), (0o640, 0o600))
         self.assertEqual((self.app("hermes")["actions"], self.app("hermes")["wired"]["model"]), (["configure"], False))
         self.refused("hermes", "undo")
+
+    def test_paste_adds_the_model_to_one_we_dont_manage(self) -> None:
+        missing = self.app("hermes")  # it may be in a container or under another user, so it's offered here too
+        self.assertEqual((missing["state"], len(missing["commands"])), ("not_installed", 1))
+        self.theirs()
+        self.paste(self.app("hermes")["commands"][0]["command"])
+        got = self.yaml()
+        self.assertEqual(got["model"], {"provider": "openrouter", "default": "big/model", "context_length": 200000})
+        self.assertEqual(got["ui"], {"theme": "x"})
+        self.assertEqual((got["providers"]["exl3"]["api"], got["providers"]["exl3"]["models"]),
+                         (self.base_url, {"exl3-local": {"supports_vision": True, "context_length": CONTEXT}}))
+        self.assertEqual(self.preview("hermes", mode="add"), {}, "the same as Configure would set")
+        self.configure("hermes", mode="default")
+        self.assertEqual(self.app("hermes")["commands"], [], "Configure keeps it up to date from here on")
+
+    def test_paste_leaves_a_provider_of_theirs_alone(self) -> None:
+        self.theirs()
+        for provider in ('{"api": "http://nas:9/v1", "api_key": "mine"}', '{"base_url": "http://nas:9/v1"}', '{"api": "%s/other"}' % self.base_url):
+            write(self.config, HERMES_CONFIG.replace('"ui"', '"providers": {"exl3": %s}, "ui"' % provider), 0o640)
+            before = self.config.read_text()
+            with self.subTest(provider):
+                self.assertIn("left alone", self.paste(self.app("hermes")["commands"][0]["command"]))
+                self.assertEqual(self.config.read_text(), before)
+
+    def test_paste_needs_to_know_the_context(self) -> None:
+        self.theirs()
+        with mock.patch.object(self.state.models, "limits", return_value=(63_999, True)):
+            self.assertEqual(self.app("hermes")["commands"], [], "Hermes refuses less than 64,000")
+        self.state.store.set(last_start=None)
+        self.assertEqual(self.app("hermes")["commands"], [])
 
     def test_default_mode(self) -> None:
         self.theirs()
@@ -1074,11 +1127,11 @@ class HermesTest(AppCase):
         self.assertEqual([c.read_text() for c in copies], [HERMES_CONFIG])
 
     def test_an_installer_that_needs_a_password(self) -> None:
-        url = "https://openclaw.ai/install.sh"
+        url = "https://openclaw.ai/install-cli.sh"
         self.installers[url] = b"#!/bin/bash\necho 'sudo: a terminal is required to read the password'\nexit 1\n"
         error = self.do("openclaw", "install", RUN_IT, want="failed")["error"]
         self.assertEqual(error["code"], "needs_action")
-        self.assertEqual(error["action"]["command"], f"curl -fsSL {url} | bash -s -- --no-onboard --no-prompt")
+        self.assertEqual(error["action"]["command"], f"curl -fsSL {url} | bash -s -- --no-onboard")
         app = self.app("openclaw")
         self.assertEqual((app["state"], app["actions"]), ("needs_action", ["install"]))
         self.fake("openclaw", FAKE_OPENCLAW)  # they ran it
@@ -1135,6 +1188,26 @@ class OpenClawTest(AppCase):
         self.assertEqual(self.preview("openclaw", mode="add"), {})
         self.do("openclaw", "undo")
         self.assertEqual(self.config.read_text(), OPENCLAW_CONFIG)
+
+    def test_paste_adds_the_model_to_one_we_dont_manage(self) -> None:
+        before = self.json()
+        self.paste(self.app("openclaw")["commands"][0]["command"])
+        got = self.json()
+        provider = got["models"]["providers"].pop("exl3")
+        self.assertEqual((provider["baseUrl"], provider["models"][0]["contextWindow"]), (self.base_url, CONTEXT))
+        self.assertEqual(got, before, "everything else is as it was, the default model too")
+        self.assertNotIn("models.providers.exl3.models", self.preview("openclaw", mode="add"), "the same as Configure would set")
+        self.configure("openclaw", mode="add")
+        self.assertEqual(self.app("openclaw")["commands"], [], "Configure keeps it up to date from here on")
+
+    def test_paste_leaves_a_provider_of_theirs_alone(self) -> None:
+        got = self.json()
+        for url in ("http://nas:9/v1", "${MY_URL}", self.base_url + "/other"):
+            got["models"]["providers"]["exl3"] = {"baseUrl": url, "apiKey": "mine", "models": [{"id": "x", "baseUrl": self.base_url}]}
+            write(self.config, json.dumps(got))
+            with self.subTest(url):
+                self.assertIn("left alone", self.paste(self.app("openclaw")["commands"][0]["command"]))
+                self.assertEqual(self.json(), got)
 
     def test_the_patch_is_what_was_reviewed(self) -> None:
         self.configure("openclaw", mode="add")

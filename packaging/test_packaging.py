@@ -44,6 +44,9 @@ printf '%s\\n' "$(basename "$0") $*" >> "$HOME/calls"
 # Like the real one: a clean environment with only what --setenv names, and the command keeps running
 SYSTEMD_RUN = RECORDER + """\
 [ -z "${NO_SYSTEMD:-}" ] || exit 1
+if [ -n "${UNIT_TAKEN:-}" ] && [[ " $* " = *" --unit=exl3-companion "* ]]; then
+    echo "Unit exl3-companion.service was already loaded or has a fragment file." >&2; exit 1
+fi
 keep=()
 while [ "$1" != -- ]; do
     case $1 in --setenv=*) name=${1#*=}; keep+=("$name=${!name}") ;; esac
@@ -234,6 +237,12 @@ class Open(CommandCase):
         self.assertEqual(result.returncode, 3)
         self.assertRegex(result.stdout, r"Service: +not running")
         self.assertIn("isn't running", self.ok("stop"))
+
+    def test_a_unit_name_that_is_still_in_use(self) -> None:
+        """Podman's network helpers outlive the service, and systemd keeps its name for them."""
+        self.ok("open", UNIT_TAKEN="1")
+        self.assertRegex(self.calls("systemd-run")[-1], r"--unit=exl3-companion-\d+ ")
+        self.assertFalse((self.state / "companion.log").exists(), "it is still in systemd")
 
     def test_without_systemd(self) -> None:
         self.ok("open", NO_SYSTEMD="1", LD_LIBRARY_PATH="/x", PYTHONHOME="/x")

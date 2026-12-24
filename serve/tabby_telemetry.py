@@ -3277,7 +3277,8 @@ class TelemetryProxyHandler(http.server.BaseHTTPRequestHandler):
             parser.flush(now_mono)
             dur_ms = (now_mono - t_start) * 1000.0
             err: Optional[str] = None
-            if disconnected:
+            # Some clients (Hermes) hang up at the last chunk, before [DONE]: they have their answer
+            if disconnected and not parser.finish_reason:
                 err = "client disconnected"
             elif parser.stream_error:
                 err = parser.stream_error

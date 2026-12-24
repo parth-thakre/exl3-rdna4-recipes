@@ -45,6 +45,7 @@ import os
 import queue
 import re
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -777,6 +778,34 @@ def run_all_tests() -> None:
                 assert found, "client disconnect was not logged with error='client disconnected'"
 
             check("Client disconnect mid-stream logged as 'client disconnected'", test_client_disconnect)
+
+            # 13b. Hermes hangs up at the last chunk, without waiting for [DONE]. It has its answer, so that's no error.
+            def test_client_leaves_with_its_answer() -> None:
+                body = json.dumps({
+                    "model": TEST_MODEL, "messages": [{"role": "user", "content": "Leave at the end"}], "stream": True, "max_tokens": 5,
+                }).encode("utf-8")
+                s = socket.create_connection(("127.0.0.1", proxy_port), timeout=5.0)
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # close at once
+                s.sendall((
+                    f"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{proxy_port}\r\n"
+                    f"Authorization: Bearer {TEST_API_KEY}\r\nX-Run-Id: left-run\r\n"
+                    f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
+                ).encode("utf-8") + body)
+                got = b""
+                while not re.search(rb'"finish_reason": ?"', got):
+                    part = s.recv(4096)
+                    assert part, "the stream ended without a finish_reason"
+                    got += part
+                s.close()
+                deadline = time.monotonic() + 3.0
+                recs: List[Dict[str, Any]] = []
+                while not recs and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                    st, _, raw = http_req(proxy_port, "GET", "/api/logs?run_id=left-run")
+                    recs = json.loads(raw)["requests"] if st == 200 else []
+                assert recs and recs[0]["error"] is None and recs[0]["finish_reason"], recs
+
+            check("Client that leaves with its whole answer isn't an error", test_client_leaves_with_its_answer)
 
             # 14. GPU sampler on this machine + /api/health healthy state
             def test_gpu_and_health_live() -> None:

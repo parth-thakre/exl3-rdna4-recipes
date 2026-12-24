@@ -43,11 +43,12 @@ model:
   # says why). CTX=<n>k serve/run_tabby_glimmer.sh for another size; QUANT=3.5 defaults to 128k.
   max_seq_len: 261888
   cache_size: 262144
-  # 4-bit keys and values and prefill chunks of 2,048 tokens: fresh prefill ran at 2,133 tok/s at 32k and 1,223 tok/s
+  # 4-bit keys and values. With prefill chunks of 2,048 tokens, fresh prefill ran at 2,133 tok/s at 32k and 1,223 tok/s
   # at 248k (253,916 tokens), recalling 4/4 needles, with 0 allocation retries (notes/measurements.md).
-  # QUANT=3.5 uses 1,024.
   cache_mode: Q4
-  chunk_size: 2048
+  # 2,048 reads prompts about 7% faster, but at 128k next to 500 MiB of other apps a 26k prompt ran out of memory, and every
+  # request after it failed. At 1,024 it passed with 963 MiB in use (December 19 weights; notes/measurements.md).
+  chunk_size: 1024
   # Up to 2 requests decode together (agent subagents, parallel tool calls); more wait their turn. They share the
   # cache_size tokens above: one request can use all 256k, or two split it. Coding prompts at reasoning_effort xhigh,
   # run to completion: 128.2 tok/s alone, 207.5 combined for two. BATCH=<n> for another count.

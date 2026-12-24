@@ -109,7 +109,7 @@ collect() {
         ls -l /dev/dxg /usr/lib/wsl/lib/libdxcore.so 2>&1
         dpkg-query -W -f 'rocdxg-roct: ${Version} (${db:Status-Abbrev})\n' rocdxg-roct 2>&1 || true
     fi
-    echo "you: $(id)"
+    echo "you: uid $(id -u), groups $(id -Gn | tr ' ' '\n' | grep -vxF "$(id -un)" | tr '\n' ' ')"
     command -v amd-smi >/dev/null && run amd-smi metric --mem-usage 2>/dev/null | grep -E 'GPU|VRAM'
     command -v hipconfig >/dev/null && echo "hipconfig: $(hipconfig --version 2>/dev/null)" || echo "hipconfig: not installed (fine for the container)"
     endsec

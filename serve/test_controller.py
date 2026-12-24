@@ -36,12 +36,13 @@ import controller  # noqa: E402
 import mock_tabby  # noqa: E402
 import tabby_telemetry  # noqa: E402
 from companion import ApiError, CONTAINER  # noqa: E402
+from companion.diagnostics import anonymous  # noqa: E402
 from companion.detect import System, choose_models_dir, list_folder, ram_class  # noqa: E402
 from companion.jobs import Jobs  # noqa: E402
 from companion.proc import clean_env, redact, run  # noqa: E402
 from companion.profiles import MODES, Catalog  # noqa: E402
 from companion.state import Sessions, Store  # noqa: E402
-from companion.usage import bar_state  # noqa: E402
+from companion.usage import bar_state, failing  # noqa: E402
 
 MIB = 1024 * 1024
 HOUR_MS = 3_600_000
@@ -233,34 +234,41 @@ class RecommendationTest(unittest.TestCase):
         return r["profile_id"], r["env"].get("SPLIT"), r["fit"]
 
     def test_cutoffs(self) -> None:
+        nemochonk, glimmer = ("nemochonk-256k", "368", "tight"), ("glimmer-256k", None, "tight")
         for changes, want in (
-            ({}, ("qwen4-256k", "128", "good")),
-            ({"held_mib": 199}, ("qwen4-256k", "128", "good")),
-            ({"held_mib": 200}, ("qwen4-256k", "160", "good")),
+            ({}, glimmer),
+            ({"available_gib": 25.1}, glimmer),
+            ({"available_gib": 25.2}, nemochonk),
+            ({"available_gib": 26.9, "held_mib": 200}, glimmer),  # its Desktop mode keeps more in RAM
+            ({"available_gib": 27, "held_mib": 200}, ("nemochonk-256k", "400", "tight")),
+            ({"available_gib": 60, "held_mib": 1101}, ("qwen4-256k", "160", "good")),
+            ({"held_mib": 950}, glimmer),
+            ({"held_mib": 951}, ("qwen4-256k", "160", "good")),
             ({"held_mib": 2200}, ("qwen4-256k", "160", "good")),
             ({"held_mib": 2201}, (None, None, "none")),
-            ({"ram_gib": 28.0}, ("qwen4-256k", "128", "good")),
-            ({"ram_gib": 27.9}, ("qwen38-96k", None, "good")),
+            ({"held_mib": 1001, "ram_gib": 27.9}, ("qwen38-96k", None, "good")),
+            ({"held_mib": 1001, "available_gib": 15.9}, ("qwen38-96k", None, "good")),
+            ({"held_mib": 1001, "storage": "hdd"}, ("qwen38-96k", None, "good")),
+            ({"ram_gib": 15.1}, glimmer),
             ({"ram_gib": 15.1, "held_mib": 2100}, ("qwen38-96k", None, "good")),
             ({"ram_gib": 15.1, "held_mib": 2101}, (None, None, "none")),
             ({"ram_gib": 13.9}, (None, None, "none")),
-            ({"storage": "hdd"}, ("qwen38-96k", None, "good")),
-            ({"storage": "network"}, ("qwen38-96k", None, "good")),
-            ({"storage": "unknown"}, ("qwen4-256k", "128", "tight")),
-            ({"available_gib": 15.9}, ("qwen38-96k", None, "good")),
-            ({"available_gib": None, "held_mib": None}, ("qwen4-256k", "128", "good")),  # a model is running
-            ({"simd": "none"}, ("qwen38-96k", None, "good")),
+            ({"available_gib": 5}, ("qwen38-96k", None, "tight")),
+            ({"available_gib": None, "held_mib": None}, glimmer),  # a model is running
+            ({"available_gib": None, "ram_gib": 62}, nemochonk),
+            ({"available_gib": 26, "simd": "none"}, glimmer),
             ({"gpu_ok": False}, (None, None, "none")),
             ({"vram_total_mib": 12272}, (None, None, "none")),
         ):
             with self.subTest(changes):
                 self.assertEqual(self.pick(**changes), want)
 
-    def test_never_picks_or_offers_the_opt_in_model(self) -> None:
-        r = CATALOG.recommend(self.BASE)
-        self.assertNotIn("nemochonk-256k", r["alternatives"])
-        self.assertIn("glimmer-256k", r["alternatives"])
-        self.assertEqual(CATALOG.fits(self.BASE)["nemochonk-256k"]["fit"], "tight")
+    def test_says_how_much_ram_each_mode_needs(self) -> None:
+        p = CATALOG.require("nemochonk-256k")
+        for mode, need in (("full_gpu", 25.2), ("desktop", 27)):
+            reason = p.fit({**self.BASE, "available_gib": need - 0.1}, CATALOG.card_mib, mode)["reason"]
+            self.assertIn(f"Needs about {need} GB of free RAM, and {need - 0.1:.1f} GB is free", reason)
+        self.assertIn("nemochonk-256k", CATALOG.recommend(self.BASE)["alternatives"])
 
     def test_the_million_token_profile_needs_a_free_card(self) -> None:
         p = CATALOG.require("qwen4-1m")
@@ -431,6 +439,27 @@ class UsageTest(TempCase):
         self.u.seed([sample(2 * HOUR_MS, 1), sample(1_200_000, 100), sample(600_000, 150), sample(300_000, 20)], self.now)
         self.assertEqual(self.u.snapshot(self.now)["hour"]["generated"], 70)
 
+    def test_reports_dont_name_the_user_or_computer(self) -> None:
+        env = {"HOME": "/home/janedoe", "USER": "janedoe"}
+        with mock.patch.dict(os.environ, env), mock.patch("socket.gethostname", return_value="janes-rig.lan"):
+            got = anonymous("uid=1000(janedoe) /home/janedoe/models on janes-rig kernel 7.3 janedoes")
+        self.assertEqual(got, "uid=1000(user) ~/models on this-computer kernel 7.3 janedoes")
+        with mock.patch.dict(os.environ, {"HOME": "/home/ann", "USER": "ann"}):
+            self.assertEqual(anonymous("/home/ann/x /home/annabel/x\n[    1.5] pc kernel: amdgpu"), "~/x /home/annabel/x\n[    1.5] this-computer kernel: amdgpu")
+            self.assertEqual(anonymous("Latest: [   12.25] pc kernel: amdgpu in /home/ann."), "Latest: [   12.25] this-computer kernel: amdgpu in ~.")
+
+    def test_a_model_that_fails_every_request(self) -> None:
+        ok, bad = {"ts_ms": 9, "error": None, "status": 200}, {"ts_ms": 9, "error": "Chat completion aborted.", "status": 200}
+        gone, wrong = {**ok, "error": "client disconnected"}, {**ok, "status": 400, "error": "HTTP 400"}
+        for newest_first, want in (
+            ([], False), ([bad, bad], False), ([bad] * 3, True), ([bad, gone, wrong, bad, bad, ok], True), ([bad, bad, ok, bad], False),
+            ([ok, bad, bad, bad], False), ([gone] * 3, False), ([wrong] * 3, False),
+            ([{**ok, "status": 503}] * 3, True), ([bad, bad, {**bad, "ts_ms": 4}], False), ([bad, {**ok, "ts_ms": 4}, bad, bad], True),  # an earlier model's
+        ):
+            with self.subTest(newest_first):
+                self.assertEqual(failing(newest_first, 5), want)
+        self.assertFalse(failing([bad] * 3, None))
+
     def test_bar_states(self) -> None:
         for args, want in (
             (("stopped", [], 0), "off"), (("starting", [], 0), "loading"), (("failed", [], 0), "error"), (("ready", [], 0), "idle"),
@@ -592,6 +621,9 @@ case $scenario in
         echo "$COMPANION_JOB" > "$here/download-job"
         while [ ! -e "$here/download-stopped" ]; do sleep 0.05; done; exit 1 ;;
     fail) echo "torch: Insufficient VRAM in split for model and cache"; echo "run.sh: the server exited" >&2; exit 1 ;;
+    fail-draft) echo "ValueError: Required tensor x.weight not found in any *.safetensors file in /models/draft/Qwen4-35B-A3B-DFlash2-bf16"; echo "run.sh: the server exited" >&2; exit 1 ;;
+    fail-files) echo "ValueError: Required tensor model.x.weight not found in any *.safetensors file in /models/Qwen4-35B-A3B-EXL3-3.65bpw"; echo "run.sh: the server exited" >&2; exit 1 ;;
+    fail-ram) echo "RuntimeError: only 2281 MiB is available and EXL3_HOST_MEM_RESERVE_MB = 2048 MiB is kept free."; echo "run.sh: the server exited" >&2; exit 1 ;;
     download*)
         echo "downloading Qwen3.8-27B and its drafter into $MODELS (about 14.3 GB)"
         echo "auth token: hf_abcdefghijklmnop"
@@ -898,8 +930,8 @@ class ControllerTest(ServerCase):
         self.assertEqual(d["gpu"]["held_mib"], 57)
         self.assertEqual(d["gpu"]["held_source"], "live")
         self.assertEqual((d["engine"]["selected"], d["engine"]["ready"], d["engine"]["docker"]), ("podman", True, None))
-        self.assertEqual(d["recommendation"]["profile_id"], "qwen4-256k")
-        self.assertEqual((d["recommendation"]["mode"], d["recommendation"]["env"]), ("full_gpu", {"MODEL": "qwen4", "SPLIT": "128"}))
+        self.assertEqual(d["recommendation"]["profile_id"], "glimmer-256k")
+        self.assertEqual((d["recommendation"]["mode"], d["recommendation"]["env"]), ("full_gpu", {"MODEL": "glimmer", "CTX": "256k"}))
         self.assertEqual((d["blockers"], d["onboarding_complete"], d["storage"]["writable"]), ([], False, True))
         self.assertEqual(self.post("/api/system/onboarding", {"complete": True}, 200), {"onboarding_complete": True})
         self.assertTrue(self.get("/api/system/detect")["onboarding_complete"])
@@ -933,7 +965,7 @@ class ControllerTest(ServerCase):
         self.machine.held(14800)
         gpu = self.get("/api/system/detect")["gpu"]
         self.assertEqual((gpu["held_mib"], gpu["held_source"]), (57, "last_idle"))
-        self.assertEqual(self.get("/api/system/detect")["recommendation"]["profile_id"], "qwen4-256k")
+        self.assertEqual(self.get("/api/system/detect")["recommendation"]["profile_id"], "glimmer-256k")
 
         err = self.post("/api/models/qwen38-96k/start", {}, 409)["error"]
         self.assertEqual((err["code"], err["confirm_code"], err["confirm"]), ("needs_confirm", "replace_running", ["replace_running"]))
@@ -953,7 +985,7 @@ class ControllerTest(ServerCase):
         for m in listing["models"]:
             self.assertEqual(list(m["modes"]), ["desktop", "full_gpu"])
             for recipe in m["modes"].values():
-                self.assertEqual(set(recipe), {"fit", "fit_reason", "context", "slots", "speed_tps", "env", "note"})
+                self.assertEqual(set(recipe), {"fit", "fit_reason", "context", "slots", "speed_tps", "vision", "env", "note"})
             self.assertEqual((m["fit"], m["fit_reason"]), (m["modes"]["full_gpu"]["fit"], m["modes"]["full_gpu"]["fit_reason"]))
         self.machine.held(1300)
         listing = self.get("/api/models")
@@ -962,7 +994,7 @@ class ControllerTest(ServerCase):
         self.assertEqual((rows["qwen4-256k"]["fit"], rows["qwen4-256k"]["advanced"]), ("good", {"SPLIT": "160"}))
         speeds = {i: tuple(r["speed_tps"] for r in m["modes"].values()) for i, m in rows.items()}
         self.assertEqual((speeds["qwen4-256k"], rows["qwen4-256k"]["speed_tps"]), ((117.4, 162), 117.4))
-        self.assertEqual((speeds["qwen38-96k"], speeds["nemochonk-256k"]), ((162.3, 155.0), (None, 117.4)), "None: not measured")
+        self.assertEqual((speeds["qwen38-96k"], speeds["nemochonk-256k"]), ((162.3, 155.0), (None, 97)), "None: not measured")
         one_m = rows["qwen4-1m"]["modes"]
         self.assertEqual((one_m["desktop"]["fit"], one_m["desktop"]["fit_reason"]), ("none", "1M context needs the full GPU"))
         self.assertEqual((one_m["full_gpu"]["fit"], one_m["full_gpu"]["env"]), ("tight", {"CTX": "1m", "SPLIT": "240"}))
@@ -975,6 +1007,8 @@ class ControllerTest(ServerCase):
         self.start_model("qwen4-256k", mode="full_gpu", confirm=["replace_running"])
         self.assertEqual((self.run_env()["SPLIT"], self.get("/api/models")["active"]["mode"]), ("128", "full_gpu"))
         self.start_model("qwen4-256k", mode="desktop", overrides={"SPLIT": "144"}, confirm=["replace_running"])
+        self.assertEqual((self.run_env()["SPLIT"], self.get("/api/models")["active"]["mode"]), ("144", "desktop"))
+        self.start_model("qwen4-256k", mode="full_gpu", restart=True, confirm=["replace_running"])  # the page is on the other mode
         self.assertEqual((self.run_env()["SPLIT"], self.get("/api/models")["active"]["mode"]), ("144", "desktop"))
         self.start_model("inkling-128k", mode="desktop", confirm=["replace_running"])
         env = self.run_env()
@@ -1184,6 +1218,40 @@ class ControllerTest(ServerCase):
         self.assertEqual(self.wait_job(job_id)["state"], "cancelled")
         self.assertEqual(self.get("/api/models")["active"]["id"], "qwen4-256k")
 
+    def test_a_downloaded_model_runs_while_another_downloads(self) -> None:
+        self.installed("qwen4-256k")
+        self.scenario("download-hang")
+        job_id = self.post("/api/models/qwen38-96k/download")["job_id"]
+        deadline = time.monotonic() + 10
+        while self.get(f"/api/jobs/{job_id}")["phase"] != "downloading_model" and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.scenario("ok")
+        self.start_model("qwen4-256k")
+        self.assertEqual(self.get("/api/models")["active"]["state"], "ready")
+        for path in ("inkling-128k/start", "inkling-128k/download"):  # these would download too
+            self.assertEqual(self.post(f"/api/models/{path}", {"confirm": ["large_download", "replace_running"]}, 409)["error"]["code"], "busy")
+        self.assertEqual(self.wait_job(self.post("/api/models/stop")["job_id"])["state"], "succeeded")
+        self.assertEqual(self.get(f"/api/jobs/{job_id}")["state"], "running")
+        self.post(f"/api/jobs/{job_id}/cancel")
+        self.assertEqual(self.wait_job(job_id)["state"], "cancelled")
+
+    def test_a_killed_model_says_why(self) -> None:
+        self.installed("qwen4-256k")
+        self.start_model("qwen4-256k")
+        file = self.bin / "container.json"
+        info = json.loads(file.read_text())
+        self.enterContext(mock.patch.object(MockServer, "loaded", False))
+        now = time.time()
+        for code, finished, want in ((137, now, "failed"), (137, now - 10 * 365 * 86400, "stopped"), (143, now, "stopped"), (139, now, "failed")):
+            info[0]["State"].update(Running=False, ExitCode=code, FinishedAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(finished)))
+            file.write_text(json.dumps(info))
+            self.state.models.container(max_age=0)
+            self.state.poll_status_once()
+            active = self.get("/api/models")["active"]
+            with self.subTest((code, finished)):
+                self.assertEqual(active["state"], want)
+                self.assertEqual("out of RAM" in ((active["error"] or {}).get("message") or ""), want == "failed" and code == 137)
+
     def test_a_failed_start_says_why(self) -> None:
         self.installed("qwen4-256k")
         self.scenario("fail")
@@ -1192,13 +1260,20 @@ class ControllerTest(ServerCase):
         active = self.get("/api/models")["active"]
         self.assertEqual((active["state"], active["id"], active["error"]["code"]), ("failed", "qwen4-256k", "insufficient_vram"))
         self.assertEqual(self.get("/api/usage/bar")["state"], "error")
+        self.scenario("fail-ram")
+        error = self.wait_job(self.post("/api/models/qwen4-256k/start")["job_id"])["error"]
+        self.assertEqual((error["code"], "free RAM" in error["message"]), ("insufficient_ram", True))
+        for scenario, folder in (("fail-files", "models/Qwen4-35B-A3B-EXL3-3.65bpw, then"), ("fail-draft", "draft/Qwen4-35B-A3B-DFlash2-bf16, then")):
+            self.scenario(scenario)
+            error = self.wait_job(self.post("/api/models/qwen4-256k/start")["job_id"])["error"]
+            self.assertEqual((error["code"], folder in error["message"]), ("model_damaged", True), error)
         self.scenario("ok")
         self.start_model("qwen4-256k")
         self.assertIsNone(self.get("/api/models")["active"]["error"])
 
     def test_usage_bar(self) -> None:
         bar = self.get("/api/usage/bar")
-        self.assertEqual(set(bar), {"state", "speed", "hour", "server", "gpu", "model"})
+        self.assertEqual(set(bar), {"state", "failing", "speed", "hour", "server", "gpu", "model"})
         self.assertEqual((bar["state"], bar["model"], len(bar["hour"]["buckets"])), ("off", None, 12))
         self.installed("qwen4-256k")
         self.start_model("qwen4-256k")

@@ -45,20 +45,21 @@ export function shortcuts(s) {
 }
 export function usage(s) {
   const {state, speed = {}, hour = {}, server = {}, gpu, model} = s.bar;
+  const failing = s.bar.failing && s.active?.state === 'ready';
   const live = state === 'generating';
   const reading = state === 'reading';
   const on = s.active?.state === 'ready';
   const name = on ? modelName(model || s.models.find(m => m.id === s.active.id) || s.active)
-    : ({starting:'Starting…',stopping:'Stopping…',failed:'Start failed'}[s.active?.state] || 'Server off');
-  $('#model-name').textContent = name;
-  $('#model-name').title = name;
-  $('#server-state').className = 'dot ' + (on ? 'ok' : state === 'error' ? 'bad' : state === 'loading' ? 'warn' : '');
-  $('#server-state').title = state || 'Off';
+    : ({starting:'Starting…',stopping:'Stopping…',failed:s.active?.error?.code === 'server_exited' ? 'Model stopped' : 'Start failed'}[s.active?.state] || 'Server off');
+  $('#model-name').textContent = failing ? name + ' isn’t answering' : name;
+  $('#model-name').title = failing ? 'The last requests to ' + name + ' all failed. It may have run out of graphics memory: close apps that use the GPU, then restart it.' : name;
+  $('#server-state').className = 'dot ' + (failing ? 'bad' : on ? 'ok' : state === 'error' ? 'bad' : state === 'loading' ? 'warn' : '');
+  $('#server-state').title = failing ? 'Not answering' : state || 'Off';
   const rate = live ? speed.now_tps : speed.last_tps;
-  $('#speed').textContent = !on ? '—' : reading ? 'Reading' + (speed.prefill_pct == null ? '' : ' ' + number(speed.prefill_pct, 0) + '%')
+  $('#speed').textContent = failing ? 'Close apps that use the GPU, then restart it' : !on ? '—' : reading ? 'Reading' + (speed.prefill_pct == null ? '' : ' ' + number(speed.prefill_pct, 0) + '%')
     : rate == null ? '—' : number(rate, 0) + ' tok/s';
   $('#speed').classList.toggle('live', live || reading);
-  $('#speed').title = live ? 'Generating' : reading ? 'Reading prompt' : on ? 'Last generation' : 'Off';
+  $('#speed').title = failing ? '' : live ? 'Generating' : reading ? 'Reading prompt' : on ? 'Last generation' : 'Off';
   $('#totals').textContent = hour.tokens == null ? '—' :
     compact.format(hour.tokens).replace('K','k') + ' tok · ' + number(hour.requests,0) + ' req (1h)';
   $('#totals').title = number(hour.read) + ' read · ' + number(hour.generated) + ' generated';
@@ -81,7 +82,7 @@ export function usage(s) {
   const target = [s.last, s.system.recommendation?.profile_id, ...s.models.map(m => m.id)]
     .map(id => s.models.find(m => m.id === id && m.downloaded && m.fit !== 'none')).find(Boolean);
   const start = target || s.models.find(m => m.id === s.system.recommendation?.profile_id && m.fit !== 'none');
-  const quick = on ? mutate('stop','Stop','','mini')
+  const quick = failing ? mutate('restart','Restart',s.active.id,'mini') : on ? mutate('stop','Stop','','mini')
     : ['starting','stopping'].includes(s.active?.state) ? '<button class="mini" disabled>Wait…</button>'
     : start && !s.system.blockers?.length ? mutate('start','Start',start.id,'mini')
     : '<a class="button mini" href="#settings">Health</a>';
