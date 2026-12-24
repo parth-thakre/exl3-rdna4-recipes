@@ -26,8 +26,8 @@ logging:
 model:
   model_dir: /models
   # container/run.sh downloads it (setup/download_models.sh glimmer): Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw at
-  # ab2610e (Apache-2.0; mul1 codebook, 6-bit head and vision tower, 14.6 GB). MODEL=glimmer35 loads
-  # Muse-Glimmer-1.5-30B-EXL3-3.5bpw instead (Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw at fc30e5b; 16.2 GB).
+  # 4302471 (Apache-2.0; mul1 codebook, 6-bit head and vision tower, 14.6 GB). MODEL=glimmer35 loads
+  # Muse-Glimmer-1.5-30B-EXL3-3.5bpw instead (Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw at 60b5857; 8-bit head, 16.5 GB).
   model_name: Muse-Glimmer-1.5-30B-EXL3-3.0bpw
   backend: exllamav3
   # The cache holds 262,144 tokens; one request can use 261,888 of them (a 256-token page less: config.example.yml

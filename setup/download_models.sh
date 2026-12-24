@@ -25,7 +25,7 @@
 #   setup/download_models.sh glimmer    Muse-Glimmer-1.5-30B EXL3 3.0 bpw (Honkware's mul1 quant, 14.6 GB: 6-bit head and
 #                                       vision tower) + aktor-lab's ~4.0 bpw mixed DFlash2 drafter (1.71 GB, into
 #                                       DRAFT_DIR); ~16.3 GB in all (alias: glimmer30)
-#   setup/download_models.sh glimmer35  Muse-Glimmer-1.5-30B EXL3 3.5 bpw (16.2 GB) + the same drafter; ~17.9 GB in all
+#   setup/download_models.sh glimmer35  Muse-Glimmer-1.5-30B EXL3 3.5 bpw (8-bit head, 16.5 GB) + the same drafter; ~18.2 GB in all
 #   setup/download_models.sh glimmer-main / glimmer35-main  the 3.0 / 3.5 bpw main model only (for DRAFT=none)
 #   setup/download_models.sh glimmer-draft  the Muse-Glimmer DFlash2 drafter only
 #   setup/download_models.sh nemochonk      NemoChonk-Nano-95B-A7B-Preview EXL3 SC2.60bpw (turboderp's self-calibrated
@@ -130,15 +130,15 @@ qwen4_draft() {
     fetch RadixArk/Qwen4-35B-A3B-Dflash2 cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7 "$DRAFT_DIR/Qwen4-35B-A3B-DFlash2-bf16"
 }
 glimmer() {
-    # Honkware's EXL3 quants of meta-models/Muse-Glimmer-1.5-30B (Apache-2.0; mul1 codebook, 6-bit head and vision
-    # tower), pinned to the published commit. To switch quants, give the folder a new name so shards never mix, then
+    # Honkware's EXL3 quants of meta-models/Muse-Glimmer-1.5-30B (Apache-2.0; mul1 codebook, 6-bit vision
+    # tower, 6-bit head at 3.0 bpw and 8-bit at 3.5 bpw). To switch quants, give the folder a new name so shards never mix, then
     # change model_name in serve/config.glimmer.yml and container/config.glimmer.yml (or QUANT=3.5 in
     # serve/run_tabby_glimmer.sh) and the folders and revisions container/run.sh and container/entrypoint.sh check.
-    fetch Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw ab2610e8553211207256fc22ae30fffcf078424b \
+    fetch Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw 43024710a25b9aafbe4f226686bf0855ae89421f \
         "$MODELS_DIR/Muse-Glimmer-1.5-30B-EXL3-3.0bpw"
 }
 glimmer35() {
-    fetch Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw fc30e5bec0d2a1a20648b60570e688f458f107f2 \
+    fetch Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw 60b5857589f3b9b815dc2023ad496fcc088e0741 \
         "$MODELS_DIR/Muse-Glimmer-1.5-30B-EXL3-3.5bpw"
 }
 glimmer_draft() {

@@ -12,7 +12,7 @@
 #   MODEL=qwen38 container/run.sh     Qwen3.8-27B instead (~14.3 GB, 16 GB RAM, 96k default / CTX=128k; alias: MODEL=qwen)
 #   MODEL=inkling container/run.sh    Inkling 2 Mini instead (~13.3 GB, 16 GB RAM, 128k context; CTX works the same)
 #   MODEL=glimmer container/run.sh    Muse-Glimmer-1.5-30B 3.0 bpw instead (~16.3 GB, 16 GB RAM, 256k, 2 slots; alias:
-#                                     MODEL=glimmer30); MODEL=glimmer35 for 3.5 bpw (~17.9 GB, 128k, higher precision)
+#                                     MODEL=glimmer30); MODEL=glimmer35 for 3.5 bpw (~18.2 GB, 128k, higher precision)
 #   container/run.sh logs             follow the server log
 #   container/run.sh stop
 #
@@ -336,10 +336,10 @@ elif [ "$MODEL" = glimmer ] || [ "$MODEL" = glimmer35 ]; then
     # The marker names the revision setup/download_models.sh pins; another (or none) downloads again, and the weights'
     # config.json must be there too. The drafter likewise (its pinned revision and config.json), unless DRAFT=none.
     if [ "$MODEL" = glimmer35 ]; then
-        gl=$MODELS/Muse-Glimmer-1.5-30B-EXL3-3.5bpw gl_rev=Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw@fc30e5bec0d2a1a20648b60570e688f458f107f2
-        dl_target=glimmer35 dl_size=17.9 main_size=16.2 gl_bpw=3.5
+        gl=$MODELS/Muse-Glimmer-1.5-30B-EXL3-3.5bpw gl_rev=Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw@60b5857589f3b9b815dc2023ad496fcc088e0741
+        dl_target=glimmer35 dl_size=18.2 main_size=16.5 gl_bpw=3.5
     else
-        gl=$MODELS/Muse-Glimmer-1.5-30B-EXL3-3.0bpw gl_rev=Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw@ab2610e8553211207256fc22ae30fffcf078424b
+        gl=$MODELS/Muse-Glimmer-1.5-30B-EXL3-3.0bpw gl_rev=Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw@43024710a25b9aafbe4f226686bf0855ae89421f
         dl_target=glimmer dl_size=16.3 main_size=14.6 gl_bpw=3.0
     fi
     gld=$MODELS/draft/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed
