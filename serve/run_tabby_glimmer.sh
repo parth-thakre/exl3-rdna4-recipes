@@ -1,10 +1,10 @@
 #!/bin/bash
 # Muse-Glimmer-1.5 profile: Muse-Glimmer-1.5-30B EXL3 (Honkware's mul1 quants) with aktor-lab's DFlash2 drafter and
 # vision (serve/config.glimmer.yml): 3.0 bpw at 256k by default, or 3.5 bpw at 128k, 4-bit cache, up to 2 requests at
-# once. Download the weights first: setup/download_models.sh glimmer (~16.3 GB with the drafter) or glimmer35 (~17.9 GB).
+# once. Download the weights first: setup/download_models.sh glimmer (~16.3 GB with the drafter) or glimmer35 (~18.2 GB).
 #
 #   serve/run_tabby_glimmer.sh                   http://127.0.0.1:8096/v1 (3.0 bpw, 256k shared, 2 slots); needs the card to itself
-#   QUANT=3.5 serve/run_tabby_glimmer.sh         3.5 bpw preset: higher precision, 128k, chunk_size 1024
+#   QUANT=3.5 EXL3_INT8_SLICE_N=2048 serve/run_tabby_glimmer.sh  3.5 bpw preset, 128k, chunk_size 1024
 #   CTX=128k serve/run_tabby_glimmer.sh          another context size (any CTX=<n>k from 4k to 1024k; QUANT=3.5 defaults to 128k)
 #   BATCH=1 serve/run_tabby_glimmer.sh           one request at a time (1 to 64)
 #   DRAFT=none serve/run_tabby_glimmer.sh        no drafting (about 3x slower; DRAFT=dflash2 sets the drafter's settings)
@@ -33,7 +33,7 @@ edits=() tag= quant_model= dl_target=glimmer dl_size=16.3
 case ${QUANT:-} in
     '' | 3.0 | 3) ;;
     3.5)
-        quant_model=Muse-Glimmer-1.5-30B-EXL3-3.5bpw dl_target=glimmer35 dl_size=17.9
+        quant_model=Muse-Glimmer-1.5-30B-EXL3-3.5bpw dl_target=glimmer35 dl_size=18.2
         CTX=${CTX:-128k}
         CHUNK=${CHUNK:-1024}
         grep -Eq '^  model_name: ' "$CONFIG" ||

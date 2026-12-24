@@ -18,7 +18,7 @@ const models = [
   ['glimmer-256k', 'Muse-Glimmer 1.5', 16.3, 128.2,
     recipe(128, 2, 'tight', 'Shorter context to leave room for the desktop.'),
     recipe(256, 2, 'tight', 'Fills the card at full context.')],
-  ['glimmer-128k', 'Muse-Glimmer 1.5 · 3.5bpw', 17.9, 126.8,
+  ['glimmer-128k', 'Muse-Glimmer 1.5 · 3.5bpw', 18.2, 126.8,
     recipe(64, 2, 'tight', 'Shorter context to leave room for higher precision weights.'),
     recipe(128, 2, 'good', 'Full context with higher precision weights.')],
   ['qwen38-96k', 'Qwen3.8 27B', 14.3, 162.3,

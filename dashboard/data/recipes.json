@@ -381,7 +381,7 @@
       "summary": "Dense 30B coding and vision model with 256k context in 16 GB of system RAM. Recalled the needle at every depth up to 253,916 tokens.",
       "caveats": [
         "Needs a free card: a 248k prompt peaked 61 MiB below the card's limit, and it wasn't tested next to a desktop. Lower CTX first if the display shares the GPU.",
-        "Speeds were measured on 40631551; the v1.7.5 container check used a different prompt set."
+        "Speeds were measured on 40631551 with the December 19 weights, which Honkware has since replaced; the v1.7.5 container check used a different prompt set."
       ],
       "commands": {
         "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=glimmer bash",
@@ -411,7 +411,7 @@
       "vram_peak_mib": 15905,
       "min_ram_gb": 16,
       "max_desktop_vram_gb": 0.1,
-      "disk_gb": 17.9,
+      "disk_gb": 18.2,
       "workloads": [
         "coding",
         "agents",
@@ -428,15 +428,15 @@
         "prefill_252k_tps": null,
         "alloc_retries": "0"
       },
-      "summary": "The higher-precision Muse-Glimmer quant: half the KL divergence of 3.0 bpw (0.0253 against 0.0491) in exchange for 128k context.",
+      "summary": "The higher-precision Muse-Glimmer quant: lower KL divergence than 3.0 bpw (0.0187 against 0.0331) in exchange for 128k context.",
       "caveats": [
         "Needs a free card: 399 MiB was left at 124k, and it wasn't tested next to a desktop.",
-        "Speeds were measured on 40631551; the v1.7.5 container check used a different prompt set."
+        "Speeds were measured on 40631551 with the December 19 weights, which Honkware has since replaced; the v1.7.5 container check used a different prompt set."
       ],
       "commands": {
         "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=glimmer35 bash",
         "container": "MODEL=glimmer35 container/run.sh",
-        "host": "QUANT=3.5 serve/run_tabby_glimmer.sh"
+        "host": "QUANT=3.5 EXL3_INT8_SLICE_N=2048 serve/run_tabby_glimmer.sh"
       },
       "source": "docs/glimmer.md#benchmarks, notes/measurements.md#muse-glimmer-15-30b-2026-12-19, container/README.md#tested-configurations"
     },

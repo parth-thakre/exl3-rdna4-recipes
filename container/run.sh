@@ -12,7 +12,9 @@
 #   MODEL=qwen38 container/run.sh     Qwen3.8-27B instead (~14.3 GB, 16 GB RAM, 96k default / CTX=128k; alias: MODEL=qwen)
 #   MODEL=inkling container/run.sh    Inkling 2 Mini instead (~13.3 GB, 16 GB RAM, 128k context; CTX works the same)
 #   MODEL=glimmer container/run.sh    Muse-Glimmer-1.5-30B 3.0 bpw instead (~16.3 GB, 16 GB RAM, 256k, 2 slots; alias:
-#                                     MODEL=glimmer30); MODEL=glimmer35 for 3.5 bpw (~17.9 GB, 128k, higher precision)
+#                                     MODEL=glimmer30); MODEL=glimmer35 for 3.5 bpw (~18.2 GB, 128k, higher precision)
+#   MODEL=glimmer CTX=full container/run.sh      dedicated GPU (320k, or 256k with MODEL=glimmer35)
+#   MODEL=glimmer CTX=headroom container/run.sh  leave VRAM free (192k, or 96k with MODEL=glimmer35)
 #   container/run.sh download         only download the image and the selected model; nothing is started or replaced
 #   container/run.sh logs             follow the server log
 #   container/run.sh stop
@@ -31,6 +33,7 @@
 # CT=docker|podman (default: whichever works, Docker first), NO_TRIAGE=1 (don't offer ./triage.sh on failure),
 # ALLOW_NOT_STOCK=1 (don't ask before serving on an undervolted or power-limited card),
 # EXL3_QC_STAGING=0 (~0.2 GB less VRAM at 128k for 17-28% slower long-prompt prefill; notes/measurements.md).
+# Glimmer also accepts CTX=full|headroom above. For glimmer35, EXL3_INT8_SLICE_N defaults to 2048.
 # Every other EXL3_* variable (EXL3_TUNING=0 and the rest of setup/env.sh) and the ROCm debug variables AMD_LOG_LEVEL,
 # AMD_LOG_MASK, AMD_SERIALIZE_KERNEL, AMD_SERIALIZE_COPY and HIP_LAUNCH_BLOCKING are passed into the container too
 # (README, "GPU hangs and wrong output").
@@ -113,13 +116,25 @@ case $MODEL:${DRAFT:-} in
     nemochonk: | nemochonk:mtp | nemochonk:mtp-d2 | nemochonk:mtp-d1 | nemochonk:dflash2 | nemochonk:dflash2-bf16 | nemochonk:none) ;;
     nemochonk:*) bad "DRAFT should be mtp (default), mtp-d2, mtp-d1, dflash2, dflash2-bf16 or none for MODEL=nemochonk, not $DRAFT" ;;
 esac
+# Resolve the Glimmer recipes before validation. The image and host launcher take numeric contexts.
+case $MODEL:$CTX in
+    glimmer:full)       CTX=320k ;;
+    glimmer:headroom)   CTX=192k ;;
+    glimmer35:full)     CTX=256k ;;
+    glimmer35:headroom) CTX=96k ;;
+esac
+# The 8-bit head leaves less room for DFlash2 prefill after vision and concurrent requests. Limit
+# reconstruction to 2,048 columns per slice to avoid a 256 MiB temporary allocation.
+if [ "$MODEL" = glimmer35 ]; then
+    export EXL3_INT8_SLICE_N=${EXL3_INT8_SLICE_N:-2048}
+fi
 if [ -n "${CTX:-}" ]; then
     if [ "$MODEL" = qwen4 ] && { [ "$CTX" = 1m ] || [ "$CTX" = 1M ]; }; then
         :
     else
         # At most 6 digits before comparing, so a long number can't overflow the test
         [[ $CTX =~ ^[1-9][0-9]{0,5}[kK]$ ]] && [ "${CTX%[kK]}" -ge 4 ] ||
-            bad "CTX should look like 96k or 128k (at least 4k, with the k; or 1m for MODEL=qwen4), not $CTX"
+            bad "CTX should look like 96k or 128k (at least 4k, with the k; 1m for Qwen4, full or headroom for Glimmer), not $CTX"
         case $MODEL in
             qwen4 | glimmer | glimmer35 | nemochonk)
                 [ "${CTX%[kK]}" -le 1024 ] || bad "CTX for MODEL=$MODEL_RAW should be at most 1024k (its native context), not $CTX" ;;
@@ -334,12 +349,31 @@ elif [ "$MODEL" = qwen4 ]; then
         download "$dl_target" || die "the model download failed (rerun to resume)"
     fi
 elif [ "$MODEL" = glimmer ] || [ "$MODEL" = glimmer35 ]; then
-    # Images published before Muse-Glimmer support refuse MODEL=glimmer and can't download it. Pull once if the local
-    # image is missing or older.
+    # The marker names the revision setup/download_models.sh pins; another (or none) downloads again, and the weights'
+    # config.json must be there too. The drafter likewise (its pinned revision and config.json), unless DRAFT=none.
+    if [ "$MODEL" = glimmer35 ]; then
+        gl=$MODELS/Muse-Glimmer-1.5-30B-EXL3-3.5bpw gl_rev=Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw@60b5857589f3b9b815dc2023ad496fcc088e0741
+        dl_target=glimmer35 dl_size=18.2 main_size=16.5 gl_bpw=3.5
+    else
+        gl=$MODELS/Muse-Glimmer-1.5-30B-EXL3-3.0bpw gl_rev=Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw@43024710a25b9aafbe4f226686bf0855ae89421f
+        dl_target=glimmer dl_size=16.3 main_size=14.6 gl_bpw=3.0
+    fi
+    gld=$MODELS/draft/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed
+    need_gld=true; [ "${DRAFT:-}" = none ] && need_gld=false
+    required_rev=
+    if ! grep -qF "$gl_rev" "$gl/.download-complete" 2>/dev/null || [ ! -f "$gl/config.json" ] ||
+       { $need_gld && { ! grep -qF aktor-lab/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed@8412b274ab5db8d7e8ef2603a87ad240fed26adb "$gld/.download-complete" 2>/dev/null ||
+                         [ ! -f "$gld/config.json" ]; }; }; then
+        required_rev=${gl_rev#*@}
+    fi
+    # A cached tag can support Glimmer but still download a deleted revision. Check the pin
+    # only if we need a download, so a local image can still serve already verified weights.
     has_glimmer() {
         local err rc=0
-        err=$("$CT" run --rm --entrypoint sh "$IMAGE" -c '[ -f "$1" ] && [ -f "$2" ] && grep -q "^  draft_model_name: Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed$" "$1"' \
-            has_glimmer /opt/recipe/container/config.glimmer.yml /opt/recipe/serve/run_tabby_glimmer.sh 2>&1 >/dev/null) || rc=$?
+        err=$("$CT" run --rm --entrypoint sh "$IMAGE" -c '[ -f "$1" ] && [ -f "$2" ] &&
+            grep -q "^  draft_model_name: Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed$" "$1" &&
+            { [ -z "$3" ] || grep -qF "$3" /opt/recipe/setup/download_models.sh; }' \
+            has_glimmer /opt/recipe/container/config.glimmer.yml /opt/recipe/serve/run_tabby_glimmer.sh "$required_rev" 2>&1 >/dev/null) || rc=$?
         [ "$rc" -eq 0 ] && return 0
         # Exit 1 with no stderr means the image lacks the feature; any other exit (e.g. 125) is a runtime error
         [ "$rc" -eq 1 ] && [ -z "$err" ] && return 1
@@ -347,25 +381,12 @@ elif [ "$MODEL" = glimmer ] || [ "$MODEL" = glimmer35 ]; then
     }
     if ! has_glimmer; then
         if ! $image_pulled; then
-            echo "the local image predates Muse-Glimmer-1.5 support; pulling $IMAGE"
+            echo "the local image predates the required Muse-Glimmer-1.5 recipe; pulling $IMAGE"
             "$CT" pull "$IMAGE" || die "couldn't pull $IMAGE"
         fi
-        has_glimmer || die "$IMAGE has no Muse-Glimmer-1.5 support (container/config.glimmer.yml); set IMAGE to a newer build"
+        has_glimmer || die "$IMAGE lacks the required Muse-Glimmer-1.5 recipe; set IMAGE to a newer build"
     fi
-    # The marker names the revision setup/download_models.sh pins; another (or none) downloads again, and the weights'
-    # config.json must be there too. The drafter likewise (its pinned revision and config.json), unless DRAFT=none.
-    if [ "$MODEL" = glimmer35 ]; then
-        gl=$MODELS/Muse-Glimmer-1.5-30B-EXL3-3.5bpw gl_rev=Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw@fc30e5bec0d2a1a20648b60570e688f458f107f2
-        dl_target=glimmer35 dl_size=17.9 main_size=16.2 gl_bpw=3.5
-    else
-        gl=$MODELS/Muse-Glimmer-1.5-30B-EXL3-3.0bpw gl_rev=Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw@ab2610e8553211207256fc22ae30fffcf078424b
-        dl_target=glimmer dl_size=16.3 main_size=14.6 gl_bpw=3.0
-    fi
-    gld=$MODELS/draft/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed
-    need_gld=true; [ "${DRAFT:-}" = none ] && need_gld=false
-    if ! grep -qF "$gl_rev" "$gl/.download-complete" 2>/dev/null || [ ! -f "$gl/config.json" ] ||
-       { $need_gld && { ! grep -qF aktor-lab/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed@8412b274ab5db8d7e8ef2603a87ad240fed26adb "$gld/.download-complete" 2>/dev/null ||
-                         [ ! -f "$gld/config.json" ]; }; }; then
+    if [ -n "$required_rev" ]; then
         dl_desc="Muse-Glimmer-1.5-30B $gl_bpw bpw and its drafter"
         if ! $need_gld; then
             dl_target=$dl_target-main dl_size=$main_size dl_desc="Muse-Glimmer-1.5-30B $gl_bpw bpw"

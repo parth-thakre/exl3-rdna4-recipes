@@ -93,7 +93,7 @@
       },
       "presets": [],
       "files": [
-        {"dir": "Muse-Glimmer-1.5-30B-EXL3-3.0bpw", "bytes": 14630000000, "marker": "Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw@ab2610e8553211207256fc22ae30fffcf078424b", "needs": ["config.json"]},
+        {"dir": "Muse-Glimmer-1.5-30B-EXL3-3.0bpw", "bytes": 14630000000, "marker": "Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw@43024710a25b9aafbe4f226686bf0855ae89421f", "needs": ["config.json"]},
         {"dir": "draft/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed", "bytes": 1710000000, "marker": "aktor-lab/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed@8412b274ab5db8d7e8ef2603a87ad240fed26adb", "needs": ["config.json"], "unless_draft": ["none"]}
       ]
     },
@@ -106,7 +106,7 @@
       "vision": true,
       "tools": true,
       "min_ram_gb": 16,
-      "download_gb": 17.9,
+      "download_gb": 18.2,
       "speed_tps": 126.8,
       "vram_peak_mib": 15905,
       "served_model": "Muse-Glimmer-1.5-30B-EXL3-3.5bpw",
@@ -125,7 +125,7 @@
       },
       "presets": [],
       "files": [
-        {"dir": "Muse-Glimmer-1.5-30B-EXL3-3.5bpw", "bytes": 16200000000, "marker": "Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw@fc30e5bec0d2a1a20648b60570e688f458f107f2", "needs": ["config.json"]},
+        {"dir": "Muse-Glimmer-1.5-30B-EXL3-3.5bpw", "bytes": 16500000000, "marker": "Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw@60b5857589f3b9b815dc2023ad496fcc088e0741", "needs": ["config.json"]},
         {"dir": "draft/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed", "bytes": 1710000000, "marker": "aktor-lab/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed@8412b274ab5db8d7e8ef2603a87ad240fed26adb", "needs": ["config.json"], "unless_draft": ["none"]}
       ]
     },

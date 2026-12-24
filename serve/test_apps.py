@@ -12,6 +12,7 @@ SearXNG are small HTTP servers that answer while their fake container runs.
 
 from __future__ import annotations
 
+import contextlib
 import http.server
 import json
 import os
@@ -440,7 +441,10 @@ class AppCase(ServerCase):
 
     def everything_written(self) -> str:
         """What a secret must never be in: job logs, job files, and every answer that needs no token."""
-        texts = [p.read_text() for p in (self.tmp / "state/jobs").iterdir()]
+        texts = []
+        for path in (self.tmp / "state/jobs").iterdir():
+            with contextlib.suppress(FileNotFoundError):  # a job file's temporary copy, renamed since the listing
+                texts.append(path.read_text())
         for path in ("/api/apps", "/api/jobs"):
             texts.append(self.request("GET", path, token=False)[2].decode())
         return "\n".join(texts)
