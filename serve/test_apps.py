@@ -442,6 +442,8 @@ class HelpersTest(TempCase):
             with self.assertRaisesRegex(OSError, "isn't secure"):
                 base.download(url)
             self.assertEqual(asked, ["/start"])
+        with self.assertRaisesRegex(OSError, "insecure"):
+            base.HttpsRedirects().redirect_request(urllib.request.Request("https://a.example/x"), None, 302, "", {}, "http://b.example/y")
         ok = base.HttpsRedirects().redirect_request(urllib.request.Request("https://a.example/x"), None, 302, "", {}, "https://b.example/y")
         self.assertEqual(ok.full_url, "https://b.example/y")
 

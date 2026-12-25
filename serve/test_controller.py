@@ -431,7 +431,7 @@ class SecurityTest(ServerCase):
             self.assertNotIn(self.token, url)
 
     def test_static_files_stay_in_their_folder(self) -> None:
-        for path in ("/ui/../state.py", "/ui/%2e%2e/state.py", "/advanced/../serve/controller.py", "/advanced/scripts/mock_tabby.py"):
+        for path in ("/ui/../profiles.json", "/ui/%2e%2e/profiles.json", "/ui/../state.py", "/ui/%2e%2e/state.py", "/advanced/../serve/controller.py", "/advanced/scripts/mock_tabby.py"):
             self.assertNotEqual(self.request("GET", path)[0], 200, path)
         _, headers, page = self.request("GET", "/advanced/")
         self.assertIn(b"<html", page)

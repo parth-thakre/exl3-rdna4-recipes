@@ -117,7 +117,14 @@ class CommandCase(unittest.TestCase):
 
     def kill_listener(self) -> None:
         pid = self.listener()
-        if pid:
+        if not pid:
+            return
+        try:
+            cmdline = Path(f"/proc/{pid}/cmdline").read_text(errors="replace")
+            environ = Path(f"/proc/{pid}/environ").read_text(errors="replace").split("\0")
+        except OSError:
+            return
+        if "controller.py" in cmdline and f"HOME={self.home}" in environ:
             os.kill(pid, signal.SIGKILL)
 
 

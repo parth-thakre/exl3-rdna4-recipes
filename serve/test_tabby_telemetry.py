@@ -195,11 +195,21 @@ def run_all_tests() -> None:
                 )
                 assert st_401 == 401 and json.loads(raw_401) == {"detail": "Invalid API key"}
 
-                # JSONL schema, client detection, zero API key / prompt leakage
-                raw_text = open(os.path.join(log_dir, "requests.jsonl"), encoding="utf-8").read()
+                # Wait for post-response JSONL writes (including the 401 record), then check schema & privacy
+                log_file = os.path.join(log_dir, "requests.jsonl")
+                raw_text, recs = "", []
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    if os.path.isfile(log_file):
+                        raw_text = open(log_file, encoding="utf-8").read()
+                        recs = [json.loads(ln) for ln in raw_text.splitlines() if ln.strip()]
+                        if any(r.get("status") == 401 for r in recs) and {"pi/1.10", "opencode/2.6"} <= {r.get("ua") for r in recs}:
+                            break
+                    time.sleep(0.02)
+                assert any(r.get("status") == 401 for r in recs), "401 record never landed in requests.jsonl"
                 for secret in (TEST_API_KEY, "wrong-key-xyz", "Stream fidelity check"):
                     assert secret not in raw_text, f"leaked {secret!r}"
-                by_ua = {r["ua"]: r for r in (json.loads(ln) for ln in raw_text.splitlines() if ln.strip())}
+                by_ua = {r["ua"]: r for r in recs}
                 pi_rec, oc_rec = by_ua["pi/1.10"], by_ua["opencode/2.6"]
                 assert pi_rec["client"] == "pi" and pi_rec["ttft_ms"] > 0 and pi_rec["decode_tps"] > 0
                 assert pi_rec["draft_accepted"] > 0 and "prompt" not in pi_rec
@@ -240,8 +250,14 @@ def run_all_tests() -> None:
                     headers={**auth, "X-Client": "custom-agent", "X-Run-Id": "run-hdr-1", "X-Tag": "exp-v1"}, body=body
                 )[0] == 200
                 assert http_req(proxy_port, "POST", "/run/run-path-2/v1/chat/completions", headers=auth, body=body)[0] == 200
-                l1 = json.loads(http_req(proxy_port, "GET", "/api/logs?run_id=run-hdr-1&tag=exp-v1&client=custom-agent")[2])["requests"]
-                l2 = json.loads(http_req(proxy_port, "GET", "/api/logs?run_id=run-path-2")[2])["requests"]
+                l1, l2 = [], []
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    l1 = json.loads(http_req(proxy_port, "GET", "/api/logs?run_id=run-hdr-1&tag=exp-v1&client=custom-agent")[2])["requests"]
+                    l2 = json.loads(http_req(proxy_port, "GET", "/api/logs?run_id=run-path-2")[2])["requests"]
+                    if len(l1) == 1 and len(l2) == 1:
+                        break
+                    time.sleep(0.02)
                 assert len(l1) == 1 and l1[0]["client"] == "custom-agent" and l1[0]["tag"] == "exp-v1"
                 assert len(l2) == 1 and l2[0]["run_id"] == "run-path-2" and l2[0]["path"] == "/v1/chat/completions"
 
