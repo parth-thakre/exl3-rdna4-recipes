@@ -2,9 +2,9 @@
 Tokens are counted with the Qwen3.8 tokenizer on the returned text, not taken from each server's own stats.
 usage: bench_api.py NAME [BASE_URL] [API_KEY]   -> appends one JSON line to logs/bench_api.jsonl
 BASE_URL and API_KEY default to the local TabbyAPI (common.py)."""
-import json, random, sys, time, urllib.request
+import json, sys, time, urllib.request
 from tokenizers import Tokenizer
-from common import BASE_URL, TOKENIZER, api_key, append_jsonl, auth_headers, log_path
+from common import BASE_URL, TOKENIZER, api_key, append_jsonl, auth_headers, filler_sections, log_path
 
 name = sys.argv[1]
 base = (sys.argv[2] if len(sys.argv) > 2 else BASE_URL).rstrip("/")
@@ -36,9 +36,7 @@ def stream(content, max_tokens, sampling):
             "decode_tps": round((n - 1) / (t_end - t_first), 1) if n > 1 else None}, text
 
 def filler(n_sections, seed):
-    rnd = random.Random(seed)
-    words = "the river city market old north stone bridge winter garden light road quiet harbor field tower".split()
-    return "\n".join(f"Section {i}: " + " ".join(rnd.choice(words) for _ in range(20)) + "." for i in range(n_sections))
+    return "\n".join(filler_sections(n_sections, seed))
 
 greedy = {"temperature": 0}
 sampled = {"temperature": 0.7, "top_p": 0.95, "top_k": 20}

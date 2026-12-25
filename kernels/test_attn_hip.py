@@ -6,23 +6,17 @@ import torch, triton
 from exllamav3.modules.attention_fn import triton_paged as tp
 
 here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(here), "bench"))
+from common import cuda_time_us, make_q4_attn_inputs
 lib = ctypes.CDLL(os.path.join(here, "libattn_q4.so"))   # built by kernels/build.sh
 lib.attn_q4_launch.restype = ctypes.c_int
 
 depth = int(float(sys.argv[1]) * 1024) if len(sys.argv) > 1 else 60 * 1024
 q_len = int(sys.argv[2]) if len(sys.argv) > 2 else 8
 QH, KVH, HD, BITS, PAGE = 24, 4, 256, 4, 256
-pages = (depth + q_len + PAGE - 1) // PAGE + 1
+# scrambled pages: exercises the table
+q, kc, vc, ks, vs, bt, seqlens, pages, kv_bytes = make_q4_attn_inputs(depth, q_len, scramble = True)
 dev = "cuda"
-torch.manual_seed(0)
-kc = torch.randint(-2**31, 2**31 - 1, (pages, PAGE, KVH * HD // 32 * BITS), dtype = torch.int32, device = dev)
-vc = torch.randint(-2**31, 2**31 - 1, (pages, PAGE, KVH * HD // 32 * BITS), dtype = torch.int32, device = dev)
-ks = (torch.rand(pages, PAGE, KVH * HD // 32, device = dev) * 0.5 + 0.1).half()
-vs = (torch.rand(pages, PAGE, KVH * HD // 32, device = dev) * 0.5 + 0.1).half()
-bt = torch.randperm(pages, dtype = torch.int32, device = dev).view(1, pages)   # scrambled pages: exercises the table
-seqlens = torch.tensor([depth], dtype = torch.int32, device = dev)
-q = torch.randn(1, q_len, QH, HD, dtype = torch.half, device = dev)
-kv_bytes = depth * (2 * KVH * HD * BITS // 8 + 2 * KVH * HD // 32 * 2)
 
 os.environ.update({"EXL3_DEC_GROUP": "1", "EXL3_DEC_Q4W": "0"})
 def triton_ref():
@@ -61,25 +55,16 @@ def hip_run():
         block_m, block_h, block_rows, rows_sub, d_sub, num_warps = 4, num_stages = 1)
     return out
 
-def timeit(fn, iters = 50):
-    for _ in range(5): fn()
-    torch.cuda.synchronize()
-    a, b = torch.cuda.Event(enable_timing = True), torch.cuda.Event(enable_timing = True)
-    a.record()
-    for _ in range(iters): fn()
-    b.record(); torch.cuda.synchronize()
-    return a.elapsed_time(b) * 1000 / iters
-
 ref = triton_ref().float().clone()
 got = hip_run().float().clone()
 err = (got - ref).abs().max().item()
 print(f"depth {depth} q_len {q_len}: splits {splits} x {split_len}, rows {block_rows}; "
       f"max err vs Triton {err:.2e} (output scale {ref.abs().max().item():.3f})")
-t_tr = timeit(triton_ref)
+t_tr = cuda_time_us(triton_ref)
 os.environ["EXL3_DEC_Q4W"] = "1"
-t_q4w = timeit(lambda: tp.paged_attn_triton_decode(q, None, None, kc, vc, bt, seqlens, causal = True,
+t_q4w = cuda_time_us(lambda: tp.paged_attn_triton_decode(q, None, None, kc, vc, bt, seqlens, causal = True,
                qc = (ks, vs, BITS, BITS), pre_appended_len = 0, n_kv_heads_override = KVH, num_warps = 4,
                num_stages = 2, block_n = 16))
-t_hip = timeit(hip_run)
+t_hip = cuda_time_us(hip_run)
 print(f"triton {t_tr:.1f} µs  q4w {t_q4w:.1f} µs  HIP {t_hip:.1f} µs ({kv_bytes / t_hip / 1e3:.0f} GB/s, floor {kv_bytes / 640e3:.0f} µs)")
 torch.cuda.synchronize(); time.sleep(1); sys.stdout.flush(); os._exit(0)

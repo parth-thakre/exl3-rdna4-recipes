@@ -3,7 +3,7 @@ usage: test_wmma_gemv.py"""
 import os, sys, time
 os.environ.setdefault("HIP_VISIBLE_DEVICES", "0")
 import torch
-from common import MODEL_DIR, walk_modules
+from common import MODEL_DIR, cuda_time_us, walk_modules
 from exllamav3 import Config, Model
 
 config = Config.from_directory(MODEL_DIR)
@@ -22,14 +22,7 @@ for m in walk_modules(model):
                 lin[s] = inner
 
 flush = torch.empty(256 * 1024 * 1024, dtype = torch.uint8, device = "cuda")
-def time_call(fn, iters = 150):
-    for _ in range(10): fn()
-    torch.cuda.synchronize()
-    a, b = torch.cuda.Event(enable_timing = True), torch.cuda.Event(enable_timing = True)
-    a.record()
-    for _ in range(iters): fn()
-    b.record(); torch.cuda.synchronize()
-    return a.elapsed_time(b) * 1000 / iters
+time_call = lambda fn, iters = 150: cuda_time_us(fn, iters, warmup = 10)
 t_flush = time_call(lambda: flush.add_(1))
 
 torch.manual_seed(0)

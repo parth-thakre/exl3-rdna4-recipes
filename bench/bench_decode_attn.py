@@ -5,22 +5,14 @@ usage: bench_decode_attn.py [depth_k] [q_len]"""
 import itertools, os, sys, time
 os.environ.setdefault("HIP_VISIBLE_DEVICES", "0")
 import torch
+from common import cuda_time_us, make_q4_attn_inputs
 from exllamav3.modules.attention_fn.triton_paged import paged_attn_triton_decode
 
 depth = int(float(sys.argv[1]) * 1024) if len(sys.argv) > 1 else 60 * 1024
 q_len = int(sys.argv[2]) if len(sys.argv) > 2 else 8
 QH, KVH, HD, BITS, PAGE = 24, 4, 256, 4, 256
-pages = (depth + q_len + PAGE - 1) // PAGE + 1
+q, kc, vc, ks, vs, bt, seqlens, pages, kv_bytes = make_q4_attn_inputs(depth, q_len)
 dev = "cuda"
-torch.manual_seed(0)
-kc = torch.randint(-2**31, 2**31 - 1, (pages, PAGE, KVH * HD // 32 * BITS), dtype = torch.int32, device = dev)
-vc = torch.randint(-2**31, 2**31 - 1, (pages, PAGE, KVH * HD // 32 * BITS), dtype = torch.int32, device = dev)
-ks = (torch.rand(pages, PAGE, KVH * HD // 32, device = dev) * 0.5 + 0.1).half()
-vs = (torch.rand(pages, PAGE, KVH * HD // 32, device = dev) * 0.5 + 0.1).half()
-bt = torch.arange(pages, dtype = torch.int32, device = dev).view(1, pages)
-seqlens = torch.tensor([depth], dtype = torch.int32, device = dev)
-q = torch.randn(1, q_len, QH, HD, dtype = torch.half, device = dev)
-kv_bytes = depth * (2 * KVH * HD * BITS // 8 + 2 * KVH * HD // 32 * 2)
 
 FP16 = os.environ.get("BENCH_FP16") == "1"
 if FP16:
@@ -35,15 +27,6 @@ def run(warps, stages, block_n):
     return paged_attn_triton_decode(q, None, None, kc, vc, bt, seqlens, causal = True, qc = (ks, vs, BITS, BITS),
                                     pre_appended_len = 0, n_kv_heads_override = KVH, num_warps = warps,
                                     num_stages = stages, block_n = block_n)
-
-def timeit(fn, iters = 50):
-    for _ in range(5): fn()
-    torch.cuda.synchronize()
-    a, b = torch.cuda.Event(enable_timing = True), torch.cuda.Event(enable_timing = True)
-    a.record()
-    for _ in range(iters): fn()
-    b.record(); torch.cuda.synchronize()
-    return a.elapsed_time(b) * 1000 / iters
 
 KEYS = ("EXL3_DEC_GROUP", "EXL3_DEC_BLOCK_H", "EXL3_DEC_SPLIT_MULT", "EXL3_DEC_Q4P", "EXL3_DEC_Q4W")
 def setenv(env):
@@ -63,7 +46,7 @@ for env, warps, stages, bn in configs:
     setenv(env)
     try:
         out = run(warps, stages, bn).float()
-        us = timeit(lambda: run(warps, stages, bn))
+        us = cuda_time_us(lambda: run(warps, stages, bn))
     except Exception as e:
         if os.environ.get("BENCH_DEBUG"): print(env, warps, stages, bn, str(e)[:300])
         continue
