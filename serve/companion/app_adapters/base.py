@@ -366,6 +366,10 @@ class ContainerApp(Adapter):
     first_port: int
 
     @property
+    def url(self) -> str:
+        return self.external_url or f"http://127.0.0.1:{self.rec.get('port', self.first_port)}"
+
+    @property
     def engine(self) -> str:
         found = self.models.engine()
         if not found["selected"]:
@@ -528,14 +532,4 @@ class ConfigFiles:
             data = (Path(undo["folder"]) / f["copy"]).read_bytes()
             if path.is_file() and path.read_bytes() == data and path.stat().st_mode & 0o777 == f["mode"]:
                 continue
-            fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-            try:
-                with os.fdopen(fd, "wb") as out:
-                    out.write(data)
-                    out.flush()
-                    os.fsync(out.fileno())
-                os.chmod(tmp, f["mode"])
-                os.replace(tmp, path)
-            except BaseException:
-                Path(tmp).unlink(missing_ok=True)
-                raise
+            write_private(path, data, mode=f["mode"])

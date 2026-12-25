@@ -26,10 +26,6 @@ class SearXNG(ContainerApp):
     image_name = "searxng"
     first_port = 8888
 
-    @property
-    def url(self) -> str:
-        return self.external_url or f"http://127.0.0.1:{self.rec.get('port', self.first_port)}"
-
     def entry(self) -> dict[str, Any]:
         if self.external_url:
             return self.row("running", connected=True, url=self.url, actions=["open", "disconnect"])

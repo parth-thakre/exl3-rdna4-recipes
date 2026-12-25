@@ -73,10 +73,6 @@ class OpenWebUI(ContainerApp):
             share=rec.get("share", "off"), share_url=rec.get("share_url"),
         )
 
-    @property
-    def url(self) -> str:
-        return self.external_url or f"http://127.0.0.1:{self.rec.get('port', self.first_port)}"
-
     def credentials(self) -> dict[str, str] | None:
         """The generated sign-in, until the user says they saved it."""
         password = self.store.secret(PASSWORD)

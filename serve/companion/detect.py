@@ -24,11 +24,7 @@ SUPPORTED_GFX = "gfx1201"  # what the container image is built for
 ENGINE_TTL_S = 60.0
 
 
-def read(path: str | Path) -> str | None:
-    try:
-        return Path(path).read_text(encoding="utf-8", errors="replace").strip()
-    except OSError:
-        return None
+read = tabby_telemetry._read_text
 
 
 def read_int(path: str | Path) -> int | None:

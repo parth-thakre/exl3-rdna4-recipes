@@ -121,6 +121,7 @@ import select
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -523,6 +524,36 @@ def open_private(path: str, flags: int) -> io.TextIOWrapper:
     return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | flags, 0o600), "w", encoding="utf-8")
 
 
+def write_private(path: os.PathLike[str] | str, data: str | bytes, mode: int = 0o600) -> None:
+    """Replace path atomically; created with mode 0600 (or custom mode) from the first byte."""
+    p = os.fspath(path)
+    parent = os.path.dirname(p) or "."
+    fd, tmp = tempfile.mkstemp(dir=parent, prefix=f".{os.path.basename(p)}.")
+    try:
+        is_bytes = isinstance(data, bytes)
+        with os.fdopen(fd, "wb" if is_bytes else "w", **({} if is_bytes else {"encoding": "utf-8"})) as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        if mode != 0o600:
+            os.chmod(tmp, mode)
+        os.replace(tmp, p)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _close_quiet(conn: Optional[http.client.HTTPConnection]) -> None:
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
 def make_upstream_connection(
     upstream_parsed: urllib.parse.ParseResult, timeout: float = 30.0
 ) -> http.client.HTTPConnection:
@@ -549,7 +580,7 @@ def set_tcp_nodelay(sock: Optional[socket.socket]) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _read_text(path: str) -> Optional[str]:
+def _read_text(path: os.PathLike[str] | str) -> Optional[str]:
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             return f.read().strip()
@@ -842,11 +873,8 @@ class UsageTracker:
         self._saved = dict(self.session)
         if not self.session_file:
             return
-        tmp = f"{self.session_file}.tmp"
         try:
-            with open_private(tmp, os.O_TRUNC) as f:
-                json.dump(self._saved, f)
-            os.replace(tmp, self.session_file)
+            write_private(self.session_file, json.dumps(self._saved))
         except OSError:
             pass
 
@@ -1255,11 +1283,7 @@ class TelemetryState:
             latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
             return None, None, str(exc), latency_ms
         finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+            _close_quiet(conn)
 
     def _record_kv(self, data: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         cache = data.get("cache") if isinstance(data, dict) else None
@@ -1740,12 +1764,15 @@ class TelemetryState:
         ttft_sum = [0.0] * n_buckets
         ttft_cnt = [0] * n_buckets
 
-        for r in recs:
-            ts_ms = r.get("ts_ms") or parse_timestamp_ms(r.get("ts"))
+        def bucket_idx(ts_ms: Any) -> Optional[int]:
             if ts_ms is None:
-                continue
+                return None
             idx = int((ts_ms - start_ms) // step_ms)
-            if idx < 0 or idx >= n_buckets:
+            return idx if 0 <= idx < n_buckets else None
+
+        for r in recs:
+            idx = bucket_idx(r.get("ts_ms") or parse_timestamp_ms(r.get("ts")))
+            if idx is None:
                 continue
             req_counts[idx] += 1
             pt = int(r.get("prompt_tokens") or 0)
@@ -1774,11 +1801,8 @@ class TelemetryState:
         tick_cnts: Dict[str, List[int]] = {k: [0] * n_buckets for k in tick_field_names}
 
         for s in gpu_samples:
-            ts_ms = s.get("t")
-            if ts_ms is None:
-                continue
-            idx = int((ts_ms - start_ms) // step_ms)
-            if idx < 0 or idx >= n_buckets:
+            idx = bucket_idx(s.get("t"))
+            if idx is None:
                 continue
             for k in tick_field_names:
                 v = s.get(k)
@@ -2352,27 +2376,13 @@ class TelemetryProxyHandler(http.server.BaseHTTPRequestHandler):
             )
             self.send_header("Access-Control-Max-Age", "600")
 
-    def _send_json(self, status: int, payload: Any, extra_headers: Optional[Dict[str, str]] = None) -> None:
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self._add_api_cors()
-        if extra_headers:
-            for k, v in extra_headers.items():
-                self.send_header(k, v)
-        self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(body)
-
-    def _send_text(
+    def _send_payload(
         self,
         status: int,
-        text: str,
-        content_type: str = "text/plain; charset=utf-8",
+        content_type: str,
+        body: bytes,
         extra_headers: Optional[Dict[str, str]] = None,
     ) -> None:
-        body = text.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -2383,6 +2393,19 @@ class TelemetryProxyHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
+
+    def _send_json(self, status: int, payload: Any, extra_headers: Optional[Dict[str, str]] = None) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._send_payload(status, "application/json; charset=utf-8", body, extra_headers)
+
+    def _send_text(
+        self,
+        status: int,
+        text: str,
+        content_type: str = "text/plain; charset=utf-8",
+        extra_headers: Optional[Dict[str, str]] = None,
+    ) -> None:
+        self._send_payload(status, content_type, text.encode("utf-8"), extra_headers)
 
     def _check_telemetry_token(self, query: Dict[str, List[str]]) -> bool:
         expected = self.state.token
@@ -2574,11 +2597,13 @@ class TelemetryProxyHandler(http.server.BaseHTTPRequestHandler):
 
         if path == "/api/metrics/summary" and self.command in ("GET", "HEAD"):
             window_spec = q1("window")
-            run_id = q1("run_id")
-            client = q1("client")
-            model = q1("model")
-            tag = q1("tag")
-            status = q1("status")
+            filters = {
+                "model": q1("model"),
+                "client": q1("client"),
+                "run_id": q1("run_id"),
+                "tag": q1("tag"),
+                "status_filter": q1("status"),
+            }
             now_ms = int(time.time() * 1000)
             now_iso = epoch_ms_to_iso(now_ms)
             auth = self._extract_caller_upstream_auth()
@@ -2596,22 +2621,11 @@ class TelemetryProxyHandler(http.server.BaseHTTPRequestHandler):
                         self.state.load_requests_since(since_ms),
                         since_ms=since_ms,
                         until_ms=now_ms,
-                        model=model,
-                        client=client,
-                        run_id=run_id,
-                        tag=tag,
-                        status_filter=status,
+                        **filters,
                     )
                     gpus = self.state.load_gpu_samples(since_ms=since_ms, until_ms=now_ms)
                 else:
-                    recs = self.state.filter_requests(
-                        self.state.load_all_requests(),
-                        model=model,
-                        client=client,
-                        run_id=run_id,
-                        tag=tag,
-                        status_filter=status,
-                    )
+                    recs = self.state.filter_requests(self.state.load_all_requests(), **filters)
                     gpus = self.state.load_gpu_samples(since_ms=0, until_ms=now_ms)
                     from_iso = recs[0]["ts"] if recs else self.state.started_at
                 summary = self.state.build_summary_block(recs, gpus, from_iso, now_iso, kv)
@@ -2619,14 +2633,7 @@ class TelemetryProxyHandler(http.server.BaseHTTPRequestHandler):
                 return
 
             # No window -> session + all_time
-            all_recs = self.state.filter_requests(
-                self.state.load_all_requests(),
-                model=model,
-                client=client,
-                run_id=run_id,
-                tag=tag,
-                status_filter=status,
-            )
+            all_recs = self.state.filter_requests(self.state.load_all_requests(), **filters)
             session_recs = [
                 r
                 for r in all_recs
@@ -2891,11 +2898,7 @@ class TelemetryProxyHandler(http.server.BaseHTTPRequestHandler):
         except Exception as exc:
             probe_error = str(exc)
         finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+            _close_quiet(conn)
 
         dur_ms = (time.monotonic() - t0) * 1000.0
         post_gpu = self.state.gpu_reader.sample()
@@ -3094,11 +3097,7 @@ class TelemetryProxyHandler(http.server.BaseHTTPRequestHandler):
             conn.request(self.command, upstream_target, body=body_bytes if body_bytes else None, headers=fwd_headers)
             resp = conn.getresponse()
         except Exception as exc:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+            _close_quiet(conn)
             self._fail_upstream(f"upstream unreachable: {exc}")
             return
 
@@ -3143,10 +3142,7 @@ class TelemetryProxyHandler(http.server.BaseHTTPRequestHandler):
         except Exception as exc:
             read_error = f"upstream read failed: {exc}"
         finally:
-            try:
-                conn.close()
-            except Exception:
-                pass
+            _close_quiet(conn)
         if read_error is not None or self._client_gone():  # without a Content-Length, a cut-off body looks complete
             self._fail_upstream(read_error or "")
             return
@@ -3236,10 +3232,7 @@ class TelemetryProxyHandler(http.server.BaseHTTPRequestHandler):
             disconnected = self._client_gone()
             stream_exc = str(exc)
         finally:
-            try:
-                conn.close()
-            except Exception:
-                pass
+            _close_quiet(conn)
 
         if is_completion and parser is not None:
             now_mono = time.monotonic()
@@ -3414,10 +3407,7 @@ def _collector_request(
         ctype = resp.getheader("Content-Type") or ""
         return resp.status, raw, ctype
     finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
+        _close_quiet(conn)
 
 
 def _cli_query_json(
