@@ -1,12 +1,12 @@
 # Container
 
-One image serves every profile with RDNA4-patched ExLlamaV3 (`a7c9ade2`, `v1.7.6` + 2 commits) and TabbyAPI (`e0a192d8`).
+One image serves every profile with RDNA4-patched ExLlamaV3 (`a7c9ade2`, `v1.7.6` + 2 commits) and TabbyAPI (`e0a192d8`) once published and pinned in [`image.sh`](image.sh).
 Weights download once to the host and mount read-only. [Jump to launch commands](#run).
 
 | Profile | Selection | Shared context | Drafting |
 |---|---|---|---|
 | [Qwen4-35B-A3B](../docs/qwen4.md) | `MODEL=qwen4` (default) | 256k or native 1M | RadixArk DFlash2 |
-| [NemoChonk-Nano-95B-A7B](../docs/nemochonk.md) | `MODEL=nemochonk` | 256k (or `CTX=128k SPLIT=352`) | Built-in MTP (`dyn3 c=0.55`) or TensorFold DFlash2 |
+| [NemoChonk-Nano-95B-A7B](../docs/nemochonk.md) | `MODEL=nemochonk` | 256k (or `CTX=128k SPLIT=352 CHUNK=8192`) | Built-in MTP (`dyn3 c=0.55`) or TensorFold DFlash2 |
 | [Qwen3.8-27B](../docs/models.md#qwen38-27b) | `MODEL=qwen38` or `MODEL=qwen` | 96k or 128k | inco.ai DFlash2 |
 | [Inkling 2 Mini](../docs/models.md#inkling-2-mini) | `MODEL=inkling` | 128k | inco.ai DFlash2 |
 | [Muse-Glimmer-1.5-30B](../docs/glimmer.md) | `MODEL=glimmer` (3.0 bpw) or `MODEL=glimmer35` (3.5 bpw) | 256k or 128k | Meta DFlash2 (aktor-lab EXL3) |
@@ -16,7 +16,7 @@ Weights download once to the host and mount read-only. [Jump to launch commands]
 - An RX 9070 or RX 9070 XT (`gfx1201`; only the **9070 XT** has been tested).
   - **Qwen4-35B-A3B (default):** at `SPLIT=128` (256k shared, 4 slots), it fits a free card or a light desktop (~1 GB): the server holds 13,738 MiB and the card peaked at 14,790 of 16,304 MiB over a 261k-token sweep, and with 1,000 MiB held it passed a 33k-token needle (`PINNED=1`, card peak 15,968 MiB; `PINNED=0` holds about the same, 13,738 vs 13,750 MiB). Next to a heavier desktop (~1.9 GB), `SPLIT=128` doesn't load; use `SPLIT=144` (303 MiB spare at 33k) or `SPLIT=160` (1,131 MiB spare at 33k, safer for full context). `CTX=1m` (native 1M, `SPLIT=240`, `BATCH=1`, `VISION=0`) peaked at 14,988 MiB (1.28 GiB free) and needs a free card.
   - **Qwen4 host RAM & SSD:** requires **32 GB of system RAM** and models on an **SSD / NVMe**, since the 20.8 GB 8-bit n-gram table streams from disk. On the 32 GB test machine `MemAvailable` fell 11.0–13.1 GB in `PINNED=0` API runs and 13.26 GB (12.35 GiB) over the 261k sweep (0 swap growth); the 1M climb left 6.01 GiB RAM free. `NGRAM_RAM=1` didn't load on 32 GB (48–64 GB estimated, untested).
-  - **NemoChonk-Nano-95B-A7B (`MODEL=nemochonk`):** requires **32 GB of system RAM minimum** (close memory-heavy apps; about `25.2 GiB` free to load with 368/512 CPU experts and offloaded Pixtral vision, with the token table read from disk — 64 GB RAM gives generous headroom) and a dedicated 16 GB GPU (`14.8–16.1 GiB` peak VRAM, 0 retries at `SPLIT=368` `256k` or `SPLIT=352` `128k`; raise `SPLIT` to `384–400` or lower `CTX` if sharing with a desktop).
+  - **NemoChonk-Nano-95B-A7B (`MODEL=nemochonk`):** requires **32 GB of system RAM minimum** (close memory-heavy apps; `380/512` CPU experts, `CHUNK=12288`, `EXL3_VISION_STREAM=auto` keeping Pixtral vision at 0 MiB idle RAM/VRAM, and `EXL3_EMBED_STREAM=1` — 64 GB RAM gives generous headroom) and a dedicated 16 GB GPU (`16,098 MiB` max post-request VRAM / `16,178 MiB` observed mid-2-slot retry at `SPLIT=380 CHUNK=12288 256k`, with 0 single-stream retries and 1 recovered retry during 2-slot `20k+30k`; `16,248 MiB` max post-request / 0 retries at `CTX=128k SPLIT=352 CHUNK=8192` up to 64k; raise `SPLIT` to `384–400` with `CHUNK=8192` or lower `CTX` if sharing with a desktop). Inside containers, host `systemd-run` swap locking (`NOSWAP`) is skipped automatically, and `EXL3_MOE_EXPERT_CACHE=1` falls back safely to loaded placement if container `memlock` is restricted (pass `--ulimit memlock=-1` when running Docker/Podman directly to enable moving experts, or `-e EXL3_MOE_EXPERT_CACHE=0` to disable explicitly).
   - **Qwen3.8-27B (`MODEL=qwen38`):** 16 GB RAM; 96k fits next to a ~1.9 GB desktop, 128k needs a free card or light desktop (~1 GB).
   - **Inkling 2 Mini (`MODEL=inkling`):** 16 GB RAM; needs a free card at default (128k, 3 slots); next to a light desktop (~1 GB), use `BATCH=1 CTX=64k` or `DRAFT=mtp BATCH=1` (keeps 128k).
   - **Muse-Glimmer-1.5 (`MODEL=glimmer` / `MODEL=glimmer35`):** 16 GB RAM. [Choose `CTX=full` or `CTX=headroom`](../docs/glimmer.md#full-gpu-or-headroom) for a dedicated card or extra free VRAM. Both keep DFlash2, vision and two slots.
@@ -69,8 +69,8 @@ DRAFT=mtp container/run.sh             # built-in 3-bit MTP head (no drafter dow
 PINNED=1 container/run.sh              # pinned expert arena (faster prefill, slower code decode; bare-metal hosts)
 
 # Flagship quality (32 GB RAM)
-MODEL=nemochonk container/run.sh       # NemoChonk-Nano-95B-A7B EXL3 2.60 bpw (~34.1 GB, 256k, 2 slots, MTP dyn3)
-MODEL=nemochonk CTX=128k SPLIT=352 container/run.sh  # faster 128k profile (118-120 tok/s solo / 142-150 2-slot live)
+MODEL=nemochonk container/run.sh       # NemoChonk-Nano-95B-A7B EXL3 2.60 bpw (~34.1 GB, 256k, 2 slots, SPLIT=380, CHUNK=12288, MTP dyn3)
+MODEL=nemochonk CTX=128k SPLIT=352 CHUNK=8192 container/run.sh  # 128k profile with 28 more GPU experts/layer (pair CHUNK=8192 with SPLIT=352)
 
 # Other profiles (16 GB RAM)
 MODEL=qwen38 container/run.sh          # Qwen3.8-27B (~14.3 GB, 96k; CTX=128k for 128k; alias: MODEL=qwen)
@@ -98,8 +98,9 @@ Models download into `~/.cache/exl3-rdna4/models` (`MODELS` changes the path), a
 | `BATCH` | Decode requests together. Defaults to 4 for Qwen4, 2 for Muse-Glimmer and NemoChonk, and 3 for the other models, or 1 at native 1M. |
 | `VISION` | Qwen4, Muse-Glimmer and NemoChonk vision tower, on (`1`) by default and off (`0`) at native 1M. |
 | `DRAFT` | `mtp` / `none` on Qwen4, `mtp` on Inkling, `none` on Muse-Glimmer, or `mtp` (default) / `mtp-d2` / `mtp-d1` / `dflash2` / `dflash2-bf16` / `none` on NemoChonk. |
-| `SPLIT` | CPU experts per layer: 0–255 for Qwen4 (default 128 at 256k, 240 at 1M) or 0–511 for NemoChonk (default 368; pass `CTX=128k SPLIT=352` explicitly for the faster 128k split). |
-| `CHUNK` / `BALANCE` | NemoChonk prefill chunk size (`256`–`8192`, default `2048`) and heterogeneous split balancing (`0` or `1`, default `1`). |
+| `SPLIT` | CPU experts per layer: 0–255 for Qwen4 (default 128 at 256k, 240 at 1M) or 0–511 for NemoChonk (default 380 at 256k with `CHUNK=12288`; pair `SPLIT=368 CHUNK=8192`, or `CTX=128k SPLIT=352 CHUNK=8192` for 128k). |
+| `CHUNK` / `BALANCE` | NemoChonk prefill chunk size (`256`–`16384`, default `12288`) and heterogeneous split balancing (`0` or `1`, default `1`). |
+| `NOSWAP` | NemoChonk host swap lock (`0` or `1`, default `1` on Linux hosts with user systemd; skipped automatically inside containers). |
 | `PINNED` | Set `1` for a pinned Qwen4 or NemoChonk expert arena. Default `0`. |
 | `NGRAM_RAM` | Set `1` to load the Qwen4 n-gram table into RAM. Failed on 32 GB, estimated 48–64 GB untested. |
 | `EXL3_MOE_CPU_THREADS` | Qwen4 and NemoChonk CPU threads. Defaults to all physical cores except one. |

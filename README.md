@@ -101,7 +101,7 @@ Measured on a single 16 GB RX 9070 XT (`gfx1201`; RX 9070 shares `gfx1201`) with
 
 | Model | Context | Code (solo / batched) | Prefill | RAM | Platforms |
 |:---|---:|---:|---:|---:|:---|
-| **[NemoChonk-Nano-95B](docs/nemochonk.md)** | 128k–256k · 2 slots | **103–129** / **140** (`142–150` at 128k) tok/s | 1,730–2,682 tok/s (`NO_DRAFT` peak) | 32 GB | Linux |
+| **[NemoChonk-Nano-95B](docs/nemochonk.md)** | 128k–256k · 2 slots | **124.2** / **140** (*v1.7.5*, `142–150` at 128k) tok/s | **4,024–4,630 tok/s** (`8k–250k`) | 32 GB | Linux |
 | **[Qwen4-35B-A3B](docs/qwen4.md)** | 256k · 4 slots | **158–180** / **226–252** tok/s | 2,632–3,186 tok/s | 32 GB | Linux |
 | **[Qwen4 native 1M](docs/qwen4.md#native-1m-scaling)** | 1M · 1 slot | **98.2** tok/s | 1,880 tok/s | 32 GB | Linux |
 | **[Muse-Glimmer-1.5 (3.0 bpw)](docs/glimmer.md)** | 256k · 2 slots | **128.2** / **207.5** tok/s | 1,223–2,133 tok/s | 16 GB | Linux · WSL2 (128k) |
@@ -117,22 +117,22 @@ Sharing the GPU with a desktop? Use **Qwen3.8 at 96k**, [offload more Qwen4 expe
 
 ## Speedups
 
-Built on patched [ExLlamaV3](https://github.com/turboderp-org/exllamav3) (`dev` `a7c9ade2`, `v1.7.6` + 2 commits) and unmodified [TabbyAPI](https://github.com/theroyallab/tabbyAPI) (`e0a192d8`). The table was measured on earlier bases (`603c31c4`, or the one a row names); the [rebase check](notes/measurements.md#62258151-since-2026-12-24) compares the two.
+Built on patched [ExLlamaV3](https://github.com/turboderp-org/exllamav3) (`dev` `a7c9ade2`, `v1.7.6` + 2 commits) and unmodified [TabbyAPI](https://github.com/theroyallab/tabbyAPI) (`e0a192d8`). The table was measured on earlier bases (`603c31c4`, or the one a row names); the [rebase check](notes/measurements.md#a7c9ade2-since-2026-12-25) covers `a7c9ade2` (and [62258151](notes/measurements.md#62258151-since-2026-12-24) compares the earlier base).
 
 Direct ExLlamaV3 A/B on RX 9070 XT + Ryzen 7 9700X (ROCm 7.2, Q4 KV):
 
 | Model | Stock upstream | + RDNA4 & Zen 5 patches | Gain |
 |:---|---:|---:|---:|
-| **NemoChonk-Nano-95B** (`MTP` decode / `NO_DRAFT` 32k prefill) | 64.8 / 744 tok/s (`v1.7.5`) | **110.8** (`103–129` live) / **2,682** tok/s | **+71%** / **3.60×** |
+| **NemoChonk-Nano-95B** (`MTP` decode / prefill `32k`) | 64.8 / 744 tok/s (`v1.7.5`) | **110.8** / **2,682** tok/s (`v1.7.5`) | **+71%** / **3.60×** |
 | **Qwen4-35B-A3B** (`bs=1` / `bs=4`, dynamic) | 107.6 / 149.8 tok/s (`7c6c5b1f`) | **137.5–138.9** / **197.7–209.0** tok/s | **+29%** / **+32%** |
 | **Muse-Glimmer-1.5** (`3.5 bpw`, `bs=1` / `bs=2`) | 17.3 / 27.8 tok/s (`7c6c5b1f`) | **83.2** / **118.8–135.2** tok/s | **4.82×** / **4.27×** |
 
-At **native 1M context**, Qwen4 holds **1,880 tok/s** prefill at `1,032k` (~9m 15s, **3/3 needles verbatim**, `0.96 GiB` VRAM free).
+With the `v1.7.6+` 43-commit stack (`CHUNK=12288`, `SPLIT=380`, `EXL3_VISION_STREAM=auto`), live TabbyAPI NemoChonk serving reaches **4,024–4,630 tok/s** cold prefill across `8k–250k` (`124.2 tok/s` solo coding, `134.8 tok/s` prose explanation; `16,098 MiB` max post-request VRAM, `16,178 MiB` mid-2-slot retry). At **native 1M context**, Qwen4 holds **1,880 tok/s** prefill at `1,032k` (~9m 15s, **3/3 needles verbatim**, `0.96 GiB` VRAM free).
 
-<details><summary>What the 30-commit RDNA4 &amp; Zen 5 patch stack adds</summary>
+<details><summary>What the 43-commit RDNA4 &amp; Zen 5 patch stack adds</summary>
 
-- **GPU roofline kernels (`96–100%` GDDR6 roof, `-40%` launches)** — `gfx12` WMMA multi-row GEMV (integer & half-integer `1.5/2.5/3.5 bpw`), single-launch fused-Hadamard GEMV, native wave32 `exl3_moe_coop` (`565.5 GB/s`), `128×64` Gated DeltaProduct direct scan (`2.81×`), fused `WideResidual` sites & collect+RMSNorm, fused DS3 routing, 32-row graphed `GatedMLP`, and split-decode Q4W tuning.
-- **Zen 5 AVX-512 CPU MoE & prefill (`98.6%` DDR5 roof)** — `57.2 GB/s` AVX-512 VBMI wide `m<=8` microkernel, vectorized `clamped_relu2`, persistent NT `StagePool`, `act=6` fused streamed prefill (`3.60×` faster prefill), early CPU-split issue, and global-greedy heterogeneous per-layer GPU/CPU split (`EXL3_MOE_SPLIT_BALANCE=1`).
+- **GPU roofline kernels (`96–100%` GDDR6 roof, `-40%` launches)** — `gfx12` WMMA multi-row GEMV (integer & half-integer `1.5/2.5/3.5 bpw`), single-launch fused-Hadamard GEMV, RDNA DPP Hadamard shuffles (bit-identical), native wave32 `exl3_moe_coop` (`565.5 GB/s`), 128-row 2.5 bpw INT8 WMMA & specialized gateless `clamped_relu2` MoE prefill kernels, `128×64` Gated DeltaProduct direct scan (`2.81×`), fused Triton GDP `conv1d+expand` & last-step-only GDP scan, shared-memory `qsa_union_build` + running-threshold `dsa_topk_filter`, fused `WideResidual` sites & collect+RMSNorm, fused DS3 routing + WMMA routing GEMM, 32-row graphed `GatedMLP`, and split-decode Q4W tuning.
+- **Zen 5 AVX-512 CPU MoE, moving expert cache & vision streaming (`98.6%` DDR5 roof)** — `57.2 GB/s` AVX-512 VBMI wide `m<=8` microkernel, moving expert cache (`EXL3_MOE_EXPERT_CACHE=1`), device-planned streamed MoE prefill with raw banded reads & aligned 256-row sub-jobs, pre-reserved recurrent checkpoint staging, layer-streamed vision offload (`EXL3_VISION_STREAM=auto`, 0 MiB idle RAM/VRAM), early CPU-split issue, global-greedy heterogeneous per-layer split (`EXL3_MOE_SPLIT_BALANCE=1`), and worker `malloc_trim()`.
 - **DFlash2 & safety hardening** — NemoChonk `block_readout` / `no_rope_layers` DFlash2 support (plus `4.0 bpw` EXL3 drafter requant: `-1.18 GiB` VRAM, `+19.6%` faster than BF16), bit-exact multi-row fused RMSNorm (`144/144`), abort-safe CPU-split rings & CUDA-memops watchdog, and `721` targeted + `1,161` suite tests green.
 
 </details>
@@ -143,14 +143,14 @@ At **native 1M context**, Qwen4 holds **1,880 tok/s** prefill at `1,032k` (~9m 1
 
 | Guide | Covers |
 |:---|:---|
-| [NemoChonk-Nano-95B](docs/nemochonk.md) | #1 quality flagship, `reasoning_effort="low"` guardrail, 3.60× prefill, DFlash2 4.0 bpw |
+| [NemoChonk-Nano-95B](docs/nemochonk.md) | #1 quality flagship, `reasoning_effort="low"` guardrail, 4,024–4,630 tok/s prefill (`8k–250k`), streamed vision, DFlash2 4.0 bpw |
 | [Qwen4](docs/qwen4.md) | 256k daily driver, native 1M scaling, desktop sharing, Radiance comparison |
 | [Muse-Glimmer-1.5](docs/glimmer.md) | 3.0 vs 3.5 bpw, benchmarks, 4.82× breakdown |
 | [16 GB RAM models](docs/models.md) | Qwen3.8-27B & Inkling 2 Mini tuning, GPQA Diamond |
 | [Windows 11 (WSL2)](docs/wsl2.md) | `.wslconfig`, page file & WDDM budgets, Ubuntu 22.04/24.04 benchmarks |
 | [Container](container/README.md) · [Open WebUI](serve/open-webui.md) | Docker/Podman flags, storage, image builds, web chat |
 | [Troubleshooting](docs/troubleshooting.md) | Host ROCm packages, GPU hang triage (`./triage.sh`), startup fixes |
-| [Patches](patches/README.md) · [Measurements](notes/measurements.md) | 30-commit stack, methodology, [benchmarks](bench/README.md), [kernels](kernels/README.md) |
+| [Patches](patches/README.md) · [Measurements](notes/measurements.md) | 43-commit stack, methodology, [benchmarks](bench/README.md), [kernels](kernels/README.md) |
 
 <details><summary>Credits and licences</summary>
 

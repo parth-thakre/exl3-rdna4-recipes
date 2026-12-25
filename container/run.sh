@@ -24,9 +24,10 @@
 # qwen38, 128k for inkling and glimmer35), BATCH (requests decoded together; default 4 for qwen4, 3 for qwen38/inkling,
 # 2 for glimmer/glimmer35/nemochonk), VISION=0|1 (Qwen4, Muse-Glimmer and NemoChonk: vision tower on/off, default 1, off
 # in CTX=1m), DRAFT (Qwen4/Inkling: mtp|dflash2|none; Muse-Glimmer: dflash2|none; NemoChonk: mtp|mtp-d2|mtp-d1|dflash2|dflash2-bf16|none),
-# SPLIT (experts per layer kept on CPU: 0-255 for Qwen4 [default 128, 240 in CTX=1m]; 0-511 for NemoChonk [default 368;
-# pass CTX=128k SPLIT=352 explicitly for the faster 128k split]), CHUNK (NemoChonk prefill chunk size, 256-8192, default 2048), BALANCE=0|1 (NemoChonk heterogeneous
-# split balancing when expert stats exist, default 1), NGRAM_RAM=1 (Qwen4: load the n-gram table into system RAM instead
+# SPLIT (experts per layer kept on CPU: 0-255 for Qwen4 [default 128, 240 in CTX=1m]; 0-511 for NemoChonk [default 380;
+# pass CTX=128k SPLIT=352 CHUNK=8192 for the 128k split with more GPU experts]), CHUNK (NemoChonk prefill chunk size,
+# 256-16384, default 12288), BALANCE=0|1 (NemoChonk heterogeneous split balancing when expert stats exist, default 1),
+# NOSWAP=0|1 (NemoChonk host swap guard, default 1; skipped inside containers), NGRAM_RAM=1 (Qwen4: load the n-gram table into system RAM instead
 # of reading it from disk; needs 48-64 GB RAM), PINNED=1 (Qwen4/NemoChonk: pinned host arena on bare-metal hosts;
 # default 0 uses MADV_HUGEPAGE hugepages, faster coding decode on stock kernels and container-safe),
 # IMAGE (default: the build pinned in container/image.sh), MODELS (default ~/.cache/exl3-rdna4/models), PORT (default 8096),
@@ -95,7 +96,7 @@ if [ "$MODEL" != qwen4 ] && [ "$MODEL" != nemochonk ]; then
     done
 fi
 if [ "$MODEL" != nemochonk ]; then
-    for v in CHUNK BALANCE; do
+    for v in CHUNK BALANCE NOSWAP; do
         [ -z "${!v:-}" ] || bad "$v only applies to MODEL=nemochonk, not MODEL=$MODEL_RAW"
     done
 fi
@@ -159,18 +160,19 @@ if [ -n "${SPLIT:-}" ]; then
     fi
 fi
 if [ -n "${CHUNK:-}" ]; then
-    [[ $CHUNK =~ ^[1-9][0-9]{0,4}$ ]] && [ "$CHUNK" -ge 256 ] && [ "$CHUNK" -le 8192 ] ||
-        bad "CHUNK should be a prefill chunk size from 256 to 8192 (e.g. 1024, 2048, 4096), not $CHUNK"
+    [[ $CHUNK =~ ^[1-9][0-9]{0,4}$ ]] && [ "$CHUNK" -ge 256 ] && [ "$CHUNK" -le 16384 ] ||
+        bad "CHUNK should be a prefill chunk size from 256 to 16384 (e.g. 2048, 8192, 12288), not $CHUNK"
 fi
 case ${NGRAM_RAM:-} in '' | 0 | 1) ;; *) bad "NGRAM_RAM should be 0 or 1, not $NGRAM_RAM" ;; esac
 case ${PINNED:-} in '' | 0 | 1) ;; *) bad "PINNED should be 0 or 1, not $PINNED" ;; esac
 case ${VISION:-} in '' | 0 | 1) ;; *) bad "VISION should be 0 or 1, not $VISION" ;; esac
 case ${BALANCE:-} in '' | 0 | 1) ;; *) bad "BALANCE should be 0 or 1, not $BALANCE" ;; esac
+case ${NOSWAP:-} in '' | 0 | 1) ;; *) bad "NOSWAP should be 0 or 1, not $NOSWAP" ;; esac
 model_args=()
 if [ "$MODEL" = qwen4 ]; then
     model_args=(${SPLIT:+-e "SPLIT=$SPLIT"} ${NGRAM_RAM:+-e "NGRAM_RAM=$NGRAM_RAM"} ${PINNED:+-e "PINNED=$PINNED"} ${VISION:+-e "VISION=$VISION"})
 elif [ "$MODEL" = nemochonk ]; then
-    model_args=(${SPLIT:+-e "SPLIT=$SPLIT"} ${CHUNK:+-e "CHUNK=$CHUNK"} ${PINNED:+-e "PINNED=$PINNED"} ${VISION:+-e "VISION=$VISION"} ${BALANCE:+-e "BALANCE=$BALANCE"})
+    model_args=(${SPLIT:+-e "SPLIT=$SPLIT"} ${CHUNK:+-e "CHUNK=$CHUNK"} ${PINNED:+-e "PINNED=$PINNED"} ${VISION:+-e "VISION=$VISION"} ${BALANCE:+-e "BALANCE=$BALANCE"} ${NOSWAP:+-e "NOSWAP=$NOSWAP"})
 elif [ "$MODEL" = glimmer ] || [ "$MODEL" = glimmer35 ]; then
     model_args=(${VISION:+-e "VISION=$VISION"})
 fi
@@ -261,7 +263,7 @@ if [ "$MODEL" = qwen4 ]; then
 elif [ "$MODEL" = nemochonk ]; then
     mem_gib=$(awk '$1 == "MemTotal:" {print int($2 / 1048576)}' /proc/meminfo 2>/dev/null || echo)
     if [ -n "$mem_gib" ] && [ "$mem_gib" -lt 28 ]; then
-        echo "warning: this machine has ${mem_gib} GiB of RAM; NemoChonk keeps 368/512 experts in RAM (~24-28.5 GiB RSS)" \
+        echo "warning: this machine has ${mem_gib} GiB of RAM; NemoChonk keeps 380/512 experts in RAM" \
              "and requires 32 GB RAM minimum. Use MODEL=glimmer, MODEL=qwen38 or MODEL=inkling on 16 GB RAM." >&2
     fi
 fi

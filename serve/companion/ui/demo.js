@@ -5,16 +5,16 @@ const system = {
   ram: {class_gb:32, total_gib:30.2}, cpu: {name:'Ryzen 7 9700X', simd:'avx512-vbmi'},
   storage: {models_dir:'/home/demo/Models', kind:'ssd', writable:true, free_gb:412},
   engine: {ready:true, selected:'Podman'}, blockers: [],
-  recommendation: {profile_id:'nemochonk-256k', fit:'tight', reasons:['Flagship 95B quality on 32 GB RAM', 'Zero retries at 256k']}
+  recommendation: {profile_id:'nemochonk-256k', fit:'tight', reasons:['Flagship 95B quality on 32 GB RAM', 'Layer-streamed vision on by default']}
 };
 const default_mode = system.gpu.held_mib >= 200 ? 'desktop' : 'full_gpu';
 function recipe(k, slots, fit, note, env = {CTX:k + 'k'}, speed = {}) {
   return {...speed, context:k * 1024 - 256, slots, fit, note, env, fit_reason:fit === 'good' ? null : note};
 }
 const models = [
-  ['nemochonk-256k', 'NemoChonk 95B', 34.1, 117.4,
-    recipe(256, 2, 'tight', '400 experts per layer in RAM to leave desktop headroom.', {SPLIT:'400'}, {speed_tps:null}),
-    recipe(256, 2, 'tight', '368 experts per layer in RAM. Close other apps first.', {SPLIT:'368'})],
+  ['nemochonk-256k', 'NemoChonk 95B', 34.1, 114.4,
+    recipe(256, 2, 'tight', '400 experts per layer in RAM to leave desktop headroom.', {SPLIT:'400', CHUNK:'8192'}, {speed_tps:null}),
+    recipe(256, 2, 'tight', '368 experts per layer in RAM with 8,192-token chunks. Close other apps first.', {SPLIT:'368', CHUNK:'8192'})],
   ['glimmer-256k', 'Muse-Glimmer 1.5', 16.3, 128.2,
     recipe(128, 2, 'tight', 'Shorter context to leave room for the desktop.', undefined, {speed_tps:null}),
     recipe(256, 2, 'tight', 'Fills the card at full context.')],

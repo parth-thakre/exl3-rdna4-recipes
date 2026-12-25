@@ -46,7 +46,7 @@ The launcher rejects extra CLI flags because TabbyAPI ignores them with `--confi
 | `CTX` | `4k`–`1024k` changes the cache size alone. Only `1m` selects the full preset. |
 | `BATCH` | Limits how many requests decode together in the shared cache. |
 | `SPLIT` | Moves 0–255 routed experts per layer to the CPU. |
-| `VISION` | Loads the vision tower into host RAM when set to `1`. Set `0` to free that memory. |
+| `VISION` | Defaults to `1`. On ExLlamaV3 `v1.7.6+` (`EXL3_VISION_STREAM=auto`), `vision_offload` paired with a CPU MoE split streams vision modules one at a time on GPU (`0 MiB` idle RAM/VRAM); set `EXL3_VISION_STREAM=0` to pin the tower in host RAM instead, or `VISION=0` to disable vision completely. |
 | `DRAFT` | Defaults to `dflash2`. Use `mtp` for the slower built-in 3-bit head or `none` to disable drafting. |
 | `PINNED` | Defaults to `0`. Pinning with `1` sped up prefill but cut decode throughput by ~25% solo and ~19% with four requests. |
 | `NGRAM_RAM` | Leave this at `0` on a 32 GB machine. The table failed to load with `1`, and the 48–64 GB estimate is untested. |

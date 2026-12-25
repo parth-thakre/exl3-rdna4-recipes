@@ -3,11 +3,14 @@
 # inside the container, no API key: publish the port on 127.0.0.1 only, or put a gateway with a key in front).
 # container/entrypoint.sh starts serve/run_tabby_nemochonk.sh with this file as --config, merged over
 # container/config.yml (tabbyAPI/config.yml in the image); CTX=<n>k, BATCH=<n>, SPLIT=<n>, CHUNK=<n>, VISION=0|1,
-# DRAFT=mtp|mtp-d2|mtp-d1|dflash2|dflash2-bf16|none, PINNED=0|1, and BALANCE=0|1 write a copy with those settings.
+# DRAFT=mtp|mtp-d2|mtp-d1|dflash2|dflash2-bf16|none, PINNED=0|1, BALANCE=0|1, and NOSWAP=0|1 write a copy with those
+# settings (systemd-run MemorySwapMax=0 is skipped automatically inside containers).
 #
-# Memory footprint: 368 of each layer's 512 routed experts live in system RAM (~24-28.5 GiB RSS; requires 32 GB RAM
-# minimum and benefits from 64 GB) while the hot 144 experts/layer, shared experts, attention, DeltaProduct, MTP head,
-# and 256k Q4 KV cache stay in 16 GB VRAM (~14.8-15.9 GiB peak, 0 allocator retries).
+# Memory footprint: 380 of each layer's 512 routed experts live in system RAM (requires 32 GB RAM minimum and benefits
+# from 64 GB) while the hot 132 experts/layer (tracked dynamically by EXL3_MOE_EXPERT_CACHE=1), shared experts,
+# attention, DeltaProduct, MTP head, and 256k Q4 KV cache stay in 16 GB VRAM (16,098 MiB max post-request VRAM across
+# 8k-250k with 12,288-token chunks; 0 allocator retries on single-stream prefill, 1 recovered retry reporting 16,178 MiB
+# occupied during 2-slot 20k+30k). Pixtral vision stays enabled via EXL3_VISION_STREAM=auto (0 MiB idle RAM/VRAM).
 network:
   host: 0.0.0.0
   port: 8096
@@ -29,24 +32,23 @@ model:
   # at e92fe3db (~34.1 GB / 31.8 GiB, Mistral 5 Ecosystem Open-Weight License)
   model_name: NemoChonk-Nano-95B-A7B-EXL3-SC2.60bpw
   backend: exllamav3
-  # 256k shared Q4 KV cache (max_seq_len one 256-token page below cache_size). CTX=128k SPLIT=352 frees VRAM for 16
-  # more GPU experts/layer.
+  # 256k shared Q4 KV cache (max_seq_len one 256-token page below cache_size). CTX=128k SPLIT=352 CHUNK=8192 frees VRAM
+  # for 28 more GPU experts/layer.
   max_seq_len: 261888
   cache_size: 262144
-  # 4-bit keys/values and 2,048-token prefill chunks (~1,730-1,918 tok/s prefill at 32k-128k; CHUNK=4096 reaches
-  # ~2,390 tok/s at 32k and ~2,267 tok/s at 128k with 0 allocation retries).
+  # 4-bit keys/values and 12,288-token prefill chunks (4,024-4,630 tok/s cold prefill across 8k-250k on RX 9070 XT).
   cache_mode: Q4
-  chunk_size: 2048
+  chunk_size: 12288
   # Up to 2 concurrent requests sharing the 256k cache. BATCH=<n> for another count.
   max_batch_size: 2
   gpu_split_auto: true
   autosplit_reserve: [512]
   # Routed experts per MoE layer kept in system RAM and run on the CPU, out of 512.
-  cpu_moe_split_experts: 368
-  # Unpinned (MADV_HUGEPAGE) host arena: fast AVX-512 VBMI decode and avoids container memlock limits.
+  cpu_moe_split_experts: 380
+  # Unpinned by default here; serve/run_tabby_nemochonk.sh sets EXL3_MOE_EXPERT_CACHE=1 which pins 256 MiB arena chunks.
   cpu_moe_pinned_arena: false
   cpu_moe_offload_layers: 0
-  # Pixtral vision encoder in system RAM (20/20 chart OCR verified). -e VISION=0 saves ~1.2 GiB host RAM.
+  # Pixtral vision encoder enabled by default via EXL3_VISION_STREAM=auto (0 MiB idle RAM/VRAM). -e VISION=0 disables it.
   vision: true
   vision_offload: true
   reasoning: true
