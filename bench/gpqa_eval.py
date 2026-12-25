@@ -2,7 +2,7 @@
 usage: gpqa_eval.py NAME [BASE_URL] [API_KEY]   -> gpqa/results_<NAME>.jsonl
 Needs gpqa/gpqa_diamond.csv (see bench/README.md). BASE_URL and API_KEY default to the local TabbyAPI (common.py)."""
 import concurrent.futures, csv, json, os, random, re, sys, threading, time, urllib.request
-from common import BASE_URL, GPQA_DIR, api_key, auth_headers
+from common import BASE_URL, GPQA_ANTI_SPIRAL, GPQA_DIR, GPQA_TEMPLATE, api_key, auth_headers
 
 name = sys.argv[1]
 base = (sys.argv[2] if len(sys.argv) > 2 else BASE_URL).rstrip("/")
@@ -34,16 +34,11 @@ if len(done) == len(rows):
     print(f"all {len(rows)} questions already done")
 
 # simple-evals prompt; choices shuffled with a per-question seed so every model sees the same order
-TEMPLATE = ("Answer the following multiple choice question. The last line of your response should be of the following "
-            "format: 'Answer: $LETTER' (without quotes) where LETTER is one of ABCD. Think step by step before answering.\n\n"
-            "{q}\n\nA) {A}\nB) {B}\nC) {C}\nD) {D}")
+TEMPLATE = GPQA_TEMPLATE
 
 # Optional overthinking fix: GPQA_EFFORT=medium and GPQA_SYSTEM=antispiral (see overthink_test.py)
 EFFORT = os.environ.get("GPQA_EFFORT")
-SYSTEM = {"antispiral": (
-    "Think efficiently. Work through the problem once, carefully. If you notice yourself re-deriving the "
-    "same result, second-guessing a conclusion you already checked, or cycling between options, stop and "
-    "commit to the best-supported answer. A confident best answer beats an unfinished analysis.")}.get(os.environ.get("GPQA_SYSTEM"))
+SYSTEM = {"antispiral": GPQA_ANTI_SPIRAL}.get(os.environ.get("GPQA_SYSTEM"))
 
 def ask(prompt):
     messages = ([{"role": "system", "content": SYSTEM}] if SYSTEM else []) + [{"role": "user", "content": prompt}]

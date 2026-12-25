@@ -9,11 +9,12 @@ import json
 import os
 import re
 import secrets
-import tempfile
 import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
+
+import tabby_telemetry
 
 DEFAULTS: dict[str, Any] = {
     "version": 1,
@@ -27,18 +28,9 @@ DEFAULTS: dict[str, Any] = {
 }
 
 
-def write_private(path: Path, data: str) -> None:
+def write_private(path: Path, data: str | bytes, mode: int = 0o600) -> None:
     """Replace path in one step; only the owner can read it, from the first byte."""
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")  # mkstemp creates it 0600
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        os.unlink(tmp)
-        raise
+    tabby_telemetry.write_private(path, data, mode=mode)
 
 
 class Sessions:

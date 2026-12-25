@@ -7,7 +7,6 @@ import os
 import re
 import select
 import shlex
-import signal
 import subprocess
 import threading
 import time
@@ -19,7 +18,7 @@ import tabby_telemetry
 from . import CONTAINER, LABEL, MODEL_ALIAS, ApiError
 from .detect import System
 from .jobs import Job, JobFailed, Jobs
-from .proc import clean_env, run
+from .proc import clean_env, kill_group, run
 from .profiles import MODES, Catalog, Profile
 from .state import Store
 
@@ -640,15 +639,7 @@ class Models:
     def _abort(self, job: Job, proc: subprocess.Popen[bytes], engine: str) -> None:
         """Stop run.sh and its download, whatever it was doing. Partial downloads stay, so the next one resumes."""
         self._stop_download(job, engine)
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            try:
-                os.killpg(proc.pid, sig)
-                proc.wait(timeout=5)
-                break
-            except ProcessLookupError:
-                break
-            except subprocess.TimeoutExpired:
-                continue
+        kill_group(proc)
         self._stop_download(job, engine)  # again: the engine may have been about to start it
 
     def _explain(self, job: Job, failure: str) -> JobFailed:

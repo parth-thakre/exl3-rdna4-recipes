@@ -4,16 +4,15 @@ state the code, then write ~400 tokens of Python. Reports prefill tok/s, decode 
 usage: context_bench.py LABEL DEPTH_K [DEPTH_K ...]   e.g. context_bench.py q4-64k 8 32 60
 appends JSON lines to logs/context_bench.jsonl. Server URL/key: see common.py.
 Exits 1 if a request fails or returns no text (that depth is logged with an "error" field)."""
-import json, os, random, sys, time, urllib.request
+import json, random, sys, time, urllib.request
 from tokenizers import Tokenizer
-from common import BASE_URL, TOKENIZER, append_jsonl, auth_headers, log_path
+from common import BASE_URL, FILLER_WORDS, TOKENIZER, append_jsonl, auth_headers, log_path
 
 URL = f"{BASE_URL}/chat/completions"
 HEADERS = auth_headers()
 tok = Tokenizer.from_file(TOKENIZER)
 OUT = log_path("context_bench.jsonl")
 label = sys.argv[1]
-WORDS = "the river city market old north stone bridge winter garden light road quiet harbor field tower".split()
 
 def build(depth_tokens, seed):
     rnd = random.Random(seed)
@@ -21,10 +20,10 @@ def build(depth_tokens, seed):
     ask = ("\n\nFirst line of your reply: the secret vault code from the document, nothing else. Then write a Python "
            "class implementing an LRU cache with get, put and delete using a dict and a doubly linked list, with "
            "type hints and docstrings.")
-    secs = [f"Section {i}: " + " ".join(rnd.choice(WORDS) for _ in range(20)) + "." for i in range(300)]
+    make_secs = lambda count: [f"Section {i}: " + " ".join(rnd.choice(FILLER_WORDS) for _ in range(20)) + "." for i in range(count)]
+    secs = make_secs(300)
     per_sec = len(tok.encode("\n".join(secs)).ids) / len(secs)
-    n = max(10, int(depth_tokens / per_sec))
-    secs = [f"Section {i}: " + " ".join(rnd.choice(WORDS) for _ in range(20)) + "." for i in range(n)]
+    secs = make_secs(max(10, int(depth_tokens / per_sec)))
     secs.insert(len(secs) // 2, f"Important note: the secret vault code is {code}.")
     text = "\n".join(secs) + ask
     return text, code, len(tok.encode(text).ids)

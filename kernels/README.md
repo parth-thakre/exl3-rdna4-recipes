@@ -20,7 +20,7 @@ Reproduces the HIP graph kernel-argument exhaustion bug. It updates one kernel n
 
 ## `attn_q4_*.hip` (hand-written gfx12 attention, unused)
 
-Split-decode paged attention over the 4-bit KV cache using `gfx12` WMMA. It computes `S^T = K * Q^T` so packed 4-bit words decode directly into `A` fragments and `P` feeds `O = P * V` in its native layout; only `V` passes through LDS for transposition. `attn_q4_hip.hip` is identical to `attn_q4_v3.hip` (the fastest variant), and `kernels/build.sh` compiles it into `libattn_q4.so`. `test_attn_hip.py` verifies it against Triton (max error `1.9e-6`) and times both.
+Split-decode paged attention over the 4-bit KV cache using `gfx12` WMMA. It computes `S^T = K * Q^T` so packed 4-bit words decode directly into `A` fragments and `P` feeds `O = P * V` in its native layout; only `V` passes through LDS for transposition. `attn_q4_hip.hip` is the v3 variant (the fastest), and `kernels/build.sh` compiles it into `libattn_q4.so`. `test_attn_hip.py` verifies it against Triton (max error `1.9e-6`) and times both.
 
 At 60k context depth with `q_len = 8`, per layer: Triton packed takes 600 us, Triton Q4W (what the recipe runs) takes 510 us, and this HIP kernel reaches 598 us at best.
 

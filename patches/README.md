@@ -64,7 +64,7 @@ Changes from open upstream PRs, reviewed three ways, fixed, tested and A/B bench
 
 Dropped after benchmarking: [#791](https://github.com/turboderp-org/exllamav3/pull/791) (batched MoE reconstruct above 128 rows by default on gfx12). It only changes two defaults, and on this stack 16k prefill got 0.6 to 1.2% slower on NemoChonk and Qwen4; `0018`'s native tiles already cover those rows. To try it: `EXL3_MOE_BATCH_RECON=1 EXL3_MOE_FUSED_ROWS=128`. Not pulled in: #798, #755, #788, #813, #816, #821, #836, `EXL3_DFLASH2_PIN_CONV`, and bernardolsp's `exl3-glimmer-512k`, `exl3-nemo-next`, `exl3-tree16-gfx12` and `exl3-rope-asymkv-gfx12` patches.
 
-All fixes from the independent adversarial reviews ([`notes/reviews.md`](../notes/reviews.md)) are folded into the first 28 commits.
+All fixes from the independent adversarial reviews are folded into the first 28 commits.
 
 ## Porting history
 
@@ -153,7 +153,7 @@ The patch contains the PR's two upstream commits (`eef016b` and `ffd18f5`) rebas
 
 Rebasing the first commit onto the batching series took one code adjustment. In `DFlash2Model.sample_from_state`, the batching series already slices state and logits to the path rows (and prunes them to `dflash2_rows` for short drafts), so the PR's sampled branch passes `path_state` and `logits` to `walk_sample` instead of slicing `state[:, 1:]` and `logits[:, 1:]` a second time. Two textual conflicts were resolved by keeping both sides: docs (our row-budget entry and the PR's two entries under `## Speculative decoding`) and generator draft parameters (our `dflash2_rows`, then the PR's sampling setup). All other changed lines match the upstream commit, and the second commit applied cleanly.
 
-Our review of the first commit caught four issues, all fixed by Rafa in the second commit (see the PR thread and [`notes/reviews.md`](../notes/reviews.md)):
+Our review of the first commit caught four issues, all fixed by Rafa in the second commit (see the PR thread):
 
 - Speculative verify skipped job-level token masks (`min_new_tokens`, banned-string continuations), letting a stop token end generation early.
 - `probs()` kept exactly `k` tokens on top-k ties, while the fused sampler keeps all tied tokens.

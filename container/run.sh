@@ -274,25 +274,34 @@ if ! "$CT" image inspect "$IMAGE" >/dev/null 2>&1; then
     image_pulled=true
     echo "older versions stay on disk (~17 GB each); see them with: $CT images $IMAGE_REPO"
 fi
+# Probe a feature inside $IMAGE; pull once if the local image lacks it, then re-check.
+image_has() {
+    local err rc=0
+    err=$("$CT" run --rm --entrypoint sh "$IMAGE" -c "$@" 2>&1 >/dev/null) || rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    # Exit 1 with no stderr means the image lacks the feature; any other exit (e.g. 125) is a runtime error
+    [ "$rc" -eq 1 ] && [ -z "$err" ] && return 1
+    die "failed to inspect $IMAGE with $CT (exit $rc): ${err:-no output}"
+}
+require_image_feature() {
+    local pull_msg=$1 die_msg=$2; shift 2
+    if ! image_has "$@"; then
+        if ! $image_pulled; then
+            echo "$pull_msg; pulling $IMAGE"
+            "$CT" pull "$IMAGE" || die "couldn't pull $IMAGE"
+        fi
+        image_has "$@" || die "$die_msg"
+    fi
+}
 if [ "$MODEL" = inkling ]; then
     # Images published before 2026-12-03 know only Qwen: they'd download and serve Qwen whatever MODEL says. Those
     # from 2026-12-03 serve Inkling with its MTP head and don't download the DFlash2 drafter. Pull once if the local
     # image is either.
-    has_inkling() {
-        local err rc=0
-        err=$("$CT" run --rm --entrypoint sh "$IMAGE" -c '[ -f "$1" ] && grep -q Inkling-2-Mini-DFlash2 "$1"' has_inkling \
-            /opt/recipe/container/config.inkling.yml 2>&1 >/dev/null) || rc=$?
-        [ "$rc" -eq 0 ] && return 0
-        [ "$rc" -eq 1 ] && [ -z "$err" ] && return 1
-        die "failed to inspect $IMAGE with $CT (exit $rc): ${err:-no output}"
-    }
-    if ! has_inkling; then
-        if ! $image_pulled; then
-            echo "the local image predates Inkling's DFlash2 drafter; pulling $IMAGE"
-            "$CT" pull "$IMAGE" || die "couldn't pull $IMAGE"
-        fi
-        has_inkling || die "$IMAGE has no Inkling DFlash2 support (container/config.inkling.yml); set IMAGE to a newer build"
-    fi
+    require_image_feature \
+        "the local image predates Inkling's DFlash2 drafter" \
+        "$IMAGE has no Inkling DFlash2 support (container/config.inkling.yml); set IMAGE to a newer build" \
+        '[ -f "$1" ] && grep -q Inkling-2-Mini-DFlash2 "$1"' has_inkling \
+        /opt/recipe/container/config.inkling.yml
     if [ ! -f "$MODELS/Inkling-2-Mini-EXL3-3.6bpw/.download-complete" ] ||
        [ ! -f "$MODELS/draft/Inkling-2-Mini-DFlash2-EXL3-8.0bpw/.download-complete" ]; then
         echo "downloading Inkling 2 Mini and its drafter into $MODELS (about 13.3 GB)"
@@ -304,35 +313,18 @@ elif [ "$MODEL" = qwen4 ]; then
     # the local image is missing or older than what this run asks for.
     need_1m_flags=false
     if [ "${CTX:-}" = 1m ] || [ "${CTX:-}" = 1M ] || [ -n "${VISION:-}" ]; then need_1m_flags=true; fi
-    has_qwen4() {
-        local check='[ -f "$1" ] && [ -f "$2" ] && grep -q "^  model_name: Qwen4-35B-A3B-EXL3-3.65bpw$" "$1" && grep -q "^  draft_model_name: Qwen4-35B-A3B-DFlash2-bf16$" "$1"'
-        $need_1m_flags && check="$check && [ -f \"\$3\" ] && grep -q 'CTX=1024k' \"\$3\" && grep -q 'VISION:-' \"\$3\""
-        local err rc=0
-        err=$("$CT" run --rm --entrypoint sh "$IMAGE" -c "$check" has_qwen4 \
-            /opt/recipe/container/config.qwen4.yml /opt/recipe/tabbyAPI/templates/qwen4-effort-aliases.jinja \
-            /opt/recipe/serve/run_tabby_qwen4.sh 2>&1 >/dev/null) || rc=$?
-        [ "$rc" -eq 0 ] && return 0
-        # Exit 1 with no stderr means the image lacks the feature; any other exit (e.g. 125) is a runtime error
-        [ "$rc" -eq 1 ] && [ -z "$err" ] && return 1
-        die "failed to inspect $IMAGE with $CT (exit $rc): ${err:-no output}"
-    }
-    if ! has_qwen4; then
-        if ! $image_pulled; then
-            if $need_1m_flags; then
-                echo "the local image predates Qwen4's CTX=1m / VISION support (or 3.65 bpw DFlash2 profile); pulling $IMAGE"
-            else
-                echo "the local image predates Qwen4-35B-A3B's 3.65 bpw DFlash2 profile; pulling $IMAGE"
-            fi
-            "$CT" pull "$IMAGE" || die "couldn't pull $IMAGE"
-        fi
-        if ! has_qwen4; then
-            if $need_1m_flags; then
-                die "$IMAGE lacks Qwen4 CTX=1m / VISION support (or 3.65 bpw DFlash2); set IMAGE to a newer build"
-            else
-                die "$IMAGE has no Qwen4 3.65 bpw DFlash2 support (container/config.qwen4.yml); set IMAGE to a newer build"
-            fi
-        fi
+    qwen4_check='[ -f "$1" ] && [ -f "$2" ] && grep -q "^  model_name: Qwen4-35B-A3B-EXL3-3.65bpw$" "$1" && grep -q "^  draft_model_name: Qwen4-35B-A3B-DFlash2-bf16$" "$1"'
+    if $need_1m_flags; then
+        qwen4_check="$qwen4_check && [ -f \"\$3\" ] && grep -q 'CTX=1024k' \"\$3\" && grep -q 'VISION:-' \"\$3\""
+        qwen4_pull="the local image predates Qwen4's CTX=1m / VISION support (or 3.65 bpw DFlash2 profile)"
+        qwen4_die="$IMAGE lacks Qwen4 CTX=1m / VISION support (or 3.65 bpw DFlash2); set IMAGE to a newer build"
+    else
+        qwen4_pull="the local image predates Qwen4-35B-A3B's 3.65 bpw DFlash2 profile"
+        qwen4_die="$IMAGE has no Qwen4 3.65 bpw DFlash2 support (container/config.qwen4.yml); set IMAGE to a newer build"
     fi
+    require_image_feature "$qwen4_pull" "$qwen4_die" "$qwen4_check" has_qwen4 \
+        /opt/recipe/container/config.qwen4.yml /opt/recipe/tabbyAPI/templates/qwen4-effort-aliases.jinja \
+        /opt/recipe/serve/run_tabby_qwen4.sh
     # The marker names the revision setup/download_models.sh qwen4 pins; another (or none) downloads again, and the
     # weights' config.json and the n-gram table must be there too. The drafter likewise (its pinned revision and
     # config.json), unless DRAFT=mtp or none.
@@ -373,24 +365,13 @@ elif [ "$MODEL" = glimmer ] || [ "$MODEL" = glimmer35 ]; then
     fi
     # A cached tag can support Glimmer but still download a deleted revision. Check the pin
     # only if we need a download, so a local image can still serve already verified weights.
-    has_glimmer() {
-        local err rc=0
-        err=$("$CT" run --rm --entrypoint sh "$IMAGE" -c '[ -f "$1" ] && [ -f "$2" ] &&
+    require_image_feature \
+        "the local image predates the required Muse-Glimmer-1.5 recipe" \
+        "$IMAGE lacks the required Muse-Glimmer-1.5 recipe; set IMAGE to a newer build" \
+        '[ -f "$1" ] && [ -f "$2" ] &&
             grep -q "^  draft_model_name: Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed$" "$1" &&
             { [ -z "$3" ] || grep -qF "$3" /opt/recipe/setup/download_models.sh; }' \
-            has_glimmer /opt/recipe/container/config.glimmer.yml /opt/recipe/serve/run_tabby_glimmer.sh "$required_rev" 2>&1 >/dev/null) || rc=$?
-        [ "$rc" -eq 0 ] && return 0
-        # Exit 1 with no stderr means the image lacks the feature; any other exit (e.g. 125) is a runtime error
-        [ "$rc" -eq 1 ] && [ -z "$err" ] && return 1
-        die "failed to inspect $IMAGE with $CT (exit $rc): ${err:-no output}"
-    }
-    if ! has_glimmer; then
-        if ! $image_pulled; then
-            echo "the local image predates the required Muse-Glimmer-1.5 recipe; pulling $IMAGE"
-            "$CT" pull "$IMAGE" || die "couldn't pull $IMAGE"
-        fi
-        has_glimmer || die "$IMAGE lacks the required Muse-Glimmer-1.5 recipe; set IMAGE to a newer build"
-    fi
+        has_glimmer /opt/recipe/container/config.glimmer.yml /opt/recipe/serve/run_tabby_glimmer.sh "$required_rev"
     if [ -n "$required_rev" ]; then
         dl_desc="Muse-Glimmer-1.5-30B $gl_bpw bpw and its drafter"
         if ! $need_gld; then
@@ -400,24 +381,13 @@ elif [ "$MODEL" = glimmer ] || [ "$MODEL" = glimmer35 ]; then
         download "$dl_target" || die "the model download failed (rerun to resume)"
     fi
 elif [ "$MODEL" = nemochonk ]; then
-    has_nemochonk() {
-        local err rc=0
-        err=$("$CT" run --rm --entrypoint sh "$IMAGE" -c \
-            '[ -f "$1" ] && [ -f "$2" ] && [ -f "$3" ] && grep -q "^  model_name: NemoChonk-Nano-95B-A7B-EXL3-SC2.60bpw$" "$1"' \
-            has_nemochonk /opt/recipe/container/config.nemochonk.yml \
-            /opt/recipe/tabbyAPI/templates/nemochonk-low-default.jinja \
-            /opt/recipe/serve/run_tabby_nemochonk.sh 2>&1 >/dev/null) || rc=$?
-        [ "$rc" -eq 0 ] && return 0
-        [ "$rc" -eq 1 ] && [ -z "$err" ] && return 1
-        die "failed to inspect $IMAGE with $CT (exit $rc): ${err:-no output}"
-    }
-    if ! has_nemochonk; then
-        if ! $image_pulled; then
-            echo "the local image predates NemoChonk-Nano-95B-A7B support; pulling $IMAGE"
-            "$CT" pull "$IMAGE" || die "couldn't pull $IMAGE"
-        fi
-        has_nemochonk || die "$IMAGE has no NemoChonk-Nano-95B-A7B support (container/config.nemochonk.yml); set IMAGE to a newer build"
-    fi
+    require_image_feature \
+        "the local image predates NemoChonk-Nano-95B-A7B support" \
+        "$IMAGE has no NemoChonk-Nano-95B-A7B support (container/config.nemochonk.yml); set IMAGE to a newer build" \
+        '[ -f "$1" ] && [ -f "$2" ] && [ -f "$3" ] && grep -q "^  model_name: NemoChonk-Nano-95B-A7B-EXL3-SC2.60bpw$" "$1"' \
+        has_nemochonk /opt/recipe/container/config.nemochonk.yml \
+        /opt/recipe/tabbyAPI/templates/nemochonk-low-default.jinja \
+        /opt/recipe/serve/run_tabby_nemochonk.sh
     nc=$MODELS/NemoChonk-Nano-95B-A7B-EXL3-SC2.60bpw
     if ! grep -qF turboderp/NemoChonk-Nano-95B-A7B-Preview-exl3@e92fe3db7ecb052d952d619c8f533dbe530f6a40 "$nc/.download-complete" 2>/dev/null ||
        [ ! -f "$nc/config.json" ]; then

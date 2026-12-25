@@ -255,6 +255,28 @@ class Agent(Adapter):
         shutil.rmtree(before["folder"], ignore_errors=True)
         self.save(context=context, vision=vision, sync_notice=None)
 
+    def _get(self, key: str) -> Any:
+        """None if it isn't set. The agent hides secrets."""
+        code, out, _ = self.ask([self.binary, "config", "get", key, "--json"])
+        try:
+            return json.loads(out) if code == 0 else None
+        except ValueError:
+            return None
+
+    def _executor_diff(self, key: str, want: dict[str, Any]) -> list[Change]:
+        now = self._get(key)
+        by_command = bool(now) and Path(str(dig(now, "command"))).name == "executor" and dig(now, "args") == ["mcp"]
+        # want has the address if this job connected it over HTTP. Our record only says so once it is known to work.
+        url = dig(now, "url")
+        ours = by_command or bool(url) and (bool(self.rec.get("executor")) or url == want.get("executor_url"))
+        if want["executor"] and (not now or ours and self._executor_moved(now)):
+            return [change(self.target, key, "connected" if now else None, self._executor_shown())]
+        if now and not ours and (want["executor"] or self.rec.get("executor")):
+            raise ApiError("conflict", f"{self.name} already has an MCP server of yours named executor. It won't be changed.")
+        if not want["executor"] and ours and self.rec.get("executor"):
+            return [change(self.target, key, "connected", None)]
+        return []
+
     def resize(self, job: Job, rec: dict[str, Any], context: int, vision: bool) -> None:
         """Change the size it has for our model, and check that it kept it. Leaves an agent alone that uses another now."""
         raise NotImplementedError
@@ -282,14 +304,6 @@ class Hermes(Agent):
             f"{tool} config set {shlex.join([key, value if isinstance(value, str) else json.dumps(value)])}" for key, value in settings
         )
 
-    def _get(self, key: str) -> Any:
-        """None if it isn't set. Hermes masks keys and tokens."""
-        code, out, _ = self.ask([self.binary, "config", "get", key, "--json"])
-        try:
-            return json.loads(out) if code == 0 else None
-        except ValueError:
-            return None
-
     def _set(self, job: Job, key: str, value: Any) -> None:
         text = value if isinstance(value, str) else json.dumps(value)
         self.must(job, [self.binary, "config", "set", key, text], f"Hermes refused {key}")
@@ -310,15 +324,6 @@ class Hermes(Agent):
     def _size(prefix: str, want: dict[str, Any]) -> list[tuple[str, Any]]:
         return [(f"{prefix}.supports_vision", want["vision"]), (f"{prefix}.context_length", want["context"])]
 
-    def _executor(self, now: Any, want: dict[str, Any]) -> str | None:
-        """How Executor is connected: ours, theirs or not at all."""
-        if not now:
-            return None
-        by_command = dig(now, "args") == ["mcp"] and Path(str(dig(now, "command"))).name == "executor"
-        # want has the address if this job connected it over HTTP. Our record only says so once it is known to work.
-        url = dig(now, "url")
-        return "ours" if by_command or (url and (self.rec.get("executor") or url == want.get("executor_url"))) else "theirs"
-
     def differences(self, want: dict[str, Any]) -> list[Change]:
         section = "model" if want["mode"] == "default" else "providers.exl3"
         now = self._get(section)
@@ -330,14 +335,7 @@ class Hermes(Agent):
                     rows.append(change(self.target, key, MASK if before else None, MASK))
             elif before != value:
                 rows.append(change(self.target, key, before, value))
-        executor = self._get("mcp_servers.executor")
-        state = self._executor(executor, want)
-        if want["executor"] and (state is None or state == "ours" and self._executor_moved(executor)):
-            rows.append(change(self.target, "mcp_servers.executor", "connected" if state else None, self._executor_shown()))
-        elif want["executor"] and state == "theirs" or not want["executor"] and state == "theirs" and self.rec.get("executor"):
-            raise ApiError("conflict", "Hermes already has an MCP server of yours named executor. It won't be changed.")
-        elif not want["executor"] and state == "ours" and self.rec.get("executor"):
-            rows.append(change(self.target, "mcp_servers.executor", "connected", None))
+        rows.extend(self._executor_diff("mcp_servers.executor", want))
         if want["search"] == "searxng":
             for target, key, value in (
                 (f"~/{self.folder}/.env", "SEARXNG_URL", self.apps.searxng.url), (self.target, "web.search_backend", "searxng"),
@@ -442,14 +440,6 @@ class OpenClaw(Agent):
         patch = json.dumps({"models": {"providers": {"exl3": provider}}}, separators=(",", ":"))
         return f"printf '%s\\n' {shlex.quote(patch)} | {tool} config patch --stdin"
 
-    def _get(self, path: str) -> Any:
-        """None if it isn't set. OpenClaw hides secrets."""
-        code, out, _ = self.ask([self.binary, "config", "get", path, "--json"])
-        try:
-            return json.loads(out) if code == 0 else None
-        except ValueError:
-            return None
-
     def _provider(self, now: Any, context: int, vision: bool) -> dict[str, Any]:
         models = [m for m in dig(now, "models") or [] if isinstance(m, dict)]
         mine = next((m for m in models if m.get("id") == MODEL_ALIAS), {})
@@ -500,16 +490,7 @@ class OpenClaw(Agent):
 
     def differences(self, want: dict[str, Any]) -> list[Change]:
         rows = self._patch(want)[1]
-        now = self._get("mcp.servers.executor")
-        by_command = Path(str(dig(now, "command"))).name == "executor" and dig(now, "args") == ["mcp"]
-        url = dig(now, "url")  # as in Hermes._executor
-        ours = by_command or bool(url) and (bool(self.rec.get("executor")) or url == want.get("executor_url"))
-        if want["executor"] and (not now or ours and self._executor_moved(now)):
-            rows.append(change(self.target, "mcp.servers.executor", "connected" if now else None, self._executor_shown()))
-        elif now and not ours and (want["executor"] or self.rec.get("executor")):
-            raise ApiError("conflict", "OpenClaw already has an MCP server of yours named executor. It won't be changed.")
-        elif not want["executor"] and ours and self.rec.get("executor"):
-            rows.append(change(self.target, "mcp.servers.executor", "connected", None))
+        rows.extend(self._executor_diff("mcp.servers.executor", want))
         return rows
 
     def apply(self, job: Job, want: dict[str, Any], keys: set[str]) -> None:

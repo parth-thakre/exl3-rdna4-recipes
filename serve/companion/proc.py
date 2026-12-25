@@ -100,12 +100,12 @@ def stream(
         code = 124
     finally:
         if proc.poll() is None:
-            _kill_group(proc)
+            kill_group(proc)
         proc.stdout.close()
     return code, "\n".join(lines)
 
 
-def _kill_group(proc: subprocess.Popen[bytes]) -> None:
+def kill_group(proc: subprocess.Popen[bytes]) -> None:
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(proc.pid, sig)

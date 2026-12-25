@@ -150,7 +150,7 @@ At **native 1M context**, Qwen4 holds **1,880 tok/s** prefill at `1,032k` (~9m 1
 | [Windows 11 (WSL2)](docs/wsl2.md) | `.wslconfig`, page file & WDDM budgets, Ubuntu 22.04/24.04 benchmarks |
 | [Container](container/README.md) · [Open WebUI](serve/open-webui.md) | Docker/Podman flags, storage, image builds, web chat |
 | [Troubleshooting](docs/troubleshooting.md) | Host ROCm packages, GPU hang triage (`./triage.sh`), startup fixes |
-| [Patches](patches/README.md) · [Measurements](notes/measurements.md) | 30-commit stack, methodology, [benchmarks](bench/README.md), [kernels](kernels/README.md), [log](notes/research-log.md), [reviews](notes/reviews.md) |
+| [Patches](patches/README.md) · [Measurements](notes/measurements.md) | 30-commit stack, methodology, [benchmarks](bench/README.md), [kernels](kernels/README.md) |
 
 <details><summary>Credits and licences</summary>
 
