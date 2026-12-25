@@ -1180,8 +1180,8 @@ def run_all_tests() -> None:
                     {"ts_ms": 1002, "status": 400, "error": None, "model": "m", "client": "c"},
                     {"ts_ms": 1003, "status": 200, "error": "client disconnected", "model": "m", "client": "c"},
                 ]
-                assert len(state.filter_requests(recs, status_filter="error")) == 2
-                assert len(state.filter_requests(recs, status_filter="ok")) == 2
+                assert state.filter_requests(recs, status_filter="ok") == recs[:2]
+                assert state.filter_requests(recs, status_filter="error") == recs[2:]
                 summary = state.build_summary_block(recs, [], None, "2026-01-01T00:00:00.000Z", None)
                 assert summary["errors"] == 2 and summary["by_model"]["m"]["errors"] == 2
                 # Token-weighted mean: (10*100 + 30*200) / 40 = 175.0 (not unweighted 150.0)

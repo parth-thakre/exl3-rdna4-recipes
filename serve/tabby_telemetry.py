@@ -524,7 +524,7 @@ def open_private(path: str, flags: int) -> io.TextIOWrapper:
     return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | flags, 0o600), "w", encoding="utf-8")
 
 
-def write_private(path: os.PathLike[str] | str, data: str | bytes, mode: int = 0o600) -> None:
+def write_private(path: os.PathLike[str] | str, data: str | bytes, mode: int = 0o600, *, fsync: bool = True) -> None:
     """Replace path atomically; created with mode 0600 (or custom mode) from the first byte."""
     p = os.fspath(path)
     parent = os.path.dirname(p) or "."
@@ -534,7 +534,8 @@ def write_private(path: os.PathLike[str] | str, data: str | bytes, mode: int = 0
         with os.fdopen(fd, "wb" if is_bytes else "w", **({} if is_bytes else {"encoding": "utf-8"})) as f:
             f.write(data)
             f.flush()
-            os.fsync(f.fileno())
+            if fsync:
+                os.fsync(f.fileno())
         if mode != 0o600:
             os.chmod(tmp, mode)
         os.replace(tmp, p)
@@ -874,7 +875,7 @@ class UsageTracker:
         if not self.session_file:
             return
         try:
-            write_private(self.session_file, json.dumps(self._saved))
+            write_private(self.session_file, json.dumps(self._saved), fsync=False)
         except OSError:
             pass
 

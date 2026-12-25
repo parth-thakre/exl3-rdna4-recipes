@@ -810,11 +810,11 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
             })
             return
 
-        self._start_sse()
         token_interval = 1.0 / self.state.tps
         gen_tokens = 0
         text_len = 0
         try:
+            self._start_sse()
             for tok in out_tokens:
                 self._send_sse({
                     "id": f"cmpl-{request_id}", "object": "text_completion", "created": int(time.time()),
@@ -924,7 +924,6 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
             return
 
         # Streaming SSE response (mirrors endpoints/OAI/utils/chat_completion.py:1064-1166)
-        self._start_sse()
         token_interval = 1.0 / self.state.tps
         role_sent = False
         gen_tokens = 0
@@ -963,6 +962,7 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
             self._send_sse(chunk)
 
         try:
+            self._start_sse()
             # 1. Reasoning deltas (never combined with content in the same SSE frame)
             for tok in reasoning_tokens:
                 emit_delta({"reasoning_content": tok})

@@ -210,8 +210,9 @@ class DetectTest(TempCase):
         got = list_folder(system, str(home), home)
         self.assertEqual([e["name"] for e in got["entries"]], ["apps", "Models"])
         self.assertEqual((got["path"], got["parent"], got["writable"], got["kind"]), (str(home), str(self.tmp), True, "ssd"))
-        with mock.patch("companion.detect.os.statvfs", return_value=SimpleNamespace(f_bavail=123_456, f_frsize=4096)):
-            self.assertEqual(system.folder(home)["free_gb"], round(123_456 * 4096 / 1e9, 1))
+        # 2_500_000 * 4096 = 10_240_000_000 bytes -> 10.2 GB decimal (vs 9.5 GiB binary)
+        with mock.patch("companion.detect.os.statvfs", return_value=SimpleNamespace(f_bavail=2_500_000, f_frsize=4096)):
+            self.assertEqual(system.folder(home)["free_gb"], 10.2)
         self.assertEqual(list_folder(system, None, home / "not/yet")["path"], str(home))
         self.assertIsNone(list_folder(system, "/", home)["parent"])
         for bad in ("relative", "/proc/1", "/sys", str(home / "x\0y")):
@@ -555,6 +556,21 @@ class StateTest(TempCase):
             write(self.tmp / "net/tcp6", table(*v6))
             self.assertEqual(controller.listener_is_ours(8097, self.tmp), ours, (v4, v6))
 
+    def wait_saved(self, folder: Path, job: Any, timeout: float = 5.0) -> dict[str, Any]:
+        """Wait until the worker finishes AND persists its terminal state JSON (avoiding tmp cleanup races)."""
+        path = folder / f"{job.id}.json"
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if job.finished and path.exists():
+                try:
+                    view = json.loads(path.read_text(encoding="utf-8"))
+                    if view.get("state") in ("succeeded", "failed", "cancelled"):
+                        return view
+                except (OSError, ValueError):
+                    pass
+            time.sleep(0.01)
+        self.fail(f"job {job.id} did not persist terminal state in {timeout}s")
+
     def test_a_job_that_cannot_be_set_up_blocks_nothing(self) -> None:
         jobs = Jobs(self.tmp / "jobs", lambda: [])
         for target in ("companion.jobs.Path.touch", "companion.jobs.Path.iterdir"):
@@ -564,10 +580,8 @@ class StateTest(TempCase):
         with mock.patch("companion.jobs.threading.Thread.start", side_effect=RuntimeError("can't start new thread")), self.assertRaises(RuntimeError):
             jobs.start("start_model", None, lambda job: None, ("start_model",), "Done")
         job = jobs.start("start_model", None, lambda job: None, ("start_model",), "Done")  # not "busy"
-        deadline = time.monotonic() + 5
-        while not job.finished and time.monotonic() < deadline:
-            time.sleep(0.01)
-        self.assertEqual(job.state, "succeeded")
+        view = self.wait_saved(self.tmp / "jobs", job)
+        self.assertEqual((job.state, view["state"]), ("succeeded", "succeeded"))
         self.assertEqual(stat.S_IMODE((self.tmp / f"jobs/{job.id}.log").stat().st_mode), 0o600)
 
     def test_secrets_stay_out_of_unexpected_errors(self) -> None:
@@ -577,10 +591,8 @@ class StateTest(TempCase):
             raise RuntimeError("refused my-own-secret-value")
 
         job = jobs.start("start_model", None, work, ("start_model",), "Done")
-        deadline = time.monotonic() + 5
-        while not (self.tmp / f"{job.id}.json").exists() or not job.finished:
-            self.assertLess(time.monotonic(), deadline)
-            time.sleep(0.01)
+        view = self.wait_saved(self.tmp, job)
+        self.assertEqual(view["error"]["message"], "refused <redacted>")
         self.assertEqual(job.view()["error"]["message"], "refused <redacted>")
         self.assertNotIn("my-own-secret", json.dumps(jobs.list()) + "\n".join(job.lines()))
 
@@ -1396,7 +1408,7 @@ class LauncherTest(TempCase):
         self.assertFalse([c for c in calls if re.search(rf"(--name|rm -f) {CONTAINER}( |$)", c)], calls)
 
     def test_qwen4_image_probe_pull_and_error(self) -> None:
-        """require_image_feature pulls once when the probe exits 1, and fails fast on runtime errors (e.g. exit 125)."""
+        """require_image_feature pulls once on probe exit 1, fails if still missing, and fails fast on exit 125."""
         fake = write(self.tmp / "podman", textwrap.dedent("""\
             #!/bin/bash
             here=$(dirname "$0"); echo "$*" >> "$here/calls"
@@ -1407,6 +1419,9 @@ class LauncherTest(TempCase):
                     if [ "$3" = "--entrypoint" ]; then
                         if [ -f "$here/runtime-err" ]; then
                             echo "Error: cannot start container" >&2; exit 125
+                        fi
+                        if [ -f "$here/always-missing" ]; then
+                            exit 1
                         fi
                         [ -f "$here/pulled" ] && exit 0 || exit 1
                     fi
@@ -1422,13 +1437,30 @@ class LauncherTest(TempCase):
         self.assertIn("pulling ", out)
         self.assertRegex(out, r"(?m)^downloaded: qwen4 is ready")
         calls = (self.tmp / "calls").read_text().splitlines()
-        probes = [c for c in calls if "--entrypoint sh" in c]
-        pulls = [c for c in calls if c.startswith("pull ")]
-        self.assertEqual((len(probes), len(pulls)), (2, 1), calls)
-        self.assertIn("has_qwen4 /opt/recipe/container/config.qwen4.yml", probes[0])
+        probe_idxs = [i for i, c in enumerate(calls) if "--entrypoint sh" in c]
+        pull_idxs = [i for i, c in enumerate(calls) if c.startswith("pull ")]
+        self.assertEqual((len(probe_idxs), len(pull_idxs)), (2, 1), calls)
+        self.assertTrue(probe_idxs[0] < pull_idxs[0] < probe_idxs[1], calls)
+        for idx in probe_idxs:
+            self.assertIn("has_qwen4 /opt/recipe/container/config.qwen4.yml", calls[idx])
+
+        # Still missing after pull: pulls once, re-probes, then fails with feature-missing error
+        (self.tmp / "calls").unlink()
+        (self.tmp / "pulled").unlink()
+        write(self.tmp / "always-missing", "1")
+        code, out, err = run(["bash", str(REPO / "container/run.sh"), "download"], timeout=20, env=env)
+        self.assertEqual(code, 1)
+        self.assertIn("pulling ", out)
+        self.assertIn("has no Qwen4 3.65 bpw DFlash2 support", err)
+        calls = (self.tmp / "calls").read_text().splitlines()
+        probe_idxs = [i for i, c in enumerate(calls) if "--entrypoint sh" in c]
+        pull_idxs = [i for i, c in enumerate(calls) if c.startswith("pull ")]
+        self.assertEqual((len(probe_idxs), len(pull_idxs)), (2, 1), calls)
+        self.assertTrue(probe_idxs[0] < pull_idxs[0] < probe_idxs[1], calls)
 
         # Runtime error (exit 125 with stderr) must fail immediately without pulling
         (self.tmp / "calls").unlink()
+        (self.tmp / "always-missing").unlink()
         write(self.tmp / "runtime-err", "1")
         code, out, err = run(["bash", str(REPO / "container/run.sh"), "download"], timeout=20, env=env)
         self.assertEqual(code, 1)

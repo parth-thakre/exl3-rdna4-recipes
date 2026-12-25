@@ -61,8 +61,8 @@ def wait_ready(
     raise RuntimeError(f"Server on 127.0.0.1:{port}{path} did not become ready within {timeout}s")
 
 
-def parse_sse_data_frames(raw: bytes) -> List[str]:
-    text = raw.decode("utf-8", errors="replace")
+def parse_sse_data_frames(raw: bytes, errors: str = "strict") -> List[str]:
+    text = raw.decode("utf-8", errors=errors)
     out: List[str] = []
     for block in re.split(r"\r?\n\r?\n", text):
         block = block.strip()
