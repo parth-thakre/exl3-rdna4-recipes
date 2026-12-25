@@ -1,7 +1,7 @@
 From e07a8caf2cf94f662fee9cccad3315639e3bb3ee Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 02:31:53 +0530
-Subject: [PATCH 13/30] Phase 0: harden CPU split ring, WideResidual, and DS3
+Subject: [PATCH 13/32] Phase 0: harden CPU split ring, WideResidual, and DS3
  routing (P0/P1 audit fixes)
 
 Fixes every P0 and P1 finding from the 1bec38bf..118c7d3c audit:

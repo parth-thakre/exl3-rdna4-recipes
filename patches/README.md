@@ -5,14 +5,14 @@ TabbyAPI needs no patch because it accepts ROCm GPUs natively since `2fd6cc7` (t
 
 | File | Applied by `setup/build_exllamav3.sh` | Contents |
 |---|---|---|
-| `exllamav3-rdna4.patch` | Always | Full combined diff: `git diff 62258151 11e306bf` (61 files). |
-| `features/*.patch` | No | Same changes split into 30 atomic commits for reading and review. |
+| `exllamav3-rdna4.patch` | Always | Full combined diff: `git diff 62258151 5775acb5` (77 files). |
+| `features/*.patch` | No | Same changes split into 32 atomic commits for reading and review. |
 | `previous/exllamav3-rdna4-603c31c4.patch` | Only if you select the `603c31c4` base (`setup/versions.sh`) | Unchanged 28-commit patch for the previous `603c31c4` (`v1.7.5`) base. |
 | `previous/exllamav3-rdna4-7c6c5b1f.patch` | Only if you select the `7c6c5b1f` base (`setup/versions.sh`) | Unchanged 6-commit patch for the older `7c6c5b1f` base. |
 | `previous/exllamav3-rdna4-0662fac.patch` | Only if you select the `0662fac` base (`setup/versions.sh`) | Unchanged patch for the older `0662fac` base. |
 | `previous/pr423-dflash2-rejection-sampling-0662fac.patch` | Only with `WITH_PR423=1` on the `0662fac` base | Open upstream PR #423 by Rafa ([@rafatxf](https://github.com/rafatxf)), including review fixes. |
 
-`feat/rdna4-public-62258151` (tip `11e306bf`) is our verified branch on `62258151`: the 28 rebased commits (`feat/rdna4-on-62258151`, tip `d3302a78`) plus two vetted picks. The combined patch is the validated artifact that `setup/build_exllamav3.sh` compiles. The 30 files in `features/` are `git format-patch` output from `62258151..11e306bf`; applying `exllamav3-rdna4.patch` with `git apply` or all 30 patches in order with `git am` on `62258151` yields the byte-identical tree (`8565ee60`).
+`feat/glimmer-tree16-qattn-gfx12` (tip `5775acb5`) is our verified branch on `62258151`: the 28 rebased commits (`feat/rdna4-on-62258151`, tip `d3302a78`), two vetted picks (`11e306bf`), and two clean-room MIT additions (`0031`–`0032`). The combined patch is the validated artifact that `setup/build_exllamav3.sh` compiles. The 32 files in `features/` are `git format-patch` output from `62258151..5775acb5`; applying `exllamav3-rdna4.patch` with `git apply` or all 32 patches in order with `git am` on `62258151` yields the byte-identical tree (`15b454cc`).
 
 ## Commit breakdown
 
@@ -61,6 +61,13 @@ Changes from open upstream PRs, reviewed three ways, fixed, tested and A/B bench
 
 - `0029` (`f5d0c393`, [#835](https://github.com/turboderp-org/exllamav3/pull/835) by lazm0): post-norm, residual add and next pre-norm in one launch (Muse-Glimmer, about 100 launches a pass). Bit-identical; `EXL3_SANDWICH_NORM=0` turns it off. Fixed: a missing barrier between the kernel's two reductions, NaN after an fp16 residual overflow, fp32 norm weights reaching a kernel that rejects them (they now stay unfused), missing shape / device / contiguity checks, and the early CPU MoE issue reading an unfinished residual. Off under tensor parallelism.
 - `0030` (`11e306bf`, from [#834](https://github.com/turboderp-org/exllamav3/pull/834) by lazm0): 32-bit funnel-shift unpack for 3 bpw. Bit-identical. As proposed it slowed the 1-row and 32-row kernels by 4 to 6%, so it is used only in the 8- and 16-row WMMA tiles, where it saves 4 to 5% per projection. The rest of #834 is not included.
+
+### Native gfx12 Q4/Q8 KV Flash-Decoding & DFlash-2 Tree-16 (`0031`–`0032`, 2026-12-25)
+
+Clean-room MIT implementations targeting Muse-Glimmer-1.5-30B (39 FP16 SWA + 13 Q4 global NoPE layers + DFlash-2) on RDNA4 (`gfx1201`), verified with 372 passing generator/Qwen4/parity/Tree-16/HIP tests and RX 9070 XT A/B benchmarks:
+
+- `0031` (`35f3d294`): native HIP `gfx12` wave32 WMMA split-decode kernel (`q_attn_kernels_rdna.cuh`, `q_attn_rdna.cu`) for packed Q4/Q8 paged KV caches (`head_dim=128`, `q_len=1..16`, `group_size<=16`, `page_size%64==0`, `compand_a==0.0`) with `+8`-half bank-conflict-free LDS padding (zero scratch spills across all 32 instantiations) and native ancestor tree-mask support in both `BC_Attention` (regime 3, frozen `Slot::used_hip` & `GP_attn_tree_mask`) and eager HIP/Triton paths. Default-on on `gfx12` (`EXL3_HIP_Q_ATTN=0` disables). Standalone: `2.04×` vs Triton Q4W at 245K `q16` (`777` vs `1,585 µs`), `6.41×` vs Triton Q8 (`795` vs `5,097 µs`). End-to-end Muse-Glimmer 245K decode: `-16.1%` to `-20.6%` round latency (`+31.1%` on `3.5 bpw`, `+37.3%` on `3.0 bpw`), `-8%` round latency at 120K, and `-1` to `-2%` at short context with `< 3 MiB` VRAM delta.
+- `0032` (`5775acb5`): clean-room DFlash-2 Tree-16 speculative decoding (`dflash2_selector_tree`, race-free `compact_kv_rows_batched`, `util/tree.py`, `generator.py`, `job.py`). Strict `__syncthreads()` bracketing, zero static raw scratch, exact serial visited-node stochastic sampling (0 RNG rewinds / 0 draw reuse for both seeded and unseeded sampling), deferred post-compaction page hashing, exception-safe tree-walk/compaction/draft-update rollback, exact EOS/stop-string/banned-string/page-state accounting, and strict single-sequence SWA+full-KV scope guard (`block_size == 16`). Opt-in via `EXL3_DFLASH2_TREE=1` (`EXL3_DFLASH2_TREE_MODE=bestfirst|spine10|spine11|spine8`, default `bestfirst`). End-to-end Muse-Glimmer (`+HIP + Tree-16 bestfirst` vs `62258151`+Q4W baseline): `3.0 bpw` prose `+34.1%`, 64K `+40.0%`, 120K `+28.0%`, 245K **`+75.4%`** (`107.80` vs `61.46 tok/s`); `3.5 bpw` code `+29.0%`, prose `+43.6%`, 64K `+17.9%`, 245K **`+61.4%`** (`113.38` vs `70.23 tok/s`), bit-exact vs `+HIP` across all 6 long-context runs with 100% needle recall and `+13 MiB` VRAM.
 
 Dropped after benchmarking: [#791](https://github.com/turboderp-org/exllamav3/pull/791) (batched MoE reconstruct above 128 rows by default on gfx12). It only changes two defaults, and on this stack 16k prefill got 0.6 to 1.2% slower on NemoChonk and Qwen4; `0018`'s native tiles already cover those rows. To try it: `EXL3_MOE_BATCH_RECON=1 EXL3_MOE_FUSED_ROWS=128`. Not pulled in: #798, #755, #788, #813, #816, #821, #836, `EXL3_DFLASH2_PIN_CONV`, and bernardolsp's `exl3-glimmer-512k`, `exl3-nemo-next`, `exl3-tree16-gfx12` and `exl3-rope-asymkv-gfx12` patches.
 
@@ -169,8 +176,8 @@ Enable it on the previous base with `WITH_PR423=1 setup/build_exllamav3.sh` (plu
 `setup/regen_patches.sh` generates the combined diff, per-commit files under `features/`, and mail patches from a local checkout carrying the work branch. The current files came from:
 
 ```bash
-setup/regen_patches.sh --repo "$WORK" 622581511f8c06dbf4392d07084910752101bb58 feat/rdna4-public-62258151
-setup/regen_patches.sh --features patches/features --repo "$WORK" 622581511f8c06dbf4392d07084910752101bb58 feat/rdna4-public-62258151
+setup/regen_patches.sh --repo "$WORK" 622581511f8c06dbf4392d07084910752101bb58 feat/glimmer-tree16-qattn-gfx12
+setup/regen_patches.sh --features patches/features --repo "$WORK" 622581511f8c06dbf4392d07084910752101bb58 feat/glimmer-tree16-qattn-gfx12
 ```
 
 After porting to a newer upstream commit, regenerate the patches and update `EXLLAMAV3_COMMIT` in `setup/versions.sh`.
