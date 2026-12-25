@@ -1,7 +1,7 @@
 From 37755ee888674fb094f06757678012bee8f64936 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 20:28:11 +0530
-Subject: [PATCH 35/38] ROCm MoE prefill: 128-row 2.5 bpw INT8 WMMA, raw banded
+Subject: [PATCH 35/42] ROCm MoE prefill: 128-row 2.5 bpw INT8 WMMA, raw banded
  fused streaming, aligned 256-row sub-jobs, and WMMA DS3 routing
 
 - Instantiate and wire exl3_moe_kernel_h2_n256_cb2_pipe_i8w (128-row INT8 WMMA

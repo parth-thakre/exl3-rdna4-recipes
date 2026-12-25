@@ -1,7 +1,7 @@
 From f402dac770549989310c99d9915abff43da99961 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 00:47:39 +0530
-Subject: [PATCH 04/38] GatedMLP: EXL3_BC_MLP_MAX_ROWS (up to 32 rows) and
+Subject: [PATCH 04/42] GatedMLP: EXL3_BC_MLP_MAX_ROWS (up to 32 rows) and
  output-dtype graph keying
 
 Allow BC_GatedMLP decode path up to EXL3_BC_MLP_MAX_ROWS (default 32, matching MAX_BSZN)

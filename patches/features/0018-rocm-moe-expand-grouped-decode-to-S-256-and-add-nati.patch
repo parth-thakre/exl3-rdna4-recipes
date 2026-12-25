@@ -1,7 +1,7 @@
 From e88682e5d1628600a461b033ca95bfe0a6146ba6 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 04:34:44 +0530
-Subject: [PATCH 18/38] rocm moe: expand grouped decode to S<=256 and add
+Subject: [PATCH 18/42] rocm moe: expand grouped decode to S<=256 and add
  native RDNA tiles to exl3_moe_coop
 
 1. Expand exl3_rocm_moe_decode / exl3_moe_dec_build_groups from S<=64 to S<=256

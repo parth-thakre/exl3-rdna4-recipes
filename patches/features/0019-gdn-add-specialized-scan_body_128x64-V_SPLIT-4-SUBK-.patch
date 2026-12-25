@@ -1,7 +1,7 @@
 From 58503f3b7b1d832fcc517428e4439a9ecd93ab7b Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 04:38:38 +0530
-Subject: [PATCH 19/38] gdn: add specialized scan_body_128x64 (V_SPLIT=4,
+Subject: [PATCH 19/42] gdn: add specialized scan_body_128x64 (V_SPLIT=4,
  SUBK=8) for GDP 128x64
 
 NemoChonk 32 GDP layers (Dk=128, Dv=64, Nv=24, P=3, fp16 state) previously

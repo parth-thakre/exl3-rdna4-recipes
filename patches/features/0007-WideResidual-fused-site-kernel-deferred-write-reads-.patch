@@ -1,7 +1,7 @@
 From 110cce9db0e317ec669e915298af5b6eab824208 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 23:20:52 +0530
-Subject: [PATCH 07/38] WideResidual: fused site kernel (deferred write + reads
+Subject: [PATCH 07/42] WideResidual: fused site kernel (deferred write + reads
  + RMSNorm in one launch)
 
 NemoChonk's 3-stream Wide Residual ran each site as a chain of small eager

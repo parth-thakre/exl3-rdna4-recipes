@@ -7,13 +7,13 @@
 # staging fix, PR #735 cancel remaining batch jobs on error, PR #787 user-only chat template inspector, PR #846
 # Hy4.1-flash DFly2-LC MTP, Exaone4 think tags, Windows/ROCm build fixes) on top of 62258151 (NemoChonk-Nano-95B-A7B,
 # DFlash2 host codebooks, QSA/DSA hot-token cache, ROCm/gfx1201 support).
-# Our patch is `git diff <commit> 3fc0c21b`: 38 atomic commits (pr/3-moe-prefill-a7c9ade2), combining the 5-commit
+# Our patch is `git diff <commit> 87e1fc06`: 42 atomic commits (pr/4-attn-gdp-a7c9ade2), combining the 5-commit
 # RDNA4 base (split-decode Q4W/tuning, gfx12 WMMA multi-row GEMV including half-integer 1.5/2.5/3.5 bpw, 32-row
 # GatedMLP, GPU-owner tests) with 23 RDNA4 + Zen 5 AVX-512 performance and hardening commits (shortcut CPU-split
 # early issue, fused WideResidual site/collect+RMSNorm, fused DS3 routing, 128x64 GDP direct scan, wave32 coop MoE,
 # single-launch fused-had GEMV, AVX-512 VBMI wide MoE + NT StagePool + act=6 streamed prefill, heterogeneous split
 # balancing, NemoChonk DFlash2 block_readout/no_rope support, and full Phase 0/5 safety hardening) and 2 vetted
-# upstream picks (fused sandwich norms, 3 bpw unpack), moving expert cache/checkpoint staging, and RDNA4 MoE prefill + DPP Hadamard + act6 + malloc_trim; see patches/README.md.
+# upstream picks (fused sandwich norms, 3 bpw unpack), moving expert cache/checkpoint staging, RDNA4 MoE prefill/DPP Hadamard, and QSA/DSA/GDP prefill optimizations; see patches/README.md.
 # Previous bases are still available:
 #   EXLLAMAV3_COMMIT=622581511f8c06dbf4392d07084910752101bb58 EXLLAMAV3_PATCH=patches/previous/exllamav3-rdna4-62258151.patch
 #   EXLLAMAV3_COMMIT=603c31c4bc6c209b9893dbdfcbaebba8753c3807 EXLLAMAV3_PATCH=patches/previous/exllamav3-rdna4-603c31c4.patch

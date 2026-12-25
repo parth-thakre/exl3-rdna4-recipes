@@ -1,0 +1,267 @@
+From 87e1fc06e08139fb7b0495b8b0c4741da6dea2ea Mon Sep 17 00:00:00 2001
+From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 20:29:46 +0530
+Subject: [PATCH 42/42] Gated DeltaProduct prefill: compute last Householder
+ step output only (gdp_scan)
+
+Keep one query per token and evaluate only the last Householder step's output
+in gdp_scan.py instead of scanning and storing zero-query intermediate steps.
+Bit-exact with one-third the query memory (EXL3_GDP_LAST_STEP=0 restores full scan).
+---
+ exllamav3/modules/gated_delta_net.py          |   5 +-
+ .../modules/gated_delta_net_fn/conv1d.py      |   9 +-
+ .../gated_delta_net_fn/gated_delta_rule.py    |  11 +-
+ .../modules/gated_delta_net_fn/gdp_scan.py    | 105 ++++++++++++++++++
+ tests/kernels/recurrent/test_gdp_scan.py      |  31 ++++++
+ 5 files changed, 155 insertions(+), 6 deletions(-)
+ create mode 100644 exllamav3/modules/gated_delta_net_fn/gdp_scan.py
+ create mode 100644 tests/kernels/recurrent/test_gdp_scan.py
+
+diff --git a/exllamav3/modules/gated_delta_net.py b/exllamav3/modules/gated_delta_net.py
+index 76a9b27a..c17afb9d 100644
+--- a/exllamav3/modules/gated_delta_net.py
++++ b/exllamav3/modules/gated_delta_net.py
+@@ -32,6 +32,8 @@ _gate_dtype = torch.float if os.environ.get("EXL3_GDN_GATE_FP32", "1") != "0" el
+ _conv_token_major = os.environ.get("EXL3_GDN_CONV_TOKEN_MAJOR", "1") != "0"
+ # Fuse conv1d(K=4)+SiLU with gdp_expand_qkv directly on separate (q, k, v) projections (no torch.cat / mixed_qkv)
+ _fuse_conv_expand = os.environ.get("EXL3_GDN_FUSE_CONV_EXPAND", "1") != "0"
++# Householder products (GDP): compute the scan's output for each token's last step only (gdp_scan.py). 0 = every step
++_gdp_last_step = os.environ.get("EXL3_GDP_LAST_STEP", "1") != "0"
+ # Prefill internal sub-chunk size (tokens across batch) for bounding projection/conv/norm scratch
+ # on large chunks (e.g. 32k -> 8x4k); 0 disables
+ _gdn_sub_chunk = int(os.environ.get("EXL3_PREFILL_SUB_CHUNK", "4096"))
+@@ -1727,6 +1729,7 @@ class GatedDeltaNet(Module):
+                     self.conv1d_weight_flat, self.conv1d_bias,
+                     self.num_k_heads, self.num_v_heads,
+                     self.k_head_dim, self.v_head_dim, P,
++                    q_per_token = _gdp_last_step,
+                 )
+                 del q_out, k_out, v_out
+                 mixed_qkv = None
+@@ -1877,7 +1880,7 @@ class GatedDeltaNet(Module):
+             qkv_tuple = qkv_tuple,
+         )
+         del mixed_qkv, qkv_tuple, beta, g
+-        if self.num_householder > 1:
++        if core_attn_out.shape[1] != seqlen:
+             core_attn_out = core_attn_out[:, self.num_householder - 1 :: self.num_householder].contiguous()
+ 
+         # Norm (gated_rms_norm accepts bf16 or fp32 gate directly)
+diff --git a/exllamav3/modules/gated_delta_net_fn/conv1d.py b/exllamav3/modules/gated_delta_net_fn/conv1d.py
+index ae58ce5a..3b8ec551 100644
+--- a/exllamav3/modules/gated_delta_net_fn/conv1d.py
++++ b/exllamav3/modules/gated_delta_net_fn/conv1d.py
+@@ -256,9 +256,11 @@ def causal_conv1d_gdp_expand_qkv(
+     k_head_dim: int,
+     v_head_dim: int,
+     num_householder: int,
++    q_per_token: bool = False,
+ ):
+     """Fused conv1d(K=4)+SiLU + gdp_expand_qkv reading separate contiguous (q, k, v) [B, S, dim]
+-    and writing contiguous (q_exp, k_exp, v_exp) bf16 without torch.cat or intermediate mixed_qkv."""
++    and writing contiguous (q_exp, k_exp, v_exp) bf16 without torch.cat or intermediate mixed_qkv.
++    q_per_token leaves out the zero queries of every token's first P - 1 steps: q_exp is [B, S, ...] (gdp_scan)."""
+     bsz, seq_len, k_dim = q.shape
+     P = num_householder
+     v_dim = num_v_heads * v_head_dim
+@@ -272,7 +274,8 @@ def causal_conv1d_gdp_expand_qkv(
+         update_state = True
+     state_size = conv_state.shape[-1]
+     T_exp = seq_len * P
+-    q_exp = torch.empty((bsz, T_exp, num_k_heads, k_head_dim), dtype = torch.bfloat16, device = q.device)
++    q_p = 1 if q_per_token else P
++    q_exp = torch.empty((bsz, seq_len * q_p, num_k_heads, k_head_dim), dtype = torch.bfloat16, device = q.device)
+     k_exp = torch.empty((bsz, T_exp, num_k_heads, k_head_dim), dtype = torch.bfloat16, device = q.device)
+     v_exp = torch.empty((bsz, T_exp, num_v_heads, v_head_dim), dtype = torch.bfloat16, device = q.device)
+     bias_arg = conv1d_bias if conv1d_bias is not None else conv1d_weight
+@@ -283,7 +286,7 @@ def causal_conv1d_gdp_expand_qkv(
+     with torch.cuda.device(q.device):
+         _causal_conv1d_gdp_q_k4_kernel[(bsz, triton.cdiv(k_dim, k_head_dim), n_s)](
+             q, conv_state, slots, conv1d_weight, bias_arg, q_exp,
+-            k_dim, fdim, seq_len, state_size, P, has_bias,
++            k_dim, fdim, seq_len, state_size, q_p, has_bias,
+             BLOCK_D = k_head_dim, BLOCK_S = block_s, num_warps = 4,
+         )
+         _causal_conv1d_gdp_kv_k4_kernel[(bsz, num_k_heads * P, n_s)](
+diff --git a/exllamav3/modules/gated_delta_net_fn/gated_delta_rule.py b/exllamav3/modules/gated_delta_net_fn/gated_delta_rule.py
+index 60f70b15..93aa8abd 100644
+--- a/exllamav3/modules/gated_delta_net_fn/gated_delta_rule.py
++++ b/exllamav3/modules/gated_delta_net_fn/gated_delta_rule.py
+@@ -153,7 +153,7 @@ def gated_delta_rule_fn(
+         params = {}
+ 
+     if qkv_tuple is not None:
+-        bsz, seqlen = qkv_tuple[0].shape[:2]
++        bsz, seqlen = qkv_tuple[2].shape[:2]
+         dev = qkv_tuple[0].device
+     else:
+         bsz, seqlen, _ = mixed_qkv.shape
+@@ -237,12 +237,19 @@ def gated_delta_rule_fn(
+             k = k.view(bsz, seqlen, -1, k_head_dim)
+             v = v.view(bsz, seqlen, -1, v_head_dim)
+ 
++        # One query per token against several steps (Householder products): only the last step's output is computed
++        steps = seqlen // q.shape[1]
++        if steps > 1:
++            from .gdp_scan import gdp_scan
++
+         # (Grouped attn supported in fla-core now)
+         rows_out, rows_in = chunked_rows()
+         core_attn_out = []
+         for i, (so, si) in enumerate(zip(rows_out, rows_in)):
+             state = recurrent_state[si, 0].float().unsqueeze(0) if recurrent_state is not None else None
+-            core_attn, new_state = _chunked_scan(
++            core_attn, new_state = gdp_scan(
++                q[i:i + 1], k[i:i + 1], v[i:i + 1], g[i:i + 1], beta[i:i + 1], state, steps, _scan_sub_range,
++            ) if steps > 1 else _chunked_scan(
+                 chunk_gated_delta_rule, q[i:i + 1], k[i:i + 1], v[i:i + 1], g[i:i + 1], beta[i:i + 1],
+                 state, save_state,
+             )
+diff --git a/exllamav3/modules/gated_delta_net_fn/gdp_scan.py b/exllamav3/modules/gated_delta_net_fn/gdp_scan.py
+new file mode 100644
+index 00000000..e0aaa954
+--- /dev/null
++++ b/exllamav3/modules/gated_delta_net_fn/gdp_scan.py
+@@ -0,0 +1,105 @@
++"""
++Prefill scan of Gated DeltaProduct layers (P Householder steps per token).
++
++The delta rule runs over seq * P steps, but a token's output is read only after its last step. Feeding it through
++chunk_gated_delta_rule computes, stores and then drops P - 1 of every P outputs, for queries that are zero. Here the
++queries stay one per token, and the output kernel works on the rows that are kept. The other kernels are fla's.
++"""
++from __future__ import annotations
++import torch
++import triton
++import triton.language as tl
++
++
++@triton.jit(do_not_specialize = ["T"])
++def _gdp_out_kernel(
++    q,      # (S, H, K), one per token
++    k,      # (T = S * P, H, K)
++    v,      # (T, HV, V)
++    h,      # (NT, HV, K, V) state at the start of every BT steps
++    g,      # (T, HV) fp32, summed within the chunk
++    o,      # (S, HV, V)
++    scale,
++    T,
++    H: tl.constexpr,
++    HV: tl.constexpr,
++    K: tl.constexpr,
++    V: tl.constexpr,
++    P: tl.constexpr,
++    BT: tl.constexpr,   # steps per chunk
++    BM: tl.constexpr,   # rows of the output tile, at least ceil(BT / P)
++    BK: tl.constexpr,
++    BV: tl.constexpr,
++):
++    """fla's chunk_fwd_kernel_o (MIT, see vendor/fla) for the steps s * P + P - 1 only"""
++    i_v, i_t, i_h = tl.program_id(0), tl.program_id(1).to(tl.int64), tl.program_id(2).to(tl.int64)
++    q += i_h // (HV // H) * K
++    k += i_h // (HV // H) * K
++    v += i_h * V
++    o += i_h * V
++    g += i_h
++    h += (i_t * HV + i_h) * K * V
++
++    o_t = i_t * BT + tl.arange(0, BT)
++    m_t = o_t < T
++    # The first token whose last step is in this chunk is floor(i_t * BT / P)
++    o_s = i_t * BT // P + tl.arange(0, BM)
++    o_r = o_s * P + P - 1
++    m_r = (o_r < (i_t + 1) * BT) & (o_r < T)
++    o_v = i_v * BV + tl.arange(0, BV)
++    m_v = o_v < V
++
++    b_o = tl.zeros([BM, BV], dtype = tl.float32)
++    b_A = tl.zeros([BM, BT], dtype = tl.float32)
++    for i_k in range(tl.cdiv(K, BK)):
++        o_k = i_k * BK + tl.arange(0, BK)
++        m_k = o_k < K
++        b_q = tl.load(q + o_s[:, None] * (H * K) + o_k[None, :], mask = m_r[:, None] & m_k[None, :], other = 0.0)
++        b_k = tl.load(k + o_k[:, None] + o_t[None, :] * (H * K), mask = m_k[:, None] & m_t[None, :], other = 0.0)
++        b_h = tl.load(h + o_k[:, None] * V + o_v[None, :], mask = m_k[:, None] & m_v[None, :], other = 0.0)
++        b_o += tl.dot(b_q, b_h)
++        b_A += tl.dot(b_q, b_k)
++
++    b_gr = tl.load(g + o_r * HV, mask = m_r, other = 0.0)
++    b_g = tl.load(g + o_t * HV, mask = m_t, other = 0.0)
++    b_o = b_o * tl.exp2(b_gr)[:, None]
++    b_A = b_A * tl.exp2(b_gr[:, None] - b_g[None, :])
++    b_A = tl.where((o_r[:, None] >= o_t[None, :]) & m_r[:, None] & m_t[None, :], b_A, 0)
++
++    b_v = tl.load(v + o_t[:, None] * (HV * V) + o_v[None, :], mask = m_t[:, None] & m_v[None, :], other = 0.0)
++    b_o = b_o * scale + tl.dot(b_A.to(b_v.dtype), b_v) * scale
++    tl.store(o + o_s[:, None] * (HV * V) + o_v[None, :], b_o.to(o.dtype.element_ty), mask = m_r[:, None] & m_v[None, :])
++
++
++CHUNK = 64
++
++
++def gdp_scan(q, k, v, g, beta, state, P: int, sub_range: int):
++    """
++    One batch row. q: (1, S, H, K) one query per token, k / v: (1, S * P, H, K) / (1, S * P, HV, V), g / beta:
++    (1, S * P, HV), state: (1, HV, K, V) fp32 or None. Returns the tokens' outputs (1, S, HV, V) in q's dtype and the
++    final state, what chunk_gated_delta_rule gives for the last step of every token. Sub-ranges of about sub_range steps
++    carry the state between them, as in _chunked_scan
++    """
++    from ...vendor.fla import RCP_LN2, l2norm_fwd, chunk_local_cumsum, chunk_gated_delta_rule_fwd_intra, chunk_gated_delta_rule_fwd_h
++    _, S, H, K = q.shape
++    T, HV, V = v.shape[1:]
++    assert T == S * P and -(-CHUNK // P) <= 32
++    unit = CHUNK * P        # whole chunks and whole tokens
++    step = max(unit, sub_range // unit * unit) if sub_range > 0 else T
++    out = torch.empty((1, S, HV, V), dtype = q.dtype, device = q.device)
++    for t0 in range(0, T, step):
++        t1 = min(t0 + step, T)
++        s0, s1 = t0 // P, t1 // P
++        qs, _ = l2norm_fwd(q[:, s0:s1], return_rstd = False)
++        ks, _ = l2norm_fwd(k[:, t0:t1], return_rstd = False)
++        gs = chunk_local_cumsum(g[:, t0:t1], chunk_size = CHUNK, scale = RCP_LN2)
++        w, u, _ = chunk_gated_delta_rule_fwd_intra(k = ks, v = v[:, t0:t1], g = gs, beta = beta[:, t0:t1], chunk_size = CHUNK)
++        h, v_new, state = chunk_gated_delta_rule_fwd_h(
++            k = ks, w = w, u = u, g = gs, initial_state = state, output_final_state = True, chunk_size = CHUNK)
++        _gdp_out_kernel[(triton.cdiv(V, 64), triton.cdiv(t1 - t0, CHUNK), HV)](
++            qs, ks, v_new, h, gs, out[:, s0:s1], K ** -0.5, t1 - t0,
++            H = H, HV = HV, K = K, V = V, P = P, BT = CHUNK, BM = 32, BK = 64, BV = 64,
++            num_warps = 4, num_stages = 2,
++        )
++    return out, state
+diff --git a/tests/kernels/recurrent/test_gdp_scan.py b/tests/kernels/recurrent/test_gdp_scan.py
+new file mode 100644
+index 00000000..1cd1757f
+--- /dev/null
++++ b/tests/kernels/recurrent/test_gdp_scan.py
+@@ -0,0 +1,31 @@
++"""gdp_scan (one query per token, output of its last Householder step only) against the full scan over every step"""
++import pytest
++import torch
++
++from exllamav3.modules.gated_delta_net_fn.gated_delta_rule import _chunked_scan
++from exllamav3.modules.gated_delta_net_fn.gdp_scan import gdp_scan
++from exllamav3.vendor.fla import chunk_gated_delta_rule
++
++DEV = "cuda:0"
++
++
++@pytest.mark.parametrize("S", [64, 65, 257, 1000, 4096])
++@pytest.mark.parametrize("P", [2, 3])
++@pytest.mark.parametrize("with_state", [False, True])
++@torch.inference_mode()
++def test_matches_full_scan(S, P, with_state):
++    H, HV, K, V, T = 8, 8, 128, 64, S * P
++    g = torch.Generator(DEV).manual_seed(S + P)
++    rnd = lambda *s: torch.randn(s, device = DEV, generator = g)
++    q, k, v = rnd(1, S, H, K).bfloat16(), rnd(1, T, H, K).bfloat16(), rnd(1, T, HV, V).bfloat16()
++    decay, beta = -rnd(1, T, HV).abs() * 0.05, torch.sigmoid(rnd(1, T, HV)).bfloat16()
++    state = rnd(1, HV, K, V) * 0.1 if with_state else None
++    q_all = torch.zeros((1, T, H, K), dtype = q.dtype, device = DEV)
++    q_all[:, P - 1 :: P] = q
++    ref, ref_state = _chunked_scan(chunk_gated_delta_rule, q_all, k, v, decay, beta, state, True)
++    out, out_state = gdp_scan(q, k, v, decay, beta, state, P, 2048)
++    ref = ref[:, P - 1 :: P].float()
++    assert torch.equal(out_state, ref_state)
++    err = (out.float() - ref).norm() / ref.norm()
++    print(f"S={S} P={P} exact={torch.equal(out.float(), ref)} err={err:.1e}")
++    assert err < 1e-3

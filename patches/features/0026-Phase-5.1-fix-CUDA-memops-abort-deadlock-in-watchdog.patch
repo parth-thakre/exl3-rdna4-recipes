@@ -1,7 +1,7 @@
 From 9c53c4b880ec53c8ada53f191d8ea9088b4e07c3 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 14:03:32 +0530
-Subject: [PATCH 26/38] Phase 5.1: fix CUDA memops abort deadlock in watchdog
+Subject: [PATCH 26/42] Phase 5.1: fix CUDA memops abort deadlock in watchdog
  and close P2 polish items
 
 - MoeCpuHost watchdog/poison/shutdown (moe_cpu_host.py): detect latched v_abort[0] in addition to worker death, monotonically advance flags past all in-flight ring seq/wseq values (seq + MOE_JOB_RING + 16, wseq + MOE_STAGE_RING + 16), keep re-publishing while poisoned until shutdown() so queued non-monotonic memop writes cannot re-block later memop waits, and stop/join watchdog before unregistering shm

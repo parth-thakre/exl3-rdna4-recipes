@@ -1,7 +1,7 @@
 From 1480b2da7e680230cae901a1284584263e5f94ca Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 05:44:11 +0530
-Subject: [PATCH 23/38] moe_cpu: fuse routed_latent_norm RMSNorm into CPU-split
+Subject: [PATCH 23/42] moe_cpu: fuse routed_latent_norm RMSNorm into CPU-split
  collect kernel
 
 ---
