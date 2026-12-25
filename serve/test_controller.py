@@ -210,6 +210,8 @@ class DetectTest(TempCase):
         got = list_folder(system, str(home), home)
         self.assertEqual([e["name"] for e in got["entries"]], ["apps", "Models"])
         self.assertEqual((got["path"], got["parent"], got["writable"], got["kind"]), (str(home), str(self.tmp), True, "ssd"))
+        with mock.patch("companion.detect.os.statvfs", return_value=SimpleNamespace(f_bavail=123_456, f_frsize=4096)):
+            self.assertEqual(system.folder(home)["free_gb"], round(123_456 * 4096 / 1e9, 1))
         self.assertEqual(list_folder(system, None, home / "not/yet")["path"], str(home))
         self.assertIsNone(list_folder(system, "/", home)["parent"])
         for bad in ("relative", "/proc/1", "/sys", str(home / "x\0y")):
@@ -689,9 +691,18 @@ class ServerCase(TempCase):
         self.machine = FakeMachine(self.tmp / "machine", held_mib=self.held_mib)
         self.models_dir = self.tmp / "models"
         self.models_dir.mkdir()
-        # Keep controller tests independent of host /tmp free space (e.g. small tmpfs);
-        # DetectTest tests real statvfs and test_what_is_refused_or_asked_first stubs low free space.
-        self.enterContext(mock.patch("companion.detect.os.statvfs", return_value=SimpleNamespace(f_bavail=500 * 1024**3 // 4096, f_frsize=4096)))
+        # Keep controller tests independent of host /tmp free space (e.g. small tmpfs) only for self.tmp;
+        # all other paths delegate to real os.statvfs, and DetectTest tests real statvfs + free_gb math.
+        real_statvfs = os.statvfs
+        tmp_root = self.tmp
+
+        def scoped_statvfs(path: os.PathLike[str] | str) -> Any:
+            p = Path(os.path.realpath(path))
+            if p == tmp_root or tmp_root in p.parents:
+                return SimpleNamespace(f_bavail=500 * 1024**3 // 4096, f_frsize=4096)
+            return real_statvfs(path)
+
+        self.enterContext(mock.patch("companion.detect.os.statvfs", side_effect=scoped_statvfs))
 
         self.tabby = MockServer("Qwen4-35B-A3B-EXL3-3.65bpw", 261888, None, 200.0, 20.0, None)
         self.tabby.container = self.bin / "container.json"
@@ -1383,6 +1394,49 @@ class LauncherTest(TempCase):
         self.assertTrue(any(re.search(rf"^run --rm --name exl3-rdna4-download {labels}.* download qwen$", c) for c in calls), calls)
         self.assertEqual(err, "")
         self.assertFalse([c for c in calls if re.search(rf"(--name|rm -f) {CONTAINER}( |$)", c)], calls)
+
+    def test_qwen4_image_probe_pull_and_error(self) -> None:
+        """require_image_feature pulls once when the probe exits 1, and fails fast on runtime errors (e.g. exit 125)."""
+        fake = write(self.tmp / "podman", textwrap.dedent("""\
+            #!/bin/bash
+            here=$(dirname "$0"); echo "$*" >> "$here/calls"
+            case $1 in
+                image) exit 0 ;;  # pretend image is already cached locally
+                pull) touch "$here/pulled"; exit 0 ;;
+                run)
+                    if [ "$3" = "--entrypoint" ]; then
+                        if [ -f "$here/runtime-err" ]; then
+                            echo "Error: cannot start container" >&2; exit 125
+                        fi
+                        [ -f "$here/pulled" ] && exit 0 || exit 1
+                    fi
+                    exit 0 ;;
+            esac
+            """), 0o755)
+        env = {
+            "PATH": f"{fake.parent}:/usr/bin:/bin", "HOME": str(self.tmp), "CT": "podman",
+            "MODEL": "qwen4", "MODELS": str(self.tmp / "m"), "NO_TRIAGE": "1",
+        }
+        code, out, err = run(["bash", str(REPO / "container/run.sh"), "download"], timeout=20, env=env)
+        self.assertEqual(code, 0, err)
+        self.assertIn("pulling ", out)
+        self.assertRegex(out, r"(?m)^downloaded: qwen4 is ready")
+        calls = (self.tmp / "calls").read_text().splitlines()
+        probes = [c for c in calls if "--entrypoint sh" in c]
+        pulls = [c for c in calls if c.startswith("pull ")]
+        self.assertEqual((len(probes), len(pulls)), (2, 1), calls)
+        self.assertIn("has_qwen4 /opt/recipe/container/config.qwen4.yml", probes[0])
+
+        # Runtime error (exit 125 with stderr) must fail immediately without pulling
+        (self.tmp / "calls").unlink()
+        write(self.tmp / "runtime-err", "1")
+        code, out, err = run(["bash", str(REPO / "container/run.sh"), "download"], timeout=20, env=env)
+        self.assertEqual(code, 1)
+        self.assertIn("failed to inspect", err)
+        self.assertIn("exit 125", err)
+        self.assertIn("Error: cannot start container", err)
+        calls = (self.tmp / "calls").read_text().splitlines()
+        self.assertEqual([c for c in calls if c.startswith("pull ")], [], calls)
 
 
 if __name__ == "__main__":

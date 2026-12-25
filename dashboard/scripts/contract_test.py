@@ -10,16 +10,19 @@ usage + timings fields, and incremental tool_calls streaming.
 
 from __future__ import annotations
 
-import http.client
 import json
-import re
 import os
-import socket
-import subprocess
 import sys
-import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import List
 
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(REPO_ROOT, "serve"))
+from test_helpers import (  # noqa: E402
+    find_free_port,
+    http_req as request_raw,
+    parse_sse_data_frames as parse_sse_frames,
+    running_proc,
+)
 
 MOCK_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mock_tabby.py")
 TEST_API_KEY = "test-tabby-key-contract-1234"
@@ -29,66 +32,6 @@ TEST_ALT_MODEL = "Inkling-2-Mini-EXL3-3.6bpw"
 TEST_DRAFT = "Qwen4-35B-A3B-DFlash2-bf16"
 TEST_ALT_DRAFT = "Inkling-2-Mini-DFlash2-EXL3-8.0bpw"
 TEST_MAX_SEQ = 261888
-
-
-def find_free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
-
-
-def wait_for_health(port: int, timeout: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=1.0)
-            conn.request("GET", "/health")
-            resp = conn.getresponse()
-            resp.read()
-            conn.close()
-            if resp.status == 200:
-                return
-        except OSError:
-            time.sleep(0.05)
-    raise RuntimeError(f"mock_tabby.py did not become healthy on port {port} within {timeout}s")
-
-
-def request_raw(
-    port: int,
-    method: str,
-    path: str,
-    headers: Optional[Dict[str, str]] = None,
-    body: Optional[Dict[str, Any]] = None,
-) -> Tuple[int, Dict[str, str], bytes]:
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15.0)
-    hdrs = dict(headers or {})
-    payload = None
-    if body is not None:
-        payload = json.dumps(body).encode("utf-8")
-        hdrs.setdefault("Content-Type", "application/json")
-    conn.request(method, path, body=payload, headers=hdrs)
-    resp = conn.getresponse()
-    raw = resp.read()
-    resp_headers = {k.lower(): v for k, v in resp.getheaders()}
-    status = resp.status
-    conn.close()
-    return status, resp_headers, raw
-
-
-def parse_sse_frames(raw: bytes) -> List[str]:
-    text = raw.decode("utf-8")
-    events: List[str] = []
-    for block in re.split(r"\r?\n\r?\n", text):
-        block = block.strip()
-        if not block:
-            continue
-        data_lines = []
-        for line in block.splitlines():
-            if line.startswith("data:"):
-                data_lines.append(line[5:].lstrip(" "))
-        if data_lines:
-            events.append("\n".join(data_lines))
-    return events
 
 
 def run_tests(port: int) -> None:
@@ -574,18 +517,9 @@ def main() -> int:
         "--draft-model",
         TEST_DRAFT,
     ]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    try:
-        wait_for_health(port)
+    with running_proc(cmd, ready_port=port, ready_path="/health", ready_timeout=5.0):
         run_tests(port)
-        return 0
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+    return 0
 
 
 if __name__ == "__main__":

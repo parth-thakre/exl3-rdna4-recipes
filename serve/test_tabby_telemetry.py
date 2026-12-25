@@ -59,6 +59,13 @@ SERVE_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(SERVE_DIR)
 sys.path.insert(0, SERVE_DIR)
 import tabby_telemetry as tt  # noqa: E402
+from test_helpers import (  # noqa: E402
+    find_free_port,
+    http_req,
+    parse_sse_data_frames,
+    running_proc,
+    serve_http,
+)
 
 TELEMETRY_SCRIPT = os.path.join(SERVE_DIR, "tabby_telemetry.py")
 MOCK_SCRIPT = os.path.join(REPO_ROOT, "dashboard", "scripts", "mock_tabby.py")
@@ -73,61 +80,6 @@ PROM_METRIC_LINE_RE = re.compile(
     r'^[a-zA-Z_:][a-zA-Z0-9_:]*(\{[a-zA-Z_][a-zA-Z0-9_]*="([^"\\]|\\.)*"'
     r'(,[a-zA-Z_][a-zA-Z0-9_]*="([^"\\]|\\.)*")*\})?\s+[-+]?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$'
 )
-
-
-def find_free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
-
-
-def http_req(
-    port: int,
-    method: str,
-    path: str,
-    headers: Optional[Dict[str, str]] = None,
-    body: Optional[Dict[str, Any]] = None,
-    timeout: float = 15.0,
-) -> Tuple[int, Dict[str, str], bytes]:
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
-    hdrs = dict(headers or {})
-    payload = None
-    if body is not None:
-        payload = json.dumps(body).encode("utf-8")
-        hdrs.setdefault("Content-Type", "application/json")
-    try:
-        conn.request(method, path, body=payload, headers=hdrs)
-        resp = conn.getresponse()
-        raw = resp.read()
-        resp_hdrs = {k.lower(): v for k, v in resp.getheaders()}
-        return resp.status, resp_hdrs, raw
-    finally:
-        conn.close()
-
-
-def wait_ready(port: int, path: str = "/health", headers: Optional[Dict[str, str]] = None, timeout: float = 6.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            st, _, _ = http_req(port, "GET", path, headers=headers, timeout=1.0)
-            if st == 200:
-                return
-        except OSError:
-            time.sleep(0.05)
-    raise RuntimeError(f"Server on 127.0.0.1:{port}{path} did not become ready within {timeout}s")
-
-
-def parse_sse_data_frames(raw: bytes) -> List[str]:
-    text = raw.decode("utf-8", errors="replace")
-    out: List[str] = []
-    for block in re.split(r"\r?\n\r?\n", text):
-        block = block.strip()
-        if not block:
-            continue
-        data_lines = [line[5:].lstrip(" ") for line in block.splitlines() if line.startswith("data:")]
-        if data_lines:
-            out.append("\n".join(data_lines))
-    return out
 
 
 def extract_stream_text(frames: List[str]) -> Tuple[str, str, Optional[Dict[str, Any]]]:
@@ -147,15 +99,6 @@ def extract_stream_text(frames: List[str]) -> Tuple[str, str, Optional[Dict[str,
         if delta.get("content"):
             content.append(delta["content"])
     return "".join(reasoning), "".join(content), usage
-
-
-def stop_proc(proc: subprocess.Popen[str]) -> None:
-    proc.terminate()
-    try:
-        proc.wait(timeout=3)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
 
 
 def make_synthetic_drm_root(base_dir: str, vram_used_mib: int, vram_total_mib: int, junc_c: int, junc_crit_c: int) -> str:
@@ -211,54 +154,23 @@ def run_all_tests() -> None:
         proxy_port = find_free_port()
         log_dir = os.path.join(tmpdir, "state")
 
-        mock_proc = subprocess.Popen(
-            [
-                sys.executable,
-                MOCK_SCRIPT,
-                "--port",
-                str(mock_port),
-                "--api-key",
-                TEST_API_KEY,
-                "--admin-key",
-                TEST_ADMIN_KEY,
-                "--tps",
-                "120",
-                "--ttft-ms",
-                "30",
-                "--model-name",
-                TEST_MODEL,
-                "--draft-model",
-                TEST_DRAFT,
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        proxy_proc = subprocess.Popen(
-            [
-                sys.executable,
-                TELEMETRY_SCRIPT,
-                "--listen",
-                f"127.0.0.1:{proxy_port}",
-                "--upstream",
-                f"http://127.0.0.1:{mock_port}",
-                "--log-dir",
-                log_dir,
-                "--gpu-interval",
-                "0.2",
-                "--upstream-key",
-                TEST_API_KEY,
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-
+        mock_argv = [
+            sys.executable, MOCK_SCRIPT, "--port", str(mock_port),
+            "--api-key", TEST_API_KEY, "--admin-key", TEST_ADMIN_KEY,
+            "--tps", "120", "--ttft-ms", "30",
+            "--model-name", TEST_MODEL, "--draft-model", TEST_DRAFT,
+        ]
+        proxy_argv = [
+            sys.executable, TELEMETRY_SCRIPT,
+            "--listen", f"127.0.0.1:{proxy_port}",
+            "--upstream", f"http://127.0.0.1:{mock_port}",
+            "--log-dir", log_dir, "--gpu-interval", "0.2", "--upstream-key", TEST_API_KEY,
+        ]
         auth = {"Authorization": f"Bearer {TEST_API_KEY}"}
 
-        try:
-            wait_ready(mock_port, "/health")
-            wait_ready(proxy_port, "/api/status")
+        with running_proc(mock_argv, ready_port=mock_port, ready_path="/health"), running_proc(
+            proxy_argv, ready_port=proxy_port, ready_path="/api/status"
+        ):
 
             # 1. Streaming passthrough fidelity & incremental arrival (not buffered)
             def test_streaming_fidelity_and_incremental() -> None:
@@ -421,29 +333,16 @@ def run_all_tests() -> None:
                         self.end_headers()
                         self.wfile.write(body)
 
-                cap_port = find_free_port()
-                cap_srv = http.server.HTTPServer(("127.0.0.1", cap_port), CaptureHandler)
-                cap_t = threading.Thread(target=cap_srv.serve_forever, daemon=True)
-                cap_t.start()
-
                 cap_proxy_port = find_free_port()
-                cap_proxy = subprocess.Popen(
+                with serve_http(CaptureHandler) as cap_port, running_proc(
                     [
-                        sys.executable,
-                        TELEMETRY_SCRIPT,
-                        "--listen",
-                        f"127.0.0.1:{cap_proxy_port}",
-                        "--upstream",
-                        f"http://127.0.0.1:{cap_port}",
-                        "--log-dir",
-                        os.path.join(tmpdir, "cap-state"),
+                        sys.executable, TELEMETRY_SCRIPT,
+                        "--listen", f"127.0.0.1:{cap_proxy_port}",
+                        "--upstream", f"http://127.0.0.1:{cap_port}",
+                        "--log-dir", os.path.join(tmpdir, "cap-state"),
                     ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                )
-                try:
-                    wait_ready(cap_proxy_port, "/api/status")
+                    ready_port=cap_proxy_port, ready_path="/api/status",
+                ):
                     st, _, raw = http_req(
                         cap_proxy_port,
                         "GET",
@@ -456,10 +355,6 @@ def run_all_tests() -> None:
                     assert "x-run-id" not in seen_headers, f"X-Run-Id leaked upstream: {seen_headers}"
                     assert "x-tag" not in seen_headers, f"X-Tag leaked upstream: {seen_headers}"
                     assert seen_headers.get("x-api-key") == "keep-me"
-                finally:
-                    stop_proc(cap_proxy)
-                    cap_srv.shutdown()
-                    cap_srv.server_close()
 
                 # 6b. Attribution on completion requests against mock_tabby
                 body = {
@@ -902,41 +797,24 @@ def run_all_tests() -> None:
 
             check("Usage counters from /v1/status saved in gpu-*.jsonl", test_counters_on_disk)
 
-        finally:
-            stop_proc(proxy_proc)
-            stop_proc(mock_proc)
-
         # 16. Dead upstream (502) + /api/health warnings (dead upstream + synthetic low VRAM & hot junction) + --token
         def test_dead_upstream_health_warnings_and_token() -> None:
             dead_upstream_port = find_free_port()
             warn_proxy_port = find_free_port()
             syn_drm = make_synthetic_drm_root(tmpdir, vram_used_mib=16000, vram_total_mib=16304, junc_c=105, junc_crit_c=110)
 
-            env = os.environ.copy()
-            env["EXL3_DRM_ROOT"] = syn_drm
-            p = subprocess.Popen(
+            env = {**os.environ, "EXL3_DRM_ROOT": syn_drm}
+            with running_proc(
                 [
-                    sys.executable,
-                    TELEMETRY_SCRIPT,
-                    "--listen",
-                    f"127.0.0.1:{warn_proxy_port}",
-                    "--upstream",
-                    f"http://127.0.0.1:{dead_upstream_port}",
-                    "--log-dir",
-                    os.path.join(tmpdir, "warn-state"),
-                    "--gpu-interval",
-                    "0.2",
-                    "--token",
-                    TEST_TOKEN,
+                    sys.executable, TELEMETRY_SCRIPT,
+                    "--listen", f"127.0.0.1:{warn_proxy_port}",
+                    "--upstream", f"http://127.0.0.1:{dead_upstream_port}",
+                    "--log-dir", os.path.join(tmpdir, "warn-state"),
+                    "--gpu-interval", "0.2", "--token", TEST_TOKEN,
                 ],
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            try:
-                wait_ready(warn_proxy_port, "/api/status", headers={"X-Telemetry-Token": TEST_TOKEN})
-
+                env=env, ready_port=warn_proxy_port, ready_path="/api/status",
+                ready_headers={"X-Telemetry-Token": TEST_TOKEN},
+            ):
                 # Token enforcement
                 st_no, _, _ = http_req(warn_proxy_port, "GET", "/api/status")
                 assert st_no == 401
@@ -978,8 +856,6 @@ def run_all_tests() -> None:
                 assert any("upstream unreachable" in w for w in warns), f"missing upstream warning: {warns}"
                 assert any("VRAM free < 512 MiB" in w for w in warns), f"missing VRAM warning: {warns}"
                 assert any("junction temp within 10" in w for w in warns), f"missing temp warning: {warns}"
-            finally:
-                stop_proc(p)
 
         check("Dead upstream (502), --token enforcement, & /api/health warnings (VRAM + temp + upstream)", test_dead_upstream_health_warnings_and_token)
 
@@ -1003,38 +879,31 @@ def run_all_tests() -> None:
                     release.wait(10)
 
             release = threading.Event()
-            stall_port, stall_proxy_port = find_free_port(), find_free_port()
-            srv = http.server.ThreadingHTTPServer(("127.0.0.1", stall_port), StallHandler)
-            srv.daemon_threads = True
-            threading.Thread(target=srv.serve_forever, daemon=True).start()
-            p = subprocess.Popen(
-                [
-                    sys.executable, TELEMETRY_SCRIPT,
-                    "--listen", f"127.0.0.1:{stall_proxy_port}",
-                    "--upstream", f"http://127.0.0.1:{stall_port}",
-                    "--log-dir", os.path.join(tmpdir, "stall-state"),
-                    "--upstream-timeout", "0.5",
-                ],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            )
+            stall_proxy_port = find_free_port()
             try:
-                wait_ready(stall_proxy_port, "/api/status")
-                st, _, raw = http_req(
-                    stall_proxy_port, "POST", "/v1/chat/completions",
-                    body={"model": TEST_MODEL, "messages": [{"role": "user", "content": "stall"}]},
-                )
-                assert st == 502, st
-                assert "upstream read failed" in json.loads(raw)["error"]["message"]
-                _, _, raw = http_req(stall_proxy_port, "GET", "/metrics")
-                assert "exl3_concurrency 0\n" in raw.decode(), "request stayed in flight after the read failed"
-                _, _, raw = http_req(stall_proxy_port, "GET", "/api/logs?status=error")
-                recs = json.loads(raw)["requests"]
-                assert len(recs) == 1 and recs[0]["status"] == 502, recs
+                with serve_http(StallHandler, threaded=True) as stall_port, running_proc(
+                    [
+                        sys.executable, TELEMETRY_SCRIPT,
+                        "--listen", f"127.0.0.1:{stall_proxy_port}",
+                        "--upstream", f"http://127.0.0.1:{stall_port}",
+                        "--log-dir", os.path.join(tmpdir, "stall-state"),
+                        "--upstream-timeout", "0.5",
+                    ],
+                    ready_port=stall_proxy_port, ready_path="/api/status",
+                ):
+                    st, _, raw = http_req(
+                        stall_proxy_port, "POST", "/v1/chat/completions",
+                        body={"model": TEST_MODEL, "messages": [{"role": "user", "content": "stall"}]},
+                    )
+                    assert st == 502, st
+                    assert "upstream read failed" in json.loads(raw)["error"]["message"]
+                    _, _, raw = http_req(stall_proxy_port, "GET", "/metrics")
+                    assert "exl3_concurrency 0\n" in raw.decode(), "request stayed in flight after the read failed"
+                    _, _, raw = http_req(stall_proxy_port, "GET", "/api/logs?status=error")
+                    recs = json.loads(raw)["requests"]
+                    assert len(recs) == 1 and recs[0]["status"] == 502, recs
             finally:
                 release.set()
-                stop_proc(p)
-                srv.shutdown()
-                srv.server_close()
 
         check("Upstream stalling mid-body returns 502 & releases the in-flight request", test_stalled_upstream_releases_in_flight)
 
@@ -1160,13 +1029,12 @@ def run_all_tests() -> None:
             port = find_free_port()
             env = {**os.environ, "EXL3_TELEMETRY_TOKEN": TEST_TOKEN, "EXL3_DRM_ROOT": no_gpu}
             argv = [sys.executable, TELEMETRY_SCRIPT, "--log-dir", os.path.join(tmpdir, "env-token"), "--listen"]
-            p = subprocess.Popen([*argv, f"127.0.0.1:{port}"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
-            try:
-                wait_ready(port, "/api/status", headers={"X-Telemetry-Token": TEST_TOKEN})
+            with running_proc(
+                [*argv, f"127.0.0.1:{port}"], env=env,
+                ready_port=port, ready_path="/api/status", ready_headers={"X-Telemetry-Token": TEST_TOKEN},
+            ):
                 for headers in ({}, {"X-Telemetry-Token": "wrong"}, {"X-Telemetry-Token": "\xe9"}):
                     assert http_req(port, "GET", "/api/status", headers=headers)[0] == 401, headers
-            finally:
-                stop_proc(p)
             del env["EXL3_TELEMETRY_TOKEN"]
             for listen in ("0.0.0.0:0", "[::]:0", "192.168.1.5:0"):
                 res = subprocess.run([*argv, listen], env=env, capture_output=True, text=True, timeout=10)
@@ -1248,33 +1116,26 @@ def run_all_tests() -> None:
                         closed.append(isinstance(exc, ConnectionError))
                     self.close_connection = True
 
-            srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), SlowHandler)
-            srv.daemon_threads = True
-            threading.Thread(target=srv.serve_forever, daemon=True).start()
-            try:
-                with collector("hangup", srv.server_address[1]) as (state, port):
-                    for headers_first in (None, "application/json", "text/event-stream"):
-                        waiting, closed = threading.Event(), []
-                        body = json.dumps({"stream": headers_first == "text/event-stream", "headers_first": headers_first}).encode()
-                        s = socket.create_connection(("127.0.0.1", port), timeout=5.0)
-                        s.sendall(f"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
-                        assert waiting.wait(5.0)
-                        assert state.in_flight == 1
-                        s.close()
-                        deadline = time.monotonic() + 5.0
-                        while (state.in_flight or not closed) and time.monotonic() < deadline:
-                            time.sleep(0.01)
-                        assert closed == [True] and state.in_flight == 0, (headers_first, closed, state.in_flight)
-                        rec = state.req_ring[-1]
-                        want = 200 if headers_first == "text/event-stream" else 499
-                        assert (rec["error"], rec["status"]) == ("client disconnected", want), rec
+            with serve_http(SlowHandler, threaded=True) as slow_port, collector("hangup", slow_port) as (state, port):
+                for headers_first in (None, "application/json", "text/event-stream"):
+                    waiting, closed = threading.Event(), []
+                    body = json.dumps({"stream": headers_first == "text/event-stream", "headers_first": headers_first}).encode()
+                    s = socket.create_connection(("127.0.0.1", port), timeout=5.0)
+                    s.sendall(f"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+                    assert waiting.wait(5.0)
+                    assert state.in_flight == 1
+                    s.close()
                     deadline = time.monotonic() + 5.0
-                    while any(t.name == "hangup-watch" for t in threading.enumerate()) and time.monotonic() < deadline:
+                    while (state.in_flight or not closed) and time.monotonic() < deadline:
                         time.sleep(0.01)
-                    assert not any(t.name == "hangup-watch" for t in threading.enumerate())
-            finally:
-                srv.shutdown()
-                srv.server_close()
+                    assert closed == [True] and state.in_flight == 0, (headers_first, closed, state.in_flight)
+                    rec = state.req_ring[-1]
+                    want = 200 if headers_first == "text/event-stream" else 499
+                    assert (rec["error"], rec["status"]) == ("client disconnected", want), rec
+                deadline = time.monotonic() + 5.0
+                while any(t.name == "hangup-watch" for t in threading.enumerate()) and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                assert not any(t.name == "hangup-watch" for t in threading.enumerate())
 
         check("A client that hangs up early stops the upstream request too", test_hangup_before_the_answer)
 
@@ -1314,14 +1175,20 @@ def run_all_tests() -> None:
 
             with collector("err-class") as (state, _):
                 recs = [
-                    {"ts_ms": 1000, "status": 200, "error": None, "model": "m", "client": "c"},
-                    {"ts_ms": 1001, "status": 400, "error": None, "model": "m", "client": "c"},
-                    {"ts_ms": 1002, "status": 200, "error": "client disconnected", "model": "m", "client": "c"},
+                    {"ts_ms": 1000, "status": 200, "error": None, "model": "m", "client": "c", "run_id": "r1", "completion_tokens": 10, "decode_tps": 100.0},
+                    {"ts_ms": 1001, "status": 200, "error": None, "model": "m", "client": "c", "run_id": "r1", "completion_tokens": 30, "decode_tps": 200.0},
+                    {"ts_ms": 1002, "status": 400, "error": None, "model": "m", "client": "c"},
+                    {"ts_ms": 1003, "status": 200, "error": "client disconnected", "model": "m", "client": "c"},
                 ]
                 assert len(state.filter_requests(recs, status_filter="error")) == 2
-                assert len(state.filter_requests(recs, status_filter="ok")) == 1
+                assert len(state.filter_requests(recs, status_filter="ok")) == 2
                 summary = state.build_summary_block(recs, [], None, "2026-01-01T00:00:00.000Z", None)
                 assert summary["errors"] == 2 and summary["by_model"]["m"]["errors"] == 2
+                # Token-weighted mean: (10*100 + 30*200) / 40 = 175.0 (not unweighted 150.0)
+                assert summary["by_model"]["m"]["decode_tps_mean"] == 175.0, summary["by_model"]["m"]
+                assert summary["by_run"]["r1"]["decode_tps_mean"] == 175.0, summary["by_run"]["r1"]
+                for bucket in (summary["by_model"]["m"], summary["by_run"]["r1"]):
+                    assert "_w_num" not in bucket and "_w_den" not in bucket, bucket
 
         check("TPS precedence (timings > usage > fallback) & 4xx error classification", test_tps_precedence_and_4xx_error_classification)
 

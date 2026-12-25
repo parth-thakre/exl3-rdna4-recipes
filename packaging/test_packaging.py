@@ -19,7 +19,6 @@ import pty
 import re
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import tempfile
@@ -33,6 +32,8 @@ from unittest import mock
 
 PACKAGING = Path(__file__).resolve().parent
 REPO = PACKAGING.parent
+sys.path.insert(0, str(REPO / "serve"))
+from test_helpers import find_free_port as free_port  # noqa: E402
 COMMAND = PACKAGING / "exl3-companion"
 TRAY = PACKAGING / "tray/target/release/exl3-tray"
 VERSION = re.search(r'^VERSION = "(.+)"$', (REPO / "serve/tabby_telemetry.py").read_text(), re.M)[1]
@@ -75,12 +76,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
 http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 """
-
-
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def wait_for(check, what: str, timeout: float = 15.0) -> Any:

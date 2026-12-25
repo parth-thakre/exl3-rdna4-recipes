@@ -27,6 +27,7 @@ from typing import Any
 from unittest import mock
 
 from test_controller import ServerCase, TempCase, write
+from test_helpers import serve_http
 
 from companion import ApiError
 from companion.app_adapters import base, open_webui
@@ -1314,6 +1315,13 @@ class ConnectTest(AppCase):
         self.do("open-webui", "connect", {"url": self.theirs_url, "api_key": TheirWebUI.KEY, **extra})
         return self.app("open-webui")
 
+    def setup_all_agents(self) -> None:
+        self.last_ran()
+        self.fake("hermes", FAKE_HERMES)
+        self.fake("openclaw", FAKE_OPENCLAW)
+        write(self.home / ".openclaw/openclaw.json", OPENCLAW_CONFIG, 0o600)
+        self.link_webui()
+
     def assert_nothing_ran(self) -> None:
         self.assertEqual([c for c in self.calls("podman") if c[0] in ("run", "stop", "rm", "pull", "volume")], [])
 
@@ -1484,11 +1492,7 @@ class ConnectTest(AppCase):
         for action in ("install", "start", "stop"):
             self.refused("searxng", action)
 
-        self.last_ran()
-        self.fake("hermes", FAKE_HERMES)
-        self.fake("openclaw", FAKE_OPENCLAW)
-        write(self.home / ".openclaw/openclaw.json", OPENCLAW_CONFIG, 0o600)
-        self.link_webui()
+        self.setup_all_agents()
         for app_id in ("open-webui", "hermes", "openclaw"):
             self.assertNotIn("container", self.preview(app_id, search="searxng"), "nothing is installed")
             self.configure(app_id, search="searxng")
@@ -1538,11 +1542,7 @@ class ConnectTest(AppCase):
         url = f"{self.their_executor}/mcp"
         self.assertEqual(self.apps.executor.endpoint(), (url, self.THEIR_KEY))
 
-        self.last_ran()
-        self.fake("hermes", FAKE_HERMES)
-        self.fake("openclaw", FAKE_OPENCLAW)
-        write(self.home / ".openclaw/openclaw.json", OPENCLAW_CONFIG, 0o600)
-        self.link_webui()
+        self.setup_all_agents()
         for app_id in ("open-webui", "hermes", "openclaw"):
             self.assertNotIn(self.THEIR_KEY, json.dumps(self.preview(app_id, executor=True)))
             self.configure(app_id, executor=True)
@@ -1567,14 +1567,10 @@ class ConnectTest(AppCase):
         self.assertEqual(len(self.theirs.db["connectors"]), 1)
 
     def test_apps_move_to_the_connected_executor(self) -> None:
-        self.last_ran()
-        self.fake("hermes", FAKE_HERMES)
-        self.fake("openclaw", FAKE_OPENCLAW)
-        write(self.home / ".openclaw/openclaw.json", OPENCLAW_CONFIG, 0o600)
         self.fake("executor", FAKE_EXECUTOR)  # the user's, on this computer
         write(self.home / ".executor/v2/cli/keys.json", json.dumps({"apiKey": EXECUTOR_KEY}))
         self.flag("executor-up")
-        self.link_webui()
+        self.setup_all_agents()
         for app_id in ("open-webui", "hermes", "openclaw"):
             self.configure(app_id, executor=True)
         self.assertEqual(self.app("executor")["actions"], ["open", "connect"])
@@ -1692,7 +1688,6 @@ class ModelSwitchTest(AppCase):
 
 class HelpersTest(TempCase):
     def test_an_insecure_redirect_is_never_followed(self) -> None:
-        import threading
         import urllib.request
 
         asked: list[str] = []
@@ -1708,17 +1703,14 @@ class HelpersTest(TempCase):
             def log_message(self, *args: Any) -> None:
                 pass
 
-        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        url = f"http://127.0.0.1:{server.server_address[1]}/start"
-        with self.assertRaisesRegex(OSError, "insecure"):
-            urllib.request.build_opener(base.HttpsRedirects).open(url, timeout=5)
-        self.assertEqual(asked, ["/start"])
-        with self.assertRaisesRegex(OSError, "isn't secure"):
-            base.download(url)
-        self.assertEqual(asked, ["/start"])
+        with serve_http(Handler) as port:
+            url = f"http://127.0.0.1:{port}/start"
+            with self.assertRaisesRegex(OSError, "insecure"):
+                urllib.request.build_opener(base.HttpsRedirects).open(url, timeout=5)
+            self.assertEqual(asked, ["/start"])
+            with self.assertRaisesRegex(OSError, "isn't secure"):
+                base.download(url)
+            self.assertEqual(asked, ["/start"])
         ok = base.HttpsRedirects().redirect_request(urllib.request.Request("https://a.example/x"), None, 302, "", {}, "https://b.example/y")
         self.assertEqual(ok.full_url, "https://b.example/y")
 
