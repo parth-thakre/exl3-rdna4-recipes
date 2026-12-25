@@ -5,15 +5,15 @@ TabbyAPI needs no patch because it accepts ROCm GPUs natively since `2fd6cc7` (t
 
 | File | Applied by `setup/build_exllamav3.sh` | Contents |
 |---|---|---|
-| `exllamav3-rdna4.patch` | Always | Full combined diff: `git diff a7c9ade2 87e1fc06` (107 files). |
-| `features/*.patch` | No | Same changes split into 42 atomic commits for reading and review. |
+| `exllamav3-rdna4.patch` | Always | Full combined diff: `git diff a7c9ade2 d1953fbb` (109 files). |
+| `features/*.patch` | No | Same changes split into 43 atomic commits for reading and review. |
 | `previous/exllamav3-rdna4-62258151.patch` | Only if you select the `62258151` base (`setup/versions.sh`) | Unchanged 30-commit patch for the previous `62258151` (`v1.7.5+53`) base. |
 | `previous/exllamav3-rdna4-603c31c4.patch` | Only if you select the `603c31c4` base (`setup/versions.sh`) | Unchanged 28-commit patch for the previous `603c31c4` (`v1.7.5`) base. |
 | `previous/exllamav3-rdna4-7c6c5b1f.patch` | Only if you select the `7c6c5b1f` base (`setup/versions.sh`) | Unchanged 6-commit patch for the older `7c6c5b1f` base. |
 | `previous/exllamav3-rdna4-0662fac.patch` | Only if you select the `0662fac` base (`setup/versions.sh`) | Unchanged patch for the older `0662fac` base. |
 | `previous/pr423-dflash2-rejection-sampling-0662fac.patch` | Only with `WITH_PR423=1` on the `0662fac` base | Open upstream PR #423 by Rafa ([@rafatxf](https://github.com/rafatxf)), including review fixes. |
 
-`pr/4-attn-gdp-a7c9ade2` (tip `87e1fc06`) adds 4 commits for long-context QSA/DSA and Gated DeltaProduct prefill speedups (`0039`–`0042`) on top of `3fc0c21b`. The combined patch is the validated artifact that `setup/build_exllamav3.sh` compiles. The 42 files in `features/` are `git format-patch` output from `a7c9ade2..87e1fc06`; applying `exllamav3-rdna4.patch` with `git apply` or all 42 patches in order with `git am` on `a7c9ade2` yields the byte-identical tree (`00594cb3`).
+`pr/5-vision-stream-a7c9ade2` (tip `d1953fbb`) adds layer-streamed vision offload (`0043`, `EXL3_VISION_STREAM=auto`) on top of `87e1fc06`. The combined patch is the validated artifact that `setup/build_exllamav3.sh` compiles. The 43 files in `features/` are `git format-patch` output from `a7c9ade2..d1953fbb`; applying `exllamav3-rdna4.patch` with `git apply` or all 43 patches in order with `git am` on `a7c9ade2` yields the byte-identical tree (`b3b4976d`).
 
 ## Commit breakdown
 
@@ -87,6 +87,10 @@ All fixes from the independent adversarial reviews are folded into the first 28 
 - `0040` (`974461f9`): running-threshold `dsa_topk_filter` for tiled DSA/QSA selection (`EXL3_DSA_TOPK_FILTER=0` restores per-tile radix merges; same indices in the same order).
 - `0041` (`3e2a3583`): fused Triton `causal_conv1d_gdp_expand_qkv` (pure ExLlamaV3 + MIT FLA, bit-exact, removes `torch.cat` / `mixed_qkv`, `-132 MiB` VRAM, `2.39×` faster).
 - `0042` (`87e1fc06`): last-step-only Gated DeltaProduct scan (`gdp_scan.py`, bit-exact, `EXL3_GDP_LAST_STEP=0` restores full scan).
+
+### Layer-streamed vision offload (`0043`, `d1953fbb`)
+
+- `0043` (`d1953fbb`): layer-streamed vision offload (`EXL3_VISION_STREAM=auto|1|0` in `config.py`, `model.py`, `model_ls.py`, plus `tests/loader/test_vision_stream.py`). Keeps 0 MiB idle RAM/pinned RAM/VRAM and streams one vision module at a time onto GPU during `get_image_embeddings()`, auto-activating when `vision_offload` (`vision_pinned`) is paired with CPU-split/offloaded MoE or `EXL3_MOE_EXPERT_CACHE=1`.
 
 ## Porting history
 
@@ -193,8 +197,8 @@ Enable it on the previous base with `WITH_PR423=1 setup/build_exllamav3.sh` (plu
 `setup/regen_patches.sh` generates the combined diff, per-commit files under `features/`, and mail patches from a local checkout carrying the work branch. The current files came from:
 
 ```bash
-setup/regen_patches.sh --repo "$WORK" a7c9ade2940f58281d77a556699ccb3c1bfe8454 pr/4-attn-gdp-a7c9ade2
-setup/regen_patches.sh --features patches/features --repo "$WORK" a7c9ade2940f58281d77a556699ccb3c1bfe8454 pr/4-attn-gdp-a7c9ade2
+setup/regen_patches.sh --repo "$WORK" a7c9ade2940f58281d77a556699ccb3c1bfe8454 pr/5-vision-stream-a7c9ade2
+setup/regen_patches.sh --features patches/features --repo "$WORK" a7c9ade2940f58281d77a556699ccb3c1bfe8454 pr/5-vision-stream-a7c9ade2
 ```
 
 After porting to a newer upstream commit, regenerate the patches and update `EXLLAMAV3_COMMIT` in `setup/versions.sh`.

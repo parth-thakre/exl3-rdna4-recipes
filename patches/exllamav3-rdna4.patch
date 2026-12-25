@@ -11055,8 +11055,24 @@ index a4a57b6d..0f3208ce 100644
          seq = self.sequences[0]
          rc = self.generator.recurrent_cache
          for pi in range(target_pos // PAGE_SIZE - 1, -1, -1):
+diff --git a/exllamav3/model/config.py b/exllamav3/model/config.py
+index 325a02c3..f0db02ff 100644
+--- a/exllamav3/model/config.py
++++ b/exllamav3/model/config.py
+@@ -68,6 +68,11 @@ class InferParams:
+         # pinned host memory instead of VRAM, computing straight from a zero-copy device alias.
+         # Set before loading the vision component
+         self.vision_pinned = os.environ.get("EXL3_VISION_PINNED", "0") != "0"
++        # Layer-streamed vision offload ("auto", "1", "0"): keeps vision weights unloaded on disk
++        # (0 MiB idle RAM, 0 MiB pinned RAM, 0 MiB VRAM) and streams one vision module at a time
++        # onto the GPU only during image encoding. In "auto", activates when vision_pinned is on
++        # alongside CPU-offloaded MoE (or EXL3_MOE_EXPERT_CACHE=1) so vision fits on 32 GB hosts
++        self.vision_stream = os.environ.get("EXL3_VISION_STREAM", "auto").strip().lower()
+         # Stream an n-gram embedding table (PLE models, e.g. Qwen3.8-Flash-Next) from disk with
+         # per-forward row gathers instead of loading the whole table into system RAM (tens of
+         # GB). Set before loading the model
 diff --git a/exllamav3/model/model.py b/exllamav3/model/model.py
-index 08ab0d26..3b265a50 100644
+index 08ab0d26..8eda4174 100644
 --- a/exllamav3/model/model.py
 +++ b/exllamav3/model/model.py
 @@ -29,6 +29,7 @@ class Model(Model_TPMixin, Model_LSMixin):
@@ -11067,7 +11083,15 @@ index 08ab0d26..3b265a50 100644
          self.cache_weakrefs = {}
          self.recurrent_state_cls = None
          self.draft_verifier_params = {}
-@@ -529,6 +530,7 @@ class Model(Model_TPMixin, Model_LSMixin):
+@@ -519,6 +520,7 @@ class Model(Model_TPMixin, Model_LSMixin):
+ 
+ 
+     def unload(self):
++        self._vision_stream_device = None
+         if self.pipeline is not None:
+             self.pipeline.flush()
+         for module in self.modules:
+@@ -529,6 +531,7 @@ class Model(Model_TPMixin, Model_LSMixin):
          self.active_devices = []
          self.unload_tp()
          self.output_device = None
@@ -11075,20 +11099,97 @@ index 08ab0d26..3b265a50 100644
          # Attached caches lose their layer tensors with the modules that allocated them
          for ref in self.cache_weakrefs.values():
              cache = ref()
+@@ -728,7 +731,7 @@ class Model(Model_TPMixin, Model_LSMixin):
+             # Load to single device
+             if device is not None:
+                 self._load_single(progressbar, device, self.config, self.modules, verbose, attached)
+-                self.output_device = self.modules[-1].device
++                self.output_device = getattr(self, "_vision_stream_device", None) or self.modules[-1].device
+ 
+             # Use/reserve
+             else:
+@@ -792,7 +795,7 @@ class Model(Model_TPMixin, Model_LSMixin):
+                         attn_device,
+                         verifier_params.get("export_state_norm_keys"),
+                     )
+-                    self.output_device = self.modules[-1].device
++                    self.output_device = getattr(self, "_vision_stream_device", None) or self.modules[-1].device
+ 
+                 # Tensor-P load:
+                 else:
 diff --git a/exllamav3/model/model_ls.py b/exllamav3/model/model_ls.py
-index b585d0ef..4666ac19 100644
+index b585d0ef..a5a9edf6 100644
 --- a/exllamav3/model/model_ls.py
 +++ b/exllamav3/model/model_ls.py
-@@ -129,6 +129,8 @@ class Model_LSMixin(ABC):
+@@ -120,6 +120,29 @@ class Model_LSMixin(ABC):
+                     raise
+ 
+ 
++    def _use_vision_stream(self, config: Config) -> bool:
++        if getattr(self, "component", "text") != "vision":
++            return False
++        mode = str(getattr(config.infer_params, "vision_stream", "0")).strip().lower()
++        if mode in ("1", "true", "yes", "on"):
++            return True
++        if mode in ("0", "false", "no", "off", ""):
++            return False
++        if mode != "auto":
++            return False
++        # "auto": avoid locking 1-2 GiB of pinned host RAM for vision weights when vision_offload
++        # (vision_pinned) is paired with CPU-split/offloaded MoE or the moving expert cache
++        if not getattr(config.infer_params, "vision_pinned", False):
++            return False
++        ip = config.infer_params
++        return bool(
++            os.environ.get("EXL3_MOE_EXPERT_CACHE", "0") != "0" or
++            getattr(ip, "moe_cpu_split", 0) or
++            getattr(ip, "moe_cpu_offload", 0) or
++            getattr(ip, "moe_cpu_pinned_arena", False)
++        )
++
++
+     def _load_single(
+         self,
+         progressbar: bool,
+@@ -129,6 +152,15 @@ class Model_LSMixin(ABC):
          verbose: bool,
          attached_modules: dict[int, list] | None = None,
      ):
++        self._vision_stream_device = None
++        if self._use_vision_stream(config):
++            dev = torch.device(device)
++            self._vision_stream_device = dev
++            if verbose:
++                print(f" -- Vision layer-streaming enabled on {dev} (0 MiB idle RAM/VRAM)")
++            return
 +        from ..modules.block_sparse_mlp_cpu import plan_heterogeneous_cpu_split
 +        plan_heterogeneous_cpu_split(config, modules)
          pin = config.infer_params.vision_pinned and getattr(self, "component", "text") == "vision"
          with ProgressBar(f"Loading" if progressbar else None, len(modules)) as progress:
              for idx, module in enumerate(modules):
-@@ -297,12 +299,21 @@ class Model_LSMixin(ABC):
+@@ -182,6 +214,21 @@ class Model_LSMixin(ABC):
+         attn_device: torch.device | str | int | None = None,
+         export_state_norm_keys: set[str] | None = None,
+     ):
++        self._vision_stream_device = None
++        if self._use_vision_stream(config):
++            dev = torch.device(f"cuda:{active_devices[0]}") if active_devices else torch.device("cpu")
++            self._vision_stream_device = dev
++            self.active_devices = [dev.index] if dev.type == "cuda" and dev.index is not None else list(active_devices)
++            if verbose:
++                print(f" -- Vision layer-streaming enabled on {dev} (0 MiB idle RAM/VRAM)")
++            n = len(modules)
++            if callback_sync:
++                callback_sync(0, n)
++                callback_sync(n, n)
++            if generator:
++                yield 0, n
++                yield n, n
++            return
+         touched_devices = []
+         params = self.default_load_params(max_chunk_size)
+         completed = False
+@@ -297,12 +344,21 @@ class Model_LSMixin(ABC):
          # is closed when its remaining headroom no longer covers the largest one seen
          device_budget = {}
          max_transient = {}
@@ -11110,7 +11211,7 @@ index b585d0ef..4666ac19 100644
  
          # Modules the architecture pins to one device (caps["attn_device"]: attention layers that read
          # K/V pools and selections owned by earlier layers) load first, all on the attention device, and
-@@ -436,6 +447,11 @@ class Model_LSMixin(ABC):
+@@ -436,6 +492,11 @@ class Model_LSMixin(ABC):
                                  torch.cuda.reset_peak_memory_stats(load_device)
                                  alloc_before = torch.cuda.memory_allocated(load_device)
                                  in_bytes = dummy_state.untyped_storage().nbytes() if dummy_state.device == load_device else 0
@@ -11122,7 +11223,7 @@ index b585d0ef..4666ac19 100644
                                  statics_before = set(g_tensor_cache.cache)
                              dummy_state = module.prepare_for_device(dummy_state, params)
                              dummy_state = module.forward(dummy_state, params)
-@@ -489,6 +505,7 @@ class Model_LSMixin(ABC):
+@@ -489,6 +550,7 @@ class Model_LSMixin(ABC):
                                          params["export_states"].append(torch.empty_like(exported))
  
                                  max_transient[i] = max(max_transient.get(i, 0), transient)
@@ -11130,7 +11231,7 @@ index b585d0ef..4666ac19 100644
                                  # Models with mixed layer type and dramatically different transient memory requirements
                                  # per layer break the assumption that if layer n fits and subsequently layer n+1 also
                                  # fits, then layer n will continue to work even with the weights of layer n+1 loaded
-@@ -514,6 +531,8 @@ class Model_LSMixin(ABC):
+@@ -514,6 +576,8 @@ class Model_LSMixin(ABC):
                                          f"({max_transient[i] >> 20} MiB) plus the {autosplit_margin >> 20} MiB "
                                          f"margin (EXL3_AUTOSPLIT_MARGIN_MB)"
                                      )
@@ -11139,7 +11240,7 @@ index b585d0ef..4666ac19 100644
  
                          # Modules riding along on this device: loaded now, so the headroom check
                          # below sees them (they run no measuring forward of their own)
-@@ -616,6 +635,7 @@ class Model_LSMixin(ABC):
+@@ -616,6 +680,7 @@ class Model_LSMixin(ABC):
                            f"{torch.cuda.mem_get_info(i)[0] >> 20} MiB free after load")
  
          self.active_devices = active_devices
@@ -11147,7 +11248,7 @@ index b585d0ef..4666ac19 100644
  
          # Python will not run anything in an async function without at least one yield statement
          if 'yield' in locals():
-@@ -633,7 +653,7 @@ class Model_LSMixin(ABC):
+@@ -633,7 +698,7 @@ class Model_LSMixin(ABC):
  
      def run_section(self, x: torch.Tensor, params: dict, a: int, b: int, prefill: bool) -> torch.Tensor:
          """Run fwd_modules[a:b] of a prefill, or of a forward"""
@@ -11156,7 +11257,7 @@ index b585d0ef..4666ac19 100644
          mods = self.fwd_modules
          ctx = _LSDeviceContext()
          try:
-@@ -646,9 +666,7 @@ class Model_LSMixin(ABC):
+@@ -646,9 +711,7 @@ class Model_LSMixin(ABC):
                      x = module.prepare_for_device(x, params)
                      patched = "forward" in module.__dict__
                      if patched:
@@ -11167,7 +11268,7 @@ index b585d0ef..4666ac19 100644
                          if "hc_pending" in params:
                              hc_flush(params)
                      # Fold this block's MLP residual add into the next block's input norm (same section & device)
-@@ -660,9 +678,7 @@ class Model_LSMixin(ABC):
+@@ -660,9 +723,38 @@ class Model_LSMixin(ABC):
                      )
                      x = module.forward(x, params)
                  params.pop("resid_defer", None)
@@ -11175,10 +11276,41 @@ index b585d0ef..4666ac19 100644
 -                if pending is not None:
 -                    x += pending
 +                resid_flush(x, params)
++                return x
++
++            vs_dev = getattr(self, "_vision_stream_device", None)
++            if vs_dev is not None:
++                try:
++                    for i in range(a, b):
++                        module, instance, idx = mods[i]
++                        params["layer_instance"] = instance
++                        dev = torch.device("cpu") if module.caps.get("prefer_cpu") else vs_dev
++                        defer = module.can_defer_load()
++                        deferred_open = False
++                        try:
++                            with gc_paused():
++                                if defer:
++                                    self.config.stc.begin_deferred_load(arena = False)
++                                    deferred_open = True
++                                module.load(dev)
++                                if defer:
++                                    self.config.stc.end_deferred_load()
++                                    deferred_open = False
++                            ctx.enter(dev)
++                            x = module.prepare_for_device(x, params)
++                            x = module.forward(x, params)
++                        finally:
++                            if deferred_open:
++                                self.config.stc.abort_deferred_load()
++                            module.unload()
++                finally:
++                    self.config.stc.close()
++                    if vs_dev.type == "cuda":
++                        torch.cuda.empty_cache()
                  return x
  
              for i in range(a, b):
-@@ -674,9 +690,7 @@ class Model_LSMixin(ABC):
+@@ -674,9 +766,7 @@ class Model_LSMixin(ABC):
                  x = module.prepare_for_device(x, params)
                  patched = "forward" in module.__dict__
                  if patched:
@@ -11189,7 +11321,7 @@ index b585d0ef..4666ac19 100644
                      if "hc_pending" in params:
                          hc_flush(params)
                  # A block may leave its final residual add to the next block's input norm (same device)
-@@ -703,6 +717,8 @@ class Model_LSMixin(ABC):
+@@ -703,6 +793,8 @@ class Model_LSMixin(ABC):
          hc_flush(params)
          params.pop("_gr_export_next", None)
          del params["prefill"]
@@ -11198,7 +11330,7 @@ index b585d0ef..4666ac19 100644
          return None
  
  
-@@ -711,7 +727,10 @@ class Model_LSMixin(ABC):
+@@ -711,7 +803,10 @@ class Model_LSMixin(ABC):
          x: torch.Tensor,
          params: dict,
      ):
@@ -11210,7 +11342,7 @@ index b585d0ef..4666ac19 100644
              h.begin_pass()
          end = len(self.fwd_modules)
          if params.get("skip_lm_head"):
-@@ -723,8 +742,15 @@ class Model_LSMixin(ABC):
+@@ -723,8 +818,15 @@ class Model_LSMixin(ABC):
          hc_flush(params)
          params.pop("_gr_export_next", None)
          params.pop("resid_defer", None)
@@ -19699,6 +19831,178 @@ index 00000000..2d68bdaa
 +    torch.cuda.synchronize(device)
 +    assert torch.equal(cap_sel, ref_sel)
 +    assert torch.equal(cap_w, ref_w)
+diff --git a/tests/loader/test_vision_stream.py b/tests/loader/test_vision_stream.py
+new file mode 100644
+index 00000000..aeea099b
+--- /dev/null
++++ b/tests/loader/test_vision_stream.py
+@@ -0,0 +1,166 @@
++"""Unit tests for layer-streamed vision offload (EXL3_VISION_STREAM=auto|1|0)."""
++from __future__ import annotations
++
++from types import SimpleNamespace
++import pytest
++import torch
++
++from exllamav3.model.model_ls import Model_LSMixin
++
++
++class _FakeStc:
++    def __init__(self, fail_end: bool = False):
++        self.events: list[str] = []
++        self.fail_end = fail_end
++
++    def begin_deferred_load(self, arena: bool = True):
++        self.events.append(f"begin(arena={arena})")
++
++    def end_deferred_load(self):
++        self.events.append("end")
++        if self.fail_end:
++            raise RuntimeError("end_deferred_load boom")
++
++    def abort_deferred_load(self):
++        self.events.append("abort")
++
++    def close(self):
++        self.events.append("close")
++
++
++class _FakeModule:
++    def __init__(self, name: str, defer: bool = True, prefer_cpu: bool = False, fail_load: bool = False, fail_fwd: bool = False):
++        self.name = name
++        self._defer = defer
++        self.caps = {"prefer_cpu": prefer_cpu}
++        self.fail_load = fail_load
++        self.fail_fwd = fail_fwd
++        self.events: list[str] = []
++        self.device = None
++
++    def can_defer_load(self) -> bool:
++        return self._defer
++
++    def load(self, dev):
++        self.events.append(f"load({dev})")
++        if self.fail_load:
++            raise RuntimeError(f"{self.name} load failed")
++        self.device = dev
++
++    def prepare_for_device(self, x, params):
++        self.events.append("prep")
++        return x
++
++    def forward(self, x, params):
++        self.events.append("fwd")
++        if self.fail_fwd:
++            raise RuntimeError(f"{self.name} fwd failed")
++        return x + 1
++
++    def unload(self):
++        self.events.append("unload")
++        self.device = None
++
++
++class _FakeVisionModel(Model_LSMixin):
++    def __init__(self, component: str = "vision", infer_params=None, modules=None, stc=None):
++        self.component = component
++        self.config = SimpleNamespace(infer_params=infer_params or SimpleNamespace(), stc=stc or _FakeStc())
++        self.modules = modules or []
++        self.loaded_tp = False
++        self.active_devices = []
++        self._vision_stream_device = None
++        self.fwd_modules = [(m, 0, i) for i, m in enumerate(self.modules)]
++
++    def get_layer_instances(self):
++        return []
++
++
++def _ip(**kw):
++    defaults = dict(
++        vision_stream="auto",
++        vision_pinned=False,
++        moe_cpu_split=0,
++        moe_cpu_offload=0,
++        moe_cpu_pinned_arena=False,
++    )
++    defaults.update(kw)
++    return SimpleNamespace(**defaults)
++
++
++def test_use_vision_stream_modes(monkeypatch):
++    monkeypatch.delenv("EXL3_MOE_EXPERT_CACHE", raising=False)
++    m_vis = _FakeVisionModel("vision")
++    m_txt = _FakeVisionModel("text")
++
++    # Never activates for non-vision components
++    assert not m_txt._use_vision_stream(SimpleNamespace(infer_params=_ip(vision_stream="1")))
++
++    # Explicit on/off and unknown values
++    assert m_vis._use_vision_stream(SimpleNamespace(infer_params=_ip(vision_stream="1")))
++    assert m_vis._use_vision_stream(SimpleNamespace(infer_params=_ip(vision_stream="true")))
++    assert not m_vis._use_vision_stream(SimpleNamespace(infer_params=_ip(vision_stream="0", vision_pinned=True, moe_cpu_split=380)))
++    assert not m_vis._use_vision_stream(SimpleNamespace(infer_params=_ip(vision_stream="bogus", vision_pinned=True, moe_cpu_split=380)))
++
++    # Auto requires vision_pinned AND CPU MoE or expert cache
++    assert not m_vis._use_vision_stream(SimpleNamespace(infer_params=_ip(vision_stream="auto", vision_pinned=False, moe_cpu_split=380)))
++    assert not m_vis._use_vision_stream(SimpleNamespace(infer_params=_ip(vision_stream="auto", vision_pinned=True)))
++    assert m_vis._use_vision_stream(SimpleNamespace(infer_params=_ip(vision_stream="auto", vision_pinned=True, moe_cpu_split=380)))
++    assert m_vis._use_vision_stream(SimpleNamespace(infer_params=_ip(vision_stream="auto", vision_pinned=True, moe_cpu_offload=4)))
++    assert m_vis._use_vision_stream(SimpleNamespace(infer_params=_ip(vision_stream="auto", vision_pinned=True, moe_cpu_pinned_arena=True)))
++
++    monkeypatch.setenv("EXL3_MOE_EXPERT_CACHE", "1")
++    assert m_vis._use_vision_stream(SimpleNamespace(infer_params=_ip(vision_stream="auto", vision_pinned=True)))
++
++
++def test_load_and_stream_forward_lifecycle(monkeypatch):
++    monkeypatch.delenv("EXL3_MOE_EXPERT_CACHE", raising=False)
++    stc = _FakeStc()
++    m0 = _FakeModule("m0", defer=True, prefer_cpu=False)
++    m1 = _FakeModule("m1", defer=False, prefer_cpu=True)
++    ip = _ip(vision_stream="1")
++    model = _FakeVisionModel("vision", infer_params=ip, modules=[m0, m1], stc=stc)
++
++    # _load_single sets normalized torch.device and skips eager loading
++    model._load_single(False, "cpu", model.config, model.modules, verbose=False)
++    assert model._vision_stream_device == torch.device("cpu")
++    assert m0.events == [] and m1.events == []
++
++    # run_section streams each module one at a time, unloads after each, closes stc
++    out = model.run_section(torch.zeros(2), {}, 0, len(model.modules), prefill=False)
++    assert torch.equal(out, torch.full((2,), 2.0))
++    assert m0.events == ["load(cpu)", "prep", "fwd", "unload"]
++    assert m1.events == ["load(cpu)", "prep", "fwd", "unload"]
++    assert stc.events == ["begin(arena=False)", "end", "close"]
++
++
++def test_deferred_load_abort_on_end_failure(monkeypatch):
++    monkeypatch.delenv("EXL3_MOE_EXPERT_CACHE", raising=False)
++    stc = _FakeStc(fail_end=True)
++    m0 = _FakeModule("m0", defer=True)
++    model = _FakeVisionModel("vision", infer_params=_ip(vision_stream="1"), modules=[m0], stc=stc)
++    model._load_single(False, "cpu", model.config, model.modules, verbose=False)
++
++    with pytest.raises(RuntimeError, match="end_deferred_load boom"):
++        model.run_section(torch.zeros(2), {}, 0, len(model.modules), prefill=False)
++
++    assert stc.events == ["begin(arena=False)", "end", "abort", "close"]
++    assert m0.events == ["load(cpu)", "unload"]
++
++
++def test_autosplit_load_sets_device_and_progress(monkeypatch):
++    monkeypatch.delenv("EXL3_MOE_EXPERT_CACHE", raising=False)
++    m0 = _FakeModule("m0")
++    model = _FakeVisionModel("vision", infer_params=_ip(vision_stream="1"), modules=[m0])
++    ticks = []
++    steps = list(model._load_autosplit(
++        progressbar=False, reserve_per_device=None, use_per_device=None, active_devices=[],
++        max_chunk_size=128, max_output_size=0, max_output_factor=1,
++        callback_sync=lambda a, b: ticks.append((a, b)),
++        generator=True, config=model.config, modules=model.modules, verbose=False,
++        max_batch_size=1, cache_weakrefs={}, autosplit_no_forward=True,
++    ))
++    assert model._vision_stream_device == torch.device("cpu")
++    assert model.active_devices == []
++    assert ticks == [(0, 1), (1, 1)]
++    assert steps == [(0, 1), (1, 1)]
 diff --git a/tests/modules/draft/test_dflash2.py b/tests/modules/draft/test_dflash2.py
 index dde43b1f..649946d8 100644
 --- a/tests/modules/draft/test_dflash2.py

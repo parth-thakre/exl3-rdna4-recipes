@@ -1,7 +1,7 @@
 From 3e2a3583943624e62c39aa1ec64fe4f8a7da0efb Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 20:59:54 +0530
-Subject: [PATCH 41/42] Gated DeltaProduct prefill: fused Triton
+Subject: [PATCH 41/43] Gated DeltaProduct prefill: fused Triton
  causal_conv1d_gdp_expand_qkv
 
 Read separate (q, k, v) projections directly, compute register-shift K=4 causal

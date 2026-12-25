@@ -1,7 +1,7 @@
 From 87e1fc06e08139fb7b0495b8b0c4741da6dea2ea Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 20:29:46 +0530
-Subject: [PATCH 42/42] Gated DeltaProduct prefill: compute last Householder
+Subject: [PATCH 42/43] Gated DeltaProduct prefill: compute last Householder
  step output only (gdp_scan)
 
 Keep one query per token and evaluate only the last Householder step's output

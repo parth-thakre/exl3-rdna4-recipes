@@ -6,11 +6,11 @@
     "exllamav3_commit": "a7c9ade2940f58281d77a556699ccb3c1bfe8454",
     "exllamav3_short": "a7c9ade2",
     "exllamav3_version": "v1.7.6+2",
-    "patch_commit_count": 42,
+    "patch_commit_count": 43,
     "tabby_commit": "e0a192d84d636be6ed29437994440dcd1c3649f1",
     "tabby_short": "e0a192d8",
     "endpoint_default": "http://127.0.0.1:8096/v1",
-    "note": "Every numeric benchmark value in this file is measured on Parth's RX 9070 XT (gfx1201, 16,304 MiB) + Ryzen 7 9700X (avx512-vbmi) + 32 GB DDR5 on native Fedora 45 Linux. Each dataset cites its exact repo/log source and notes where separate runs or harnesses differ. The recipe ships ExLlamaV3 a7c9ade2 (v1.7.6 + 2 commits) with 42 patches; figures from earlier bases name the base they were measured on."
+    "note": "Every numeric benchmark value in this file is measured on Parth's RX 9070 XT (gfx1201, 16,304 MiB) + Ryzen 7 9700X (avx512-vbmi) + 32 GB DDR5 on native Fedora 45 Linux. Each dataset cites its exact repo/log source and notes where separate runs or harnesses differ. The recipe ships ExLlamaV3 a7c9ade2 (v1.7.6 + 2 commits) with 43 patches; figures from earlier bases name the base they were measured on."
   },
   "hardware": {
     "gpu": "AMD Radeon RX 9070 XT (16 GB, gfx1201, 16,304 MiB)",
