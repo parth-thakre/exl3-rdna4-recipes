@@ -6,7 +6,7 @@ os.environ.setdefault("HIP_VISIBLE_DEVICES", "0")
 import torch
 from exllamav3 import Config, Model, Cache
 from exllamav3.cache import CacheLayer_quant
-from common import MODEL_DIR, path
+from common import MODEL_DIR, path, walk_modules
 
 DRAFT_DIR = os.environ.get("DRAFT_DIR", path("models", "Qwen3.8-27B-DFlash2-EXL3-3.0bpw"))
 GB = 1e9
@@ -31,11 +31,7 @@ print(f"  {m4:6.2f} GB  total allocated by torch")
 
 # biggest individual weights of the main model
 sizes = []
-def walk(m):
-    yield m
-    for c in getattr(m, "modules", []) or []:
-        yield from walk(c)
-for mod in walk(model):
+for mod in walk_modules(model):
     for attr in ("embedding", "weight", "trellis"):
         t = getattr(mod, attr, None)
         if isinstance(t, torch.Tensor):

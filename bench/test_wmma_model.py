@@ -4,7 +4,7 @@ import os, sys, time
 os.environ.setdefault("HIP_VISIBLE_DEVICES", "0")
 import torch
 from common import MODEL_DIR
-from exllamav3 import Config, Model, Cache, Tokenizer
+from exllamav3 import Config, Model, Tokenizer
 
 config = Config.from_directory(MODEL_DIR)
 model = Model.from_config(config)

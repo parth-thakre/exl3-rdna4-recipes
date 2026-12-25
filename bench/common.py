@@ -47,3 +47,19 @@ def append_jsonl(path_, record):
     import json
     with open(path_, "a") as f:
         f.write(json.dumps(record) + "\n")
+
+def walk_modules(m):
+    yield m
+    for c in getattr(m, "modules", []) or []:
+        yield from walk_modules(c)
+
+GPQA_TEMPLATE = (
+    "Answer the following multiple choice question. The last line of your response should be of the following "
+    "format: 'Answer: $LETTER' (without quotes) where LETTER is one of ABCD. Think step by step before answering.\n\n"
+    "{q}\n\nA) {A}\nB) {B}\nC) {C}\nD) {D}"
+)
+GPQA_ANTI_SPIRAL = (
+    "Think efficiently. Work through the problem once, carefully. If you notice yourself re-deriving the "
+    "same result, second-guessing a conclusion you already checked, or cycling between options, stop and "
+    "commit to the best-supported answer. A confident best answer beats an unfinished analysis."
+)

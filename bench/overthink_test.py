@@ -2,20 +2,17 @@
 usage: overthink_test.py VARIANT   -> gpqa/overthink_<VARIANT>.jsonl (resumable)
 VARIANT: xhigh-antispiral, medium, medium-antispiral, low. Server URL/key: see common.py."""
 import csv, json, os, random, re, sys, time, urllib.request
-from common import BASE_URL, GPQA_DIR, auth_headers
+from common import BASE_URL, GPQA_ANTI_SPIRAL, GPQA_DIR, GPQA_TEMPLATE, auth_headers
 
 URL = f"{BASE_URL}/chat/completions"
 # Question indices in gpqa_diamond.csv: 7 that hit the 30k cap at xhigh, then 4 it got right only after 60k+ characters
 # of reasoning
 QUESTIONS = [8, 12, 15, 27, 30, 32, 36, 42, 1, 21, 23]
 
-ANTI_SPIRAL = ("Think efficiently. Work through the problem once, carefully. If you notice yourself re-deriving the "
-               "same result, second-guessing a conclusion you already checked, or cycling between options, stop and "
-               "commit to the best-supported answer. A confident best answer beats an unfinished analysis.")
 VARIANTS = {
-    "xhigh-antispiral": {"reasoning_effort": "xhigh", "system": ANTI_SPIRAL},
+    "xhigh-antispiral": {"reasoning_effort": "xhigh", "system": GPQA_ANTI_SPIRAL},
     "medium":           {"reasoning_effort": "medium"},
-    "medium-antispiral": {"reasoning_effort": "medium", "system": ANTI_SPIRAL},
+    "medium-antispiral": {"reasoning_effort": "medium", "system": GPQA_ANTI_SPIRAL},
     "low":              {"reasoning_effort": "low"},
 }
 name = sys.argv[1]
@@ -42,10 +39,7 @@ def load_done():
 done = load_done()
 rows = list(csv.DictReader(open(os.path.join(GPQA_DIR, "gpqa_diamond.csv"))))
 
-# identical to gpqa_eval.py
-TEMPLATE = ("Answer the following multiple choice question. The last line of your response should be of the following "
-            "format: 'Answer: $LETTER' (without quotes) where LETTER is one of ABCD. Think step by step before answering.\n\n"
-            "{q}\n\nA) {A}\nB) {B}\nC) {C}\nD) {D}")
+TEMPLATE = GPQA_TEMPLATE
 
 for idx in QUESTIONS:
     if idx in done:

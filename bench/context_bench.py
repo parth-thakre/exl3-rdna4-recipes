@@ -4,7 +4,7 @@ state the code, then write ~400 tokens of Python. Reports prefill tok/s, decode 
 usage: context_bench.py LABEL DEPTH_K [DEPTH_K ...]   e.g. context_bench.py q4-64k 8 32 60
 appends JSON lines to logs/context_bench.jsonl. Server URL/key: see common.py.
 Exits 1 if a request fails or returns no text (that depth is logged with an "error" field)."""
-import json, os, random, sys, time, urllib.request
+import json, random, sys, time, urllib.request
 from tokenizers import Tokenizer
 from common import BASE_URL, TOKENIZER, append_jsonl, auth_headers, log_path
 

@@ -3,23 +3,18 @@ usage: test_wmma_gemv.py"""
 import os, sys, time
 os.environ.setdefault("HIP_VISIBLE_DEVICES", "0")
 import torch
-from common import MODEL_DIR
+from common import MODEL_DIR, walk_modules
 from exllamav3 import Config, Model
 
 config = Config.from_directory(MODEL_DIR)
 model = Model.from_config(config)
 model.load()
 
-def walk(m):
-    yield m
-    for c in getattr(m, "modules", []) or []:
-        yield from walk(c)
-
 SHAPES = ["layers.0.linear_attn.in_proj_qkv", "layers.0.linear_attn.in_proj_z", "layers.0.linear_attn.out_proj",
           "layers.0.mlp.gate_proj", "layers.0.mlp.down_proj", "layers.3.self_attn.k_proj",
           "layers.3.self_attn.q_proj", "lm_head"]
 lin = {}
-for m in walk(model):
+for m in walk_modules(model):
     inner = getattr(m, "inner", None)
     if inner is not None and type(inner).__name__ == "LinearEXL3":
         for s in SHAPES:
