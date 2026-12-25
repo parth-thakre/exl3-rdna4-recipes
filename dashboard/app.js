@@ -11,7 +11,7 @@
   const LS_THEME = 'exl3-rdna4:theme';
 
   // Series colours resolve through CSS custom properties so both themes share one render.
-  const C = { s1: 'var(--c1)', s2: 'var(--c2)', s3: 'var(--c3)', bg: 'var(--bg)', ok: 'var(--ok)' };
+  const C = { s1: 'var(--c1)', s2: 'var(--c2)', s3: 'var(--c3)' };
 
   const state = {
     data: null,
@@ -20,7 +20,6 @@
     selectedId: null,
     heroId: null,
     benchTab: 'fastest',
-    h2hGroup: 'all',
     fixGroup: null,
     fixQuery: '',
     rankBy: 'code',
@@ -69,7 +68,6 @@
     return rec && rec[key] != null ? fmtFixed(n, rec[key]) : fmt(n);
   }
   const col = (rows, key) => ({ values: rows.map((r) => r[key]), labels: rows.map((r) => fv(r, key)) });
-  const pct = (a, b) => ((b - a) / a) * 100;
   const signed = (v, d = 1) => `${v >= 0 ? '+' : '−'}${fmtFixed(Math.abs(v), d)}`;
   const uniqSorted = (arr) => Array.from(new Set(arr)).sort((a, b) => a - b);
   const inlineCode = (s) => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
@@ -96,11 +94,6 @@
     if (/^[0-9a-f]{7,8}$/.test(rest)) rest = `on ${rest}`;
     return { big: m[1].replace(/\s*[–-]\s*/, '–'), rest };
   }
-  /** Drop a redundant leading "162.0 on" from a provenance caption whose figure is already shown. */
-  function captionAfter(range, shown) {
-    const s = String(range ?? '');
-    return s.startsWith(`${shown} on `) ? s.slice(shown.length + 1) : s;
-  }
 
   function storageGet(key, fallback) {
     try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; }
@@ -117,7 +110,6 @@
     document.documentElement.setAttribute('data-theme', theme);
     const meta = $('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', theme === 'light' ? '#eff2f5' : '#14181d');
-    $$('[data-theme-set]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.themeSet === theme)));
     const tb = $('#theme-toggle');
     if (tb) {
       const next = theme === 'light' ? 'dark' : 'light';
@@ -129,11 +121,9 @@
     applyTheme(document.documentElement.getAttribute('data-theme'));
     document.addEventListener('click', (e) => {
       const tb = e.target.closest('#theme-toggle');
-      if (tb) { storageSet(LS_THEME, tb.dataset.next); applyTheme(tb.dataset.next); return; }
-      const b = e.target.closest('[data-theme-set]');
-      if (!b) return;
-      storageSet(LS_THEME, b.dataset.themeSet);
-      applyTheme(b.dataset.themeSet);
+      if (!tb) return;
+      storageSet(LS_THEME, tb.dataset.next);
+      applyTheme(tb.dataset.next);
     });
   }
 
@@ -162,13 +152,6 @@
   const copyBtn = (text, label = 'Copy') =>
     `<button type="button" class="cmd__copy" data-copy="${esc(text)}" aria-label="${esc(label)}: ${esc(text)}">${COPY_ICON}<span>Copy</span></button>`;
 
-  /** Terminal-style command block. `bar` is optional HTML for the left side of the header row. */
-  function cmdBlock(cmd, bar, label) {
-    return `<div class="cmd">
-      <div class="cmd__bar">${bar || `<span class="cmd__label">${esc(label || 'Shell')}</span>`}${copyBtn(cmd, 'Copy command')}</div>
-      <pre class="cmd__line"><span class="cmd__prompt" aria-hidden="true">$</span><code>${esc(cmd)}</code></pre>
-    </div>`;
-  }
   const cmdInline = (cmd) => `<div class="cmd cmd--inline"><pre class="cmd__line"><span class="cmd__prompt" aria-hidden="true">$</span><code>${esc(cmd)}</code></pre>${copyBtn(cmd, 'Copy command')}</div>`;
 
   function toast(msg) {
@@ -466,8 +449,6 @@
     }).join('')}</tr>`).join('');
     return `<details class="data"${open ? ' open' : ''}><summary><span class="label">Data table</span><span class="data__n">${rows.length} rows · exact values from recipes.json</span></summary><div class="data__scroll"><table class="dtable"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div></details>`;
   }
-
-  const benchSource = (src) => `<div class="bench-source">${sourceLine(src)}</div>`;
 
   // ── Derived hardware facts (parsed from data.hardware strings) ───────────
   function cardLimitMiB(d) {
@@ -786,7 +767,6 @@
     ].filter(Boolean).join(', ');
     let status;
     if (nearest) {
-      const KEYS = { desktop: 'Desktop', ram: 'RAM', ctx: 'Context', workload: 'Workload' };
       const optLabel = (k, v) => ((ev.defs.find((g) => g.key === k).options.find((o) => o.value === v)) || {}).label || v;
       const min = ev.out[0].miss.length;
       const seen = new Set();
@@ -1008,7 +988,7 @@
     const tokRatio = last.tokens_c2048 / first.tokens_c2048;
     const L = cardLimitMiB(state.data);
 
-    return `${benchHead(b, 'Dataset · context_scaling_1m')}
+    return `${benchHead(b)}
       <div class="grid-2">
         ${fig('Prefill throughput vs context depth', `chunk_size 2048 stays within ${fmtFixed(spread, 1)}% across a ${fmtFixed(tokRatio, 1)}× token jump`, legend(series),
           chartSlot('scaling-prefill', (w) => lineChart({ id: 'sp', categories: cats, series, unit: 'tok/s', unitShort: 'tok/s', height: 310, labelFirst: true, aria: 'Prefill tokens per second by context depth',
@@ -1033,7 +1013,7 @@
         { key: 'needles_c1024', label: 'Needles c1024' },
         { key: 'needles_c2048', label: 'Needles c2048' },
       ], rows)}
-      ${benchSource(b.source)}`;
+      ${sourceLine(b.source)}`;
   }
 
   function renderProgression(b) {
@@ -1053,7 +1033,7 @@
       { name: 'Qwen3.8 prefill @ 30k', color: C.s2, ...col(rows, 'qwen38_prefill_30k_tps') },
       { name: 'Inkling prefill @ 64k', color: C.s3, ...col(rows, 'inkling_prefill_64k_tps') },
     ];
-    return `${benchHead(b, 'Dataset · version_progression')}
+    return `${benchHead(b)}
       <div class="grid-2">
         ${fig('Qwen4 prefill by base', 'Fresh prefill through live TabbyAPI', legend(pre, true),
           chartSlot('prog-prefill', (w) => barChart({ id: 'pp', categories: cats, series: pre, unit: 'tok/s', unitShort: 'tok/s', height: 290, aria: 'Qwen4 prefill by base' }, w)))}
@@ -1076,20 +1056,9 @@
         { key: 'inkling_prefill_64k_tps', label: 'Inkling pf 64k' },
         { key: 'notes', label: 'Notes', txt: true, render: (v) => esc(v) },
       ], rows)}
-      ${benchSource(b.source)}`;
+      ${sourceLine(b.source)}`;
   }
 
-  const H2H_GROUPS = [
-    { id: 'all', label: 'All' },
-    { id: 'prefill', label: 'Prefill' },
-    { id: 'decode', label: 'Decode' },
-    { id: 'memlat', label: 'Memory & latency' },
-  ];
-  function h2hGroupOf(r) {
-    if (r.higher_is_better === false) return 'memlat';
-    if (/^prefill/i.test(r.metric)) return 'prefill';
-    return 'decode';
-  }
   const H2H_SYS = [
     { key: 'exl3_e900f844', name: 'EXL3 e900f844', short: 'EXL3', color: C.s1 },
     { key: 'radiance_iq4r', name: 'Radiance iq4r', short: 'Rad iq4r', color: C.s2 },
@@ -1126,22 +1095,15 @@
         <div><h3 class="sub">When Radiance wins</h3><ul class="notes">${(t.when_radiance_wins || []).map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>
         <div><h3 class="sub">When EXL3 wins</h3><ul class="notes">${(t.when_exl3_wins || []).map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>
       </div>
-      ${benchSource(b.source)}`;
+      ${sourceLine(b.source)}`;
   }
-
-  const ABLATIONS = [
-    { id: 'chunk', label: 'chunk_size', sub: '1024 / 2048', key: 'chunk_size_ab' },
-    { id: 'split', label: 'SPLIT', sub: '128 / 144 / 160', key: 'split_desktop_ab' },
-    { id: 'drafter', label: 'Drafter', sub: 'DFlash2 / MTP / none', key: 'drafter_ab' },
-    { id: 'gpqa', label: 'GPQA Diamond', sub: '198 q', key: 'gpqa_diamond' },
-  ];
 
   function renderChunk(b) {
     const rows = b.rows;
     const gains = rows.map((r) => r.gain_pct);
     const max = Math.max(...rows.flatMap((r) => [r.chunk_1024_tps, r.chunk_2048_tps]));
     const s = [{ name: 'chunk_size 2048', color: C.s1 }, { name: 'chunk_size 1024', color: C.s3 }];
-    return `${benchHead(b, 'Ablation · chunk_size_ab')}
+    return `${benchHead(b)}
       <div class="toolbar">${legend(s, true)}<span class="hrow__meta">prefill gain <b class="win">${signed(Math.min(...gains))}% to ${signed(Math.max(...gains))}%</b></span></div>
       <div class="rows">${rows.map((r) => `<div class="hrow">
         <div><div class="hrow__metric">${esc(r.workload)}</div>
@@ -1157,7 +1119,7 @@
         { key: 'chunk_2048_tps', label: 'chunk 2048 tok/s' },
         { key: 'gain_pct', label: 'Gain %', render: (v) => `${signed(v)}%` },
       ], rows)}
-      ${benchSource(b.source)}`;
+      ${sourceLine(b.source)}`;
   }
 
   function renderSplit(b) {
@@ -1176,7 +1138,7 @@
       { name: 'Code 1×', color: C.s1, ...col(rows, 'code_1x_tps') },
       { name: 'Code 4×', color: C.s2, ...col(rows, 'code_4x_tps') },
     ];
-    return `${benchHead(b, 'Ablation · split_desktop_ab')}
+    return `${benchHead(b)}
       <div class="fitline">${rows.map((r) => `<span><b>SPLIT=${esc(r.split)}</b><span class="status ${r.fits_1900_mib_desktop ? 'status--ok' : 'status--bad'}">${r.fits_1900_mib_desktop ? 'Fits' : 'No fit'}</span>${r.fits_1900_mib_desktop ? `${fv(r, 'spare_1900_mib')} MiB spare next to ${esc(deskLabel)}` : `does not fit next to ${esc(deskLabel)}`}</span>`).join('')}</div>
       <div class="grid-2">
         ${fig('VRAM by SPLIT', L ? `Dashed line marks the ${fmt(L)} MiB card limit` : '', legend(vram, true),
@@ -1198,7 +1160,7 @@
         { key: 'code_4x_tps', label: 'Code 4×' },
         { key: 'ram_drop_gb', label: 'RAM drop GB' },
       ], rows)}
-      ${benchSource(b.source)}`;
+      ${sourceLine(b.source)}`;
   }
 
   function renderDrafter(b) {
@@ -1206,7 +1168,7 @@
     const models = [];
     rows.forEach((r) => { if (!models.includes(r.model)) models.push(r.model); });
     const s = [{ name: 'Code 1×', color: C.s1 }, { name: 'Code max batch', color: C.s3 }];
-    return `${benchHead(b, 'Ablation · drafter_ab')}
+    return `${benchHead(b)}
       <div class="toolbar">${legend(s, true)}</div>
       ${models.map((mod) => {
         const mr = rows.filter((r) => r.model === mod);
@@ -1231,13 +1193,13 @@
         { key: 'vram_load_mib', label: 'Load MiB' },
         { key: 'note', label: 'Note', txt: true, render: (v) => esc(v) },
       ], rows)}
-      ${benchSource(b.source)}`;
+      ${sourceLine(b.source)}`;
   }
 
   function renderGPQA(b) {
     const rows = b.rows;
     const ref = rows.find((r) => /bf16/i.test(r.setting));
-    return `${benchHead(b, 'Quality · gpqa_diamond')}
+    return `${benchHead(b)}
       <div class="rows">${rows.map((r) => {
         const isRef = r === ref;
         const delta = ref && !isRef ? r.score_pct - ref.score_pct : null;
@@ -1261,7 +1223,7 @@
         { key: 'hit_cap', label: 'Hit cap' },
         { key: 'median_time_s', label: 'Median s' },
       ], rows)}
-      ${benchSource(b.source)}`;
+      ${sourceLine(b.source)}`;
   }
 
   function renderBenchBody() {
@@ -1523,10 +1485,10 @@
   // ── Streaming chat completion (SSE) ──────────────────────────────────────
   /**
    * POST /v1/chat/completions with stream:true and include_usage. Calls onEvent after every chunk.
-   * Returns { text, reasoning, toolCalls, usage, finish, t0, tFirst, tLast, chunks, samples, error }.
+   * Returns { text, reasoning, toolCalls, usage, finish, t0, tFirst, tLast, chunks, error }.
    */
   async function streamChat(body, signal, onEvent, base = live.base, key = live.key) {
-    const out = { done: false, text: '', reasoning: '', toolCalls: [], usage: null, timings: null, finish: null, t0: performance.now(), tFirst: null, tLast: null, chunks: 0, samples: [], error: null };
+    const out = { done: false, text: '', reasoning: '', toolCalls: [], usage: null, timings: null, finish: null, t0: performance.now(), tFirst: null, tLast: null, chunks: 0, error: null };
     let res;
     try {
       res = await fetch(`${apiBase(base)}/chat/completions`, {
@@ -1586,7 +1548,6 @@
           if (out.tFirst == null) out.tFirst = now;
           out.tLast = now;
           out.chunks += 1;
-          out.samples.push(now);
         }
       });
       return false;
@@ -1635,27 +1596,15 @@
     const srvPrefill = pos(tm.prompt_per_second) || pos(usage.prompt_tokens_per_sec);
     const clientDecode = tokens > 1 && span > 0 ? (tokens - 1) / (span / 1000) : null;
     const decode = srvDecode || clientDecode;
-    // Counters add up the same numerator and time the rate above was computed from.
-    const srvMs = pos(tm.predicted_ms) || (pos(usage.completion_time) ? usage.completion_time * 1000 : null);
-    const decodeTokens = srvDecode ? tokens : clientDecode ? tokens - 1 : 0;
-    const decodeMs = srvDecode ? srvMs || (tokens / srvDecode) * 1000 : clientDecode ? span : 0;
     const uncached = Number.isFinite(tm.prompt_n) ? tm.prompt_n : pt != null ? pt - (cached || 0) : null;
     const prefill = srvPrefill || (uncached > 0 && ttft ? uncached / (ttft / 1000) : null);
     const cd = usage.completion_tokens_details || {};
     const acc = Number.isFinite(cd.accepted_prediction_tokens) ? cd.accepted_prediction_tokens : Number.isFinite(tm.draft_n_accepted) ? tm.draft_n_accepted : null;
     const drafted = Number.isFinite(tm.draft_n) ? tm.draft_n : acc != null && Number.isFinite(cd.rejected_prediction_tokens) ? acc + cd.rejected_prediction_tokens : null;
-    const draftRate = acc != null && drafted ? acc / drafted : null;
     return {
-      tokens, est, ttft, decode, prefill, promptTokens: pt, cached, span, decodeMs, decodeTokens,
-      decodeSrc: srvDecode ? 'server' : 'client', prefillSrc: srvPrefill ? 'server' : 'client',
-      draftRate, accepted: acc, drafted,
+      tokens, est, ttft, decode, prefill, promptTokens: pt, cached, accepted: acc, drafted,
     };
   }
-
-  /**
-   * tok/s over time in fixed bins (about 30 per run, 250–1000 ms each), scaled so the total matches
-   * usage.completion_tokens; stream chunks can carry more than one token when drafts are accepted.
-   */
 
   const WEATHER_TOOL = {
     type: 'function',
@@ -1666,10 +1615,9 @@
     },
   };
   const PROBES = {
-    code: { label: 'Code', sub: 'greedy · 512', max: 512, body: { temperature: 0, messages: [{ role: 'user', content: 'Write a Python LRU cache class with O(1) get and put, type hints and a one-line docstring. Reply with code only.' }] } },
-    prose: { label: 'Prose', sub: 'T 0.7 · 600', max: 600, body: { temperature: 0.7, top_p: 0.9, messages: [{ role: 'user', content: 'Write a 350-word short story about a lighthouse keeper who realises the light has been signalling to someone.' }] } },
-    tool: { label: 'Tool call', sub: 'get_weather', max: 400, body: { temperature: 0, tools: [WEATHER_TOOL], tool_choice: 'auto', messages: [{ role: 'user', content: 'What is the weather in Tokyo right now? Use the tool.' }] } },
-    custom: { label: 'Custom', sub: 'your prompt', max: 512, body: { temperature: 0.7, messages: [] } },
+    code: { label: 'Code', max: 512, body: { temperature: 0, messages: [{ role: 'user', content: 'Write a Python LRU cache class with O(1) get and put, type hints and a one-line docstring. Reply with code only.' }] } },
+    prose: { label: 'Prose', max: 600, body: { temperature: 0.7, top_p: 0.9, messages: [{ role: 'user', content: 'Write a 350-word short story about a lighthouse keeper who realises the light has been signalling to someone.' }] } },
+    tool: { label: 'Tool call', max: 400, body: { temperature: 0, tools: [WEATHER_TOOL], tool_choice: 'auto', messages: [{ role: 'user', content: 'What is the weather in Tokyo right now? Use the tool.' }] } },
   };
 
   /** Valid when the model called get_weather with JSON arguments that name a city. */
@@ -1726,7 +1674,7 @@
     window: '15m', filters: { model: '', client: '', status: '', run_id: '' }, openRows: new Set(),
     col: { status: null, health: null, summary: null, logs: [], series: null, gpu: null, es: null },
     dir: { samples: [], prev: null, srv: null },
-    probes: [], run: null, last: null,
+    probes: [], run: null,
   };
 
   const fmt0 = (v) => (v == null || !Number.isFinite(v) ? '—' : Math.round(v).toLocaleString('en-US'));
@@ -2456,7 +2404,7 @@
     return body;
   }
 
-  const modelOp = { busy: false, admin: '' };
+  const modelOp = { busy: false };
   function renderModelPanel() {
     const sel = $('#lm-load-profile');
     if (!sel) return;
@@ -2560,7 +2508,7 @@
             <dl class="srvbar__gpu" id="lm-gpu-now" hidden></dl>
             <div class="srvbar__acts">
               <span class="srvbar__lbl">Probe</span>
-              ${Object.entries(PROBES).filter(([k]) => k !== 'custom').map(([k, v]) => `<button type="button" class="btn btn--sm" data-probe="${k}" data-label="${esc(v.label)}">${esc(v.label)}</button>`).join('')}
+              ${Object.entries(PROBES).map(([k, v]) => `<button type="button" class="btn btn--sm" data-probe="${k}" data-label="${esc(v.label)}">${esc(v.label)}</button>`).join('')}
               <button type="button" class="btn btn--sm btn--quiet" id="lm-model-btn" aria-expanded="false" aria-controls="lm-model">Model</button>
               <button type="button" class="btn btn--sm btn--quiet" id="conn-edit">Connection</button>
               <button type="button" class="btn btn--sm btn--quiet" id="conn-off">Disconnect</button>
@@ -2714,7 +2662,7 @@
     source: 'Matches the docs and source',
     best: 'Untested here',
   };
-  const setup = { baseTouched: false, keyTouched: false, target: 'tabby', profileId: null, base: '', keyMode: 'env', maxOut: 32768, effort: null, harness: 'pi', touched: false, checks: null, checking: false, ctrl: null };
+  const setup = { baseTouched: false, keyTouched: false, target: 'tabby', profileId: null, base: '', keyMode: 'env', maxOut: 32768, effort: null, harness: 'pi', checks: null, checking: false, ctrl: null };
 
   function setupProfile() {
     const d = state.data;
@@ -2734,7 +2682,6 @@
       p,
       fam,
       base,
-      root: base.replace(/\/v1$/, ''),
       model: fam.served_model,
       label: `${p.model} ${p.context_label} · RX 9070 XT`,
       ctx: p.max_seq_len,
@@ -2745,8 +2692,6 @@
       effort,
       efforts,
       env,
-      keyLiteral: env ? `<your key from tabbyAPI/api_tokens.yml>` : 'none',
-      keyShell: env ? `$${KEY_ENV}` : 'none',
       exportKey: env ? `export ${KEY_ENV}=$(awk '/^api_key:/{print $2}' tabbyAPI/api_tokens.yml)` : null,
     };
   }
@@ -3446,7 +3391,7 @@
     const saved = storageGet(LS_SETUP, null);
     setup.target = 'tabby';
     if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
-      if (d.profiles.some((p) => p.id === saved.profileId)) { setup.profileId = saved.profileId; setup.touched = true; }
+      if (d.profiles.some((p) => p.id === saved.profileId)) { setup.profileId = saved.profileId; }
       if (saved.baseTouched === true && typeof saved.base === 'string' && normalizeBase(saved.base)) { setup.base = saved.base; setup.baseTouched = true; }
       if (saved.keyTouched === true && (saved.keyMode === 'env' || saved.keyMode === 'none')) { setup.keyMode = saved.keyMode; setup.keyTouched = true; }
       if (saved.targetTouched === true && (saved.target === 'collector' || saved.target === 'tabby')) { setup.target = saved.target; setup.targetTouched = true; }
@@ -3493,7 +3438,7 @@
     form.addEventListener('change', (e) => {
       const t = e.target;
       if ((t.id === 'hx-profile' || t.id === 'hx-base' || t.name === 'hx-key' || t.name === 'hx-target') && setup.ctrl) setup.ctrl.abort('reset');
-      if (t.id === 'hx-profile') { setup.profileId = t.value; setup.touched = true; setup.effort = null; setup.checks = null; }
+      if (t.id === 'hx-profile') { setup.profileId = t.value; setup.effort = null; setup.checks = null; }
       else if (t.name === 'hx-key') { setup.keyMode = t.value; setup.keyTouched = true; setup.checks = null; }
       else if (t.name === 'hx-target') { setup.target = t.value; setup.targetTouched = true; setup.checks = null; }
       else if (t.id === 'hx-effort') setup.effort = t.value;
@@ -3523,7 +3468,7 @@
       const dl = e.target.closest('[data-dl]');
       if (dl) { download(dl.dataset.dl, dl.getAttribute('data-dl-text'), 'text/plain'); return; }
       const use = e.target.closest('[data-use-loaded]');
-      if (use) { setup.profileId = use.dataset.useLoaded; setup.touched = true; setup.effort = null; setup.checks = null; saveSetup(); renderSetup(); return; }
+      if (use) { setup.profileId = use.dataset.useLoaded; setup.effort = null; setup.checks = null; saveSetup(); renderSetup(); return; }
       if (e.target.closest('[data-newrun]')) { setup.runId = newRunId(); renderHarness(); return; }
       const lil = e.target.closest('[data-load-in-live]');
       if (lil) { live.pendingLoad = lil.dataset.loadInLive; history.pushState(null, '', '#live'); setView('live'); return; }
@@ -3538,7 +3483,6 @@
     if (!b) return;
     if (setup.ctrl) setup.ctrl.abort('reset');
     setup.profileId = b.dataset.setupProfile;
-    setup.touched = true;
     setup.effort = null;
     setup.checks = null;
     setup.keyTouched = false;

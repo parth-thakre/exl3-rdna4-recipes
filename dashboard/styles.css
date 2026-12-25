@@ -29,7 +29,6 @@
   --ctl: #6f7b88;
   --accent: #ff8a4c;
   --accent-fg: #101317;
-  --accent-soft: rgba(255, 138, 76, .14);
   --ok: #4fca86;
   --warn: #e9b24c;
   --bad: #ff7d7d;
@@ -55,7 +54,6 @@
   --ctl: #7a8694;
   --accent: #b13b08;
   --accent-fg: #ffffff;
-  --accent-soft: rgba(177, 59, 8, .1);
   --ok: #16774a;
   --warn: #875600;
   --bad: #bd2a32;
@@ -226,8 +224,6 @@ details[open] > summary::before { transform: rotate(45deg); }
 
 /* Command lines */
 .cmd { border: 1px solid var(--line); border-radius: var(--r-s); background: var(--inset); overflow: hidden; }
-.cmd__bar { display: flex; align-items: center; gap: 10px; padding: 4px 4px 4px 12px; border-bottom: 1px solid var(--line); min-height: 38px; }
-.cmd__label { font: 500 12.5px/1.2 var(--sans); color: var(--fg-2); }
 .cmd__copy { margin-left: auto; flex: none; appearance: none; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border: 1px solid var(--line-2); border-radius: var(--r-s); background: var(--panel); font: 500 12.5px/1 var(--sans); color: var(--fg); cursor: pointer; }
 .cmd__copy:hover { border-color: var(--ctl); }
 .cmd__copy.is-copied { color: var(--ok); border-color: var(--ok); }
@@ -394,9 +390,6 @@ details[open] > summary::before { transform: rotate(45deg); }
 .fitline { display: flex; flex-wrap: wrap; gap: 6px 24px; font-size: 13px; color: var(--fg-2); }
 .fitline > span { display: inline-flex; align-items: baseline; gap: 8px; }
 .fitline b { font: 600 13px var(--mono); color: var(--fg); }
-.delta { font: 600 12.5px var(--mono); }
-.delta--up { color: var(--ok); }
-.delta--down { color: var(--bad); }
 .data summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--fg-2); }
 .data summary::-webkit-details-marker { display: none; }
 .data summary::before { content: ""; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); }
@@ -492,8 +485,7 @@ details[open] > summary::before { transform: rotate(45deg); }
 .figs dd small { display: block; font: 400 12px/1.4 var(--mono); color: var(--fg-2); margin-top: 1px; }
 .charts { position: relative; padding: 4px 0 6px; user-select: none; }
 .chart-row { display: grid; grid-template-columns: 200px minmax(0, 1fr); align-items: center; border-bottom: 1px solid var(--line); min-height: 44px; }
-.chart-row__k { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto auto; column-gap: 6px; align-items: baseline; padding: 0 12px 0 14px; }
-.chart-row__k { padding-top: 3px; padding-bottom: 3px; }
+.chart-row__k { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto auto; column-gap: 6px; align-items: baseline; padding: 3px 12px 3px 14px; }
 .chart-row__k span { font-size: 12px; color: var(--fg-2); grid-column: 1 / -1; line-height: 1.25; }
 .chart-row__v { font: 600 15px/1.2 var(--mono); font-variant-numeric: tabular-nums; }
 .chart-row__k small { font: 400 11.5px/1.2 var(--mono); color: var(--fg-2); }
