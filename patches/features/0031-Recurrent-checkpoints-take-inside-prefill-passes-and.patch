@@ -1,0 +1,983 @@
+From 88541915d46997293846db13395f595c86f80d62 Mon Sep 17 00:00:00 2001
+From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 20:24:14 +0530
+Subject: [PATCH 31/33] Recurrent checkpoints: take inside prefill passes and
+ stage asynchronously
+
+- Take the prompt's last page-boundary recurrent checkpoint inside the prefill
+  pass via CheckpointTap instead of splitting the last <256 tokens into a
+  separate forward pass (EXL3_RECURRENT_TAP=0 restores the separate pass).
+- Stage recurrent stashes through StashWriter page-locked buffers in stream
+  order on the generator thread, finishing copies while waiting on verify passes
+  or at queue drain (EXL3_RECURRENT_ASYNC_STASH=0 restores synchronous copies).
+- Isolate checkpoint OOMs so other active jobs continue unaffected while
+  propagating device/TP errors.
+---
+ exllamav3/cache/recurrent.py         | 319 ++++++++++++++++++++++++++-
+ exllamav3/generator/generator.py     |  17 +-
+ exllamav3/generator/job.py           |  69 +++++-
+ exllamav3/modules/gated_delta_net.py |  37 +++-
+ exllamav3/modules/ple.py             |  26 ++-
+ tests/cache/test_stash_writer.py     | 177 +++++++++++++++
+ 6 files changed, 622 insertions(+), 23 deletions(-)
+ create mode 100644 tests/cache/test_stash_writer.py
+
+diff --git a/exllamav3/cache/recurrent.py b/exllamav3/cache/recurrent.py
+index 38bfee66..b5da0f7e 100644
+--- a/exllamav3/cache/recurrent.py
++++ b/exllamav3/cache/recurrent.py
+@@ -1,3 +1,4 @@
++import os
+ from collections import OrderedDict
+ from ..constants import PAGE_SIZE
+ import torch
+@@ -59,6 +60,9 @@ class HostPool:
+             for o in obj:
+                 self.give(o)
+         elif isinstance(obj, dict):
++            batch = obj.pop("pending", None)
++            if batch is not None:
++                batch.cancel()
+             for k, o in obj.items():
+                 if k not in ("position", "checkpoint_size", "tp_handle"):
+                     self.give(o)
+@@ -77,8 +81,212 @@ def mp_host_pool_release(local_context: dict):
+     host_pool.release()
+ 
+ 
++class StashFailed(RuntimeError):
++    """The copies behind a checkpoint failed: it holds no usable state"""
++
++
++def out_of_memory(e: BaseException) -> bool:
++    """Device or host memory ran out, whatever class says so: the one failure a checkpoint can do without"""
++    return isinstance(e, (MemoryError, torch.cuda.OutOfMemoryError)) or \
++        isinstance(e, RuntimeError) and any(s in str(e).lower() for s in ("out of memory", "can't allocate memory"))
++
++
++def device_failed(e: BaseException) -> bool:
++    """An error of the device itself, which every request on it shares: not to be put down to one checkpoint. A plain
++    RuntimeError in versions of torch without AcceleratorError"""
++    return not out_of_memory(e) and (
++        isinstance(e, getattr(torch, "AcceleratorError", ())) or
++        isinstance(e, RuntimeError) and any(s in str(e) for s in ("CUDA error", "HIP error")))
++
++
++class StashWriter:
++    """
++    Checkpoint copies that don't hold up the generator. A stash is a few dozen device-to-host copies into pageable
++    memory, each of which waits for everything queued on the device: taken between two prefill chunks, or at a page
++    boundary while generating, it drained the queue and then copied 30 MB at under 1 GB/s (Qwen4-35B-A3B on ROCm,
++    ~65 ms). Here the copies go to page-locked staging in stream order, so they see the state as it is at this point,
++    and the generator moves them on into the stash's own buffers later: while it would only wait for the device
++    (RecurrentCache.finish_copies), or at the latest when the staging is needed again or the stash is read
++    (settle_stash).
++
++    One per checkpoint cache, used from the thread that drives its generator only. EXL3_RECURRENT_ASYNC_STASH=0 restores
++    the synchronous copies
++    """
++
++    SLOTS = 2       # checkpoints in flight; a third one finishes the oldest first
++
++    class Batch:
++        def __init__(self, writer, slot):
++            self.writer, self.slot = writer, slot
++            self.items, self.events = [], {}
++            self.used = 0
++            self.error = None
++
++        def add(self, src: torch.Tensor) -> torch.Tensor:
++            dst = host_pool.take(src.shape, src.dtype)
++            staging = self.writer.staging(self, src.numel() * src.element_size())
++            if staging is None:
++                dst.copy_(src)
++                return dst
++            staging = staging.view(src.dtype).view(src.shape)
++            self.events[src.device] = None
++            self.items.append((dst, staging))
++            staging.copy_(src.contiguous(), non_blocking = True)
++            return dst
++
++        def close(self):
++            """Every copy is queued"""
++            for dev in self.events:
++                try:
++                    ev = torch.cuda.Event(blocking = True)
++                    ev.record(torch.cuda.current_stream(dev))
++                except Exception as e:
++                    if not out_of_memory(e):
++                        raise
++                    ev = torch.cuda.current_stream(dev)     # nothing to tell this point by: wait for all of it instead
++                self.events[dev] = ev
++
++        def landed(self) -> bool:
++            return all(ev.query() for ev in self.events.values())
++
++        def finish(self):
++            """Move what has been staged into the stash's buffers, waiting for it if need be. An interrupt leaves the
++            batch as it was, to be finished by whoever comes next"""
++            if self.events:         # also without items: a cancelled batch's copies may still be writing the staging
++                try:
++                    for ev in self.events.values():
++                        ev.synchronize()
++                    # The stash's buffers may be inference tensors
++                    with torch.inference_mode():
++                        for dst, staging in self.items:
++                            dst.copy_(staging)
++                except Exception as e:
++                    self.fail(e)
++                self.items, self.events = [], {}
++            if self.error is not None:
++                raise StashFailed("recurrent checkpoint copy failed") from self.error
++
++        def cancel(self):
++            """Nobody will read the stash: its buffers may go to another one. The events stay, for whoever needs the
++            staging next: copies on their way there need not be on the stream the next ones are queued on"""
++            self.items = []
++
++        def fail(self, e):
++            self.error = e
++            self.abandon()
++            if device_failed(e):
++                raise e
++            self.error = e.with_traceback(None)     # its frames would keep their tensors for as long as the stash
++
++        def abandon(self):
++            """Something went wrong while copies may be writing the staging: it is not used again. The allocator holds on
++            to it until they are done"""
++            self.items, self.events = [], {}
++            self.writer.buffers[self.slot] = None
++
++    def __init__(self):
++        self.buffers = [None] * self.SLOTS
++        self.busy = [None] * self.SLOTS     # the last batch that used each slot
++        self.need = 0                       # staging bytes the largest batch so far wanted
++        self.next = 0
++
++    def begin(self, nbytes: int = 0):
++        """nbytes: what the stash will hold, if known"""
++        slot = self.next
++        last = self.busy[slot]
++        if last is not None:
++            try:
++                last.finish()
++            except StashFailed:
++                pass            # for the reader of that stash to find out
++        # Nothing has changed up to here, should the wait be interrupted
++        if nbytes:
++            self.need = max(self.need, nbytes + (256 << 10))    # the tensors start at multiples of 256 bytes
++        buf = self.buffers[slot]
++        if self.need and (buf is None or buf.numel() < self.need):
++            try:
++                self.buffers[slot] = torch.empty((self.need,), dtype = torch.uint8, pin_memory = True)
++            except Exception as e:
++                if not out_of_memory(e):
++                    raise
++                # No page-locked memory to be had: the copies stay synchronous
++        batch = self.busy[slot] = StashWriter.Batch(self, slot)
++        self.next = (slot + 1) % self.SLOTS
++        return batch
++
++    def staging(self, batch, nbytes: int):
++        """The next nbytes of the batch's staging buffer. Too small a buffer takes this copy synchronously and is
++        replaced by a larger one for the next batch"""
++        buf, start = self.buffers[batch.slot], batch.used
++        batch.used = (start + nbytes + 255) // 256 * 256
++        self.need = max(self.need, batch.used)
++        if buf is None or batch.used > buf.numel():
++            return None
++        return buf[start : start + nbytes]
++
++    def finish_landed(self):
++        """Finish the batches whose copies have reached the staging, without waiting for any"""
++        for batch in self.busy:
++            if batch is not None and batch.events:
++                try:
++                    if batch.landed():
++                        batch.finish()
++                except StashFailed:
++                    pass
++                except Exception as e:
++                    batch.fail(e)       # its reader finds out, nobody else
++
++    def close(self):
++        """Give the staging back. A stash still around can be read all the same: its batch holds its part"""
++        had_any = any(b is not None for b in self.buffers)
++        self.buffers = [None] * self.SLOTS
++        self.busy = [None] * self.SLOTS
++        if had_any and hasattr(torch._C, "_host_emptyCache"):
++            torch._C._host_emptyCache()     # torch keeps freed page-locked blocks otherwise
++
++
++_async_stash = os.environ.get("EXL3_RECURRENT_ASYNC_STASH", "1") != "0"
++_stash_batch = threading.local()
++
++
++def stash_async(cache, make, nbytes: int = 0):
++    """The stash make() builds (a state's stash(), of nbytes), its device tensors copied through the staging of `cache`
++    (a RecurrentCache, or None to copy right away)"""
++    if cache is None or not _async_stash or not torch.cuda.is_available():
++        return make()
++    batch = cache.writer.begin(nbytes)
++    _stash_batch.current = batch
++    try:
++        stashed = make()
++        batch.close()
++    except BaseException:
++        batch.abandon()
++        raise
++    finally:
++        _stash_batch.current = None
++    if stashed is not None:
++        stashed["pending"] = batch
++    return stashed
++
++
++def settle_stash(stashed):
++    """Make every tensor of a stash hold its data. Raises StashFailed when that is no longer possible"""
++    if not isinstance(stashed, dict):
++        return
++    batch = stashed.get("pending")
++    if batch is not None:
++        batch.finish()
++        del stashed["pending"]
++    for k in ("target", "draft"):
++        if k in stashed:
++            settle_stash(stashed[k])
++
++
+ def host_copy(src: torch.Tensor) -> torch.Tensor:
+     """Copy a device tensor (any strides) into a pooled host buffer; the stash-side replacement for .cpu()"""
++    batch = getattr(_stash_batch, "current", None)
++    if batch is not None and src.is_cuda:
++        return batch.add(src)
+     dst = host_pool.take(src.shape, src.dtype)
+     dst.copy_(src)
+     return dst
+@@ -177,6 +385,65 @@ class PairedState:
+             s.reset()
+ 
+ 
++class CheckpointTap:
++    """
++    A checkpoint of one sequence's recurrent state taken inside a prefill pass, `at` tokens into it. Without it the
++    prompt's last page boundary, where the checkpoint belongs, needs a pass of its own for the few tokens behind it,
++    and a short pass costs most of a long one. Each recurrent layer splits its own recurrence there (they carry
++    their state across row blocks anyway) and hands over its state; everything else runs the pass whole. The copies
++    stay on the device until the pass is queued, so nothing waits on the stream halfway through.
++
++    params["recurrent_tap"] carries it to the layers. EXL3_RECURRENT_TAP=0 restores the separate pass
++    """
++
++    enabled = os.environ.get("EXL3_RECURRENT_TAP", "1") != "0"
++
++    def __init__(self, state, at: int):
++        self.pair = state           # the job's PairedState
++        self.state = state.target
++        self.at = at
++        self.position = state.position + at
++        self.copies = {}
++        self.draft = None           # the draft side's stash, made by the job between the two parts of its update
++
++    @staticmethod
++    def supported(state, draft_splits: bool = False) -> bool:
++        """state: the job's PairedState. Every recurrent layer of the target has to implement the split, and a
++        recurrent drafter has to take the pass's states in two parts (draft_splits)"""
++        target = state.target if state is not None else None
++        if not CheckpointTap.enabled or target is None or getattr(target, "exported", False):
++            return False
++        if state.draft is not None and not draft_splits:
++            return False
++        cache = getattr(target, "cache", None)
++        if cache is None or cache.model.loaded_tp or not hasattr(target, "stash_layers"):
++            return False
++        return all(getattr(l, "supports_tap", False) for l in cache.get_all_recurrent_layers().values())
++
++    def take(self, key, *tensors):
++        """Copy a layer's state at the split, in the order its stash() returns it"""
++        self.copies[key] = tuple(t.clone() for t in tensors)
++
++    def finish(self, cache) -> dict | None:
++        """The stash, as PairedState.stash() would have made it at the split. None if a side missed it"""
++        return stash_async(cache, self._finish, self.pair.checkpoint_size)
++
++    def _finish(self) -> dict | None:
++        layers = self.state.cache.get_all_recurrent_layers()
++        if set(self.copies) != set(layers) or (self.pair.draft is not None and self.draft is None):
++            if self.draft is not None:
++                host_pool.give(self.draft)
++            return None
++        target = {"position": self.position, "checkpoint_size": self.state.checkpoint_size}
++        for k in layers:
++            target[k] = tuple(host_copy(t) for t in self.copies[k])
++        self.copies = {}
++        stashed = {"position": self.position, "checkpoint_size": self.pair.checkpoint_size, "target": target}
++        if self.draft is not None:
++            stashed["draft"] = self.draft
++        return stashed
++
++
+ class RecurrentCache(OrderedDict):
+     def __init__(
+         self,
+@@ -188,6 +455,7 @@ class RecurrentCache(OrderedDict):
+         self.max_size = max_size
+         self.current_size = 0
+         self.model = model
++        self.writer = StashWriter()
+         # The models behind each side of a stashed pair, for the tensor-parallel ranks' copies
+         self.models = {"target": model, "draft": draft_model}
+ 
+@@ -207,6 +475,17 @@ class RecurrentCache(OrderedDict):
+         }
+ 
+ 
++    def finish_copies(self):
++        """Move checkpoints that have reached the staging on into their own buffers. For a moment when the caller would
++        only wait for the device"""
++        self.writer.finish_landed()
++
++
++    def keeps(self, state) -> bool:
++        """Whether a checkpoint of `state` fits the cache at all"""
++        return state.checkpoint_size <= self.max_size
++
++
+     def has(self, key) -> bool:
+         """Whether a checkpoint for key can be produced, from RAM or from the disk tier"""
+         return key in self or (self.disk_tier is not None and self.disk_tier.has_state(key))
+@@ -219,7 +498,12 @@ class RecurrentCache(OrderedDict):
+         """
+         if key in self:
+             self.move_to_end(key)
+-            self._settle(self[key])
++            try:
++                self._settle(self[key])
++            except StashFailed:
++                # The copies behind it failed, so it can never be restored: a miss, and the prompt is replayed
++                self._release(self.pop(key))
++                self.update_total_size()
+         if key in self:
+             return self[key]
+         if self.disk_tier is not None:
+@@ -235,6 +519,14 @@ class RecurrentCache(OrderedDict):
+         tokens are final)"""
+         if old_key in self and new_key not in self:
+             stashed = self.pop(old_key)
++            if self.disk_tier is not None:
++                # The writer serializes it, possibly right away
++                try:
++                    settle_stash(stashed)
++                except StashFailed:
++                    self._release(stashed)
++                    self.update_total_size()
++                    return
+             self[new_key] = stashed
+             if self.disk_tier is not None:
+                 self.disk_tier.rekey_state(old_key, new_key, stashed)
+@@ -271,6 +563,7 @@ class RecurrentCache(OrderedDict):
+ 
+     def _settle(self, stashed: dict):
+         """Wait for a stash that is still being filled in"""
++        settle_stash(stashed)
+         if self.pipeline is not None and id(stashed) in self.pipeline.pending_stashes:
+             self.pipeline.flush()
+ 
+@@ -333,12 +626,18 @@ class RecurrentCache(OrderedDict):
+         if deferred:
+             stashed = self.pipeline.stash(state, owner)
+         elif state is not None:
+-            stashed = state.stash()
++            stashed = stash_async(self, state.stash, state_size)
+         self[key] = stashed
+         self.update_total_size()
+         if deferred:
+             self.unwritten.append((key, stashed))
+         elif persist and self.disk_tier is not None and is_content_hash(key):
++            try:
++                settle_stash(stashed)
++            except StashFailed:
++                self._release(self.pop(key))
++                self.update_total_size()
++                return
+             self.disk_tier.note_state(key, stashed)
+ 
+ 
+@@ -361,6 +660,17 @@ class RecurrentCache(OrderedDict):
+         return len(stranded)
+ 
+ 
++    def clear(self):
++        """Drop every checkpoint because its contents are in doubt. The cache stays in use"""
++        self.unwritten = []
++        stashes = {id(s): s for s in self.values()}     # (several keys may share one stash)
++        while len(self):
++            self.popitem(last = False)
++        for s in stashes.values():
++            self._release(s)
++        self.update_total_size()
++
++
+     def close(self):
+         """
+         Drop every checkpoint, return its buffers to the stash pool and release the pool, so the RAM goes
+@@ -384,6 +694,7 @@ class RecurrentCache(OrderedDict):
+         if freed:
+             note_freed(freed)
+         host_pool.release()
++        self.writer.close()
+         if self.model.loaded_tp:
+             self.model.tp_dispatch_all(mp_host_pool_release, ())
+         malloc_trim()
+@@ -401,7 +712,9 @@ class RecurrentCache(OrderedDict):
+                 model.tp_dispatch_all(mp_cache_recurrent_del, (id(self), s["tp_handle"], trim))
+ 
+     def _release(self, stashed: dict):
+-        self._settle(stashed)
++        # Copies still in the staging are dropped with it (HostPool.give); the pipeline's go straight to its buffers
++        if self.pipeline is not None and id(stashed) in self.pipeline.pending_stashes:
++            self.pipeline.flush()
+         # A stash the disk tier is still writing keeps its buffers until the write is done
+         if self.disk_tier is not None:
+             self.disk_tier.release_after_write(stashed, self._release_now)
+diff --git a/exllamav3/generator/generator.py b/exllamav3/generator/generator.py
+index 00bc6ad4..8a516626 100644
+--- a/exllamav3/generator/generator.py
++++ b/exllamav3/generator/generator.py
+@@ -5,7 +5,7 @@ import os
+ from ..model.model import Model
+ from ..model.prefill_pipeline import PrefillPipeline
+ from ..cache.cache import Cache
+-from ..cache.recurrent import RecurrentCache, PairedState, host_pool, mp_host_pool_release
++from ..cache.recurrent import RecurrentCache, PairedState, host_pool, mp_host_pool_release, settle_stash, out_of_memory
+ from ..tokenizer.tokenizer import Tokenizer
+ from ..constants import PAGE_SIZE
+ from ..util import cuda_sync_active
+@@ -1189,6 +1189,7 @@ class Generator:
+         if self.pipeline is not None:
+             self.pipeline.flush()
+         if self.recurrent_cache is not None:
++            self.recurrent_cache.finish_copies()
+             # The pruned checkpoints' buffers went back to the stash pool; drop them so the RAM
+             # is actually returned (the next stash reallocates once). Without pruning the pool holds
+             # about one checkpoint per job that just ended, which the next turn's stashes reuse
+@@ -1207,8 +1208,15 @@ class Generator:
+ 
+     def recurrent_checkpoint(self):
+         for job in self.active_jobs:
+-            job.maybe_stash_recurrent(self.recurrent_cache)
+-            job.update_rolling_checkpoint()
++            try:
++                job.maybe_stash_recurrent(self.recurrent_cache)
++                job.update_rolling_checkpoint()
++            except Exception as e:
++                # Only running out of memory is the checkpoint's own affair: the job goes on without it, and the others
++                # don't notice. Tensor parallel, it may be the late answer to an earlier dispatch
++                if not out_of_memory(e) or getattr(self.model, "loaded_tp", False):
++                    raise
++                logger.warning("job %s: no recurrent checkpoint: %s", job.serial_number, e)
+ 
+ 
+     def update_visualizer(self):
+@@ -1785,6 +1793,7 @@ class Generator:
+ 
+     def recurrent_state_from_stashed(self, stashed: dict, position: int) -> PairedState:
+         """The pair restored from a checkpoint stash (PairedState.stash) at `position`"""
++        settle_stash(stashed)
+         target = draft = None
+         try:
+             target = self.cache.new_from_stashed(stashed["target"], position) if self.target_recurrent else None
+@@ -1969,6 +1978,8 @@ class Generator:
+         if handoff_hot:
+             set_moe_cpu_hot(config, text = False, draft = False)
+         promote_tick(config.infer_params)
++        if getattr(self, "recurrent_cache", None) is not None:
++            self.recurrent_cache.finish_copies()
+         torch.cuda.current_stream(device).synchronize()
+         if hosts:
+             for h in hosts.values():
+diff --git a/exllamav3/generator/job.py b/exllamav3/generator/job.py
+index 0a04396a..d75056c1 100644
+--- a/exllamav3/generator/job.py
++++ b/exllamav3/generator/job.py
+@@ -14,6 +14,7 @@ from ..ext import exllamav3_ext as ext
+ from .loop_detect import LoopDetector
+ from .sampler import Sampler, DefaultSampler
+ from ..util.tensor import SeqTensor
++from ..cache.recurrent import CheckpointTap, StashFailed, settle_stash, stash_async
+ from ..tokenizer import MMEmbedding
+ from functools import lru_cache, partial
+ from ..util import profile_opt
+@@ -1561,14 +1562,25 @@ class Job:
+                     progress += best_match
+ 
+             # For recurrent models, do a separate forward pass for the last page to get the latest possible checkpoint
++            # (or, where every recurrent layer can hand over its state inside a pass, take it from this one)
+             recurrent_last_page = False
++            recurrent_tap = None
+             if self.generator.recurrent_cache is not None:
+                 seqlen = len(seq.sequence_ids) - 1
+                 last_page_b = seqlen // PAGE_SIZE * PAGE_SIZE
+                 if prefill_start < last_page_b <= prefill_end:
+-                    prefill_end = last_page_b
+-                    recurrent_last_page = True
+-                    prefill_ids = seq.sequence_ids.torch_slice(prefill_start, prefill_end)
++                    if (
++                        last_page_b < prefill_end and len(self.sequences) == 1 and not self.embeddings and
++                        self.generator.pipeline is None and
++                        CheckpointTap.supported(self.recurrent_state, self.generator.dflash_draft) and
++                        self.generator.recurrent_cache.keeps(self.recurrent_state) and
++                        self.recurrent_state.position == prefill_start
++                    ):
++                        recurrent_tap = CheckpointTap(self.recurrent_state, last_page_b - prefill_start)
++                    else:
++                        prefill_end = last_page_b
++                        recurrent_last_page = True
++                        prefill_ids = seq.sequence_ids.torch_slice(prefill_start, prefill_end)
+ 
+             # Exact multimodal chunking (DeepSeek-V4 vision): an image span is prefilled as
+             # exactly one chunk (non-causal within itself) and never re-fed, since the
+@@ -1650,6 +1662,8 @@ class Job:
+                 gen = self.generator
+                 if gen.prev_ids:
+                     params["prev_ids"] = prev_ids([seq], [prefill_start], gen.prev_ids)
++                if recurrent_tap is not None:
++                    params["recurrent_tap"] = recurrent_tap
+                 dm = gen.draft_model
+                 if dm:
+                     params.update(dm.draft_verifier_params)
+@@ -1665,6 +1679,9 @@ class Job:
+                 then = None
+                 if dm:
+                     then = partial(self.update_draft_from_prefill, seq, prefill_ids, prefill_start, prefill_end)
++                    if recurrent_tap is not None and self.recurrent_state.draft is not None:
++                        then = partial(
++                            self.update_draft_around_tap, recurrent_tap, seq, prefill_ids, prefill_start, prefill_end)
+                 if gen.pipeline is not None and len(self.sequences) == 1:
+                     gen.pipeline.prefill(prefill_ids, params, self, to_output, then)
+                 else:
+@@ -1724,6 +1741,8 @@ class Job:
+ 
+                 if recurrent_last_page:
+                     self.maybe_stash_recurrent(self.generator.recurrent_cache, PAGE_SIZE)
++                elif recurrent_tap is not None:
++                    self.stash_recurrent_tap(self.generator.recurrent_cache, recurrent_tap)
+ 
+ 
+         if progress:
+@@ -1740,6 +1759,27 @@ class Job:
+             results.append(r)
+ 
+ 
++    def update_draft_around_tap(
++        self, tap, seq, prefill_ids: torch.Tensor, prefill_start: int, prefill_end: int, params: dict
++    ):
++        """
++        update_draft_from_prefill in two parts, for a checkpoint of the draft side at the same position as the target's.
++        """
++        cut = prefill_start + tap.at
++        states = params["export_states"]
++        for a, b in ((prefill_start, cut), (cut, prefill_end)):
++            i, j = a - prefill_start, b - prefill_start
++            part = {
++                **params,
++                "export_states": [s[:, i:j] for s in states],
++                "cache_seqlens": params["cache_seqlens"] + i,
++            }
++            self.update_draft_from_prefill(seq, prefill_ids[:, i:j], a, b, part)
++            if b == cut and self.recurrent_state.draft.position == cut:
++                draft = self.recurrent_state.draft
++                tap.draft = stash_async(self.generator.recurrent_cache, draft.stash, draft.checkpoint_size)
++
++
+     def update_draft_from_prefill(
+         self, seq, prefill_ids: torch.Tensor, prefill_start: int, prefill_end: int, params: dict
+     ):
+@@ -1942,6 +1982,19 @@ class Job:
+             self._mm_exact_spans = spans
+         return spans
+ 
++    def stash_recurrent_tap(self, cache, tap):
++        """
++        Store the checkpoint a prefill pass took at the prompt's last page boundary, short of the pass's end.
++        """
++        stashed = tap.finish(cache)
++        if stashed is None:
++            return
++        page = self.sequences[0].allocated_pages[tap.position // PAGE_SIZE - 1]
++        assert tap.position % PAGE_SIZE == 0 and page.kv_position == PAGE_SIZE
++        cache.adopt(page.phash, stashed)
++        self.last_recurrent_checkpoint_pos = tap.position
++
++
+     def maybe_stash_recurrent(self, cache, interval = None):
+         """
+         Store the current recurrent state if the sequence is at a checkpoint boundary.
+@@ -1999,7 +2052,8 @@ class Job:
+         self.drop_rolling_checkpoint()
+         if self.last_recurrent_checkpoint_pos != pos:
+             self.pipeline_flush()
+-            self.rolling_stash = self.recurrent_state.stash()
++            state = self.recurrent_state
++            self.rolling_stash = stash_async(self.generator.recurrent_cache, state.stash, state.checkpoint_size)
+ 
+ 
+     def drop_rolling_checkpoint(self):
+@@ -2061,7 +2115,12 @@ class Job:
+         position in the recurrent cache, or None if no eligible stash remains.
+         """
+         if self.rolling_stash is not None and self.rolling_stash["position"] <= target_pos:
+-            return self.rolling_stash
++            try:
++                settle_stash(self.rolling_stash)
++                return self.rolling_stash
++            except StashFailed:
++                # An older checkpoint, or a replay from the start, serves as well
++                self.drop_rolling_checkpoint()
+         seq = self.sequences[0]
+         rc = self.generator.recurrent_cache
+         for pi in range(target_pos // PAGE_SIZE - 1, -1, -1):
+diff --git a/exllamav3/modules/gated_delta_net.py b/exllamav3/modules/gated_delta_net.py
+index 9af2fa99..66a9ac93 100644
+--- a/exllamav3/modules/gated_delta_net.py
++++ b/exllamav3/modules/gated_delta_net.py
+@@ -33,6 +33,18 @@ _conv_token_major = os.environ.get("EXL3_GDN_CONV_TOKEN_MAJOR", "1") != "0"
+ # Prefill internal sub-chunk size (tokens across batch) for bounding projection/conv/norm scratch
+ # on large chunks (e.g. 32k -> 8x4k); 0 disables
+ _gdn_sub_chunk = int(os.environ.get("EXL3_PREFILL_SUB_CHUNK", "4096"))
++
++
++def _row_blocks(rows: int, size: int, split: int = 0):
++    """[t0, t1) blocks of at most `size` rows covering [0, rows), with a boundary at `split` (0: none)"""
++    out, t = [], 0
++    while t < rows:
++        e = min(t + size, rows)
++        if t < split < e:
++            e = split
++        out.append((t, e))
++        t = e
++    return out
+ from ..model.model_tp_shared import TPTensorWrapper
+ from .gated_delta_net_fn import causal_conv1d_update, gated_delta_rule_fn
+ from ..cache.recurrent import (
+@@ -462,13 +474,17 @@ class GDNLayerState:
+         return self._rewind_layer
+ 
+ 
+-    def stash(self, slot, position: int = 0, parity: int = 0):
++    supports_tap = True
++
++    def live_state(self, slot, parity: int = 0):
++        """The slot's committed state, as views: what a checkpoint holds"""
+         cdim = self.module.conv_kernel_size
+         row = 2 * slot + parity
+-        return (
+-            host_copy(self.recurrent_state[row : row + 1]),
+-            host_copy(self.conv_state[slot, :, :cdim])
+-        )
++        return self.recurrent_state[row : row + 1], self.conv_state[slot, :, :cdim]
++
++
++    def stash(self, slot, position: int = 0, parity: int = 0):
++        return tuple(host_copy(t) for t in self.live_state(slot, parity))
+ 
+ 
+     def unstash(self, slot, stashed, position: int = 0, parity: int = 0):
+@@ -1567,13 +1583,15 @@ class GatedDeltaNet(Module):
+         # Torch path. Subdivide long prefill chunks into bounded row blocks carrying the conv and
+         # recurrent states across blocks so projection/conv/norm scratch stays flat above the
+         # sub-chunk size while keeping identical math (FLA scan already sub-chunks at 2048).
++        # A checkpoint inside the pass (cache/recurrent.CheckpointTap) is one more block boundary
++        tap = params.get("recurrent_tap") if save_state and bsz == 1 and not save_history else None
+         sub = _gdn_sub_chunk
+-        if (
++        if tap is not None or (
+             sub > 0 and bsz * seqlen > sub and seqlen > 1 and
+             not save_history and not spec_step and
+             "capture" not in params and "capture_sens" not in params
+         ):
+-            sub_seq = max(1, sub // bsz)
++            sub_seq = max(1, sub // bsz) if sub > 0 else seqlen
+             if not save_state:
+                 # Carry temporary per-call state across sub-chunks for stateless forwards / autosplit_measure
+                 conv_state = torch.zeros(
+@@ -1589,8 +1607,7 @@ class GatedDeltaNet(Module):
+                 recurrent_slots = torch.arange(bsz, dtype = torch.int32, device = self.device)
+                 slots_scan = recurrent_slots
+             out = None
+-            for t0 in range(0, seqlen, sub_seq):
+-                t1 = min(t0 + sub_seq, seqlen)
++            for t0, t1 in _row_blocks(seqlen, sub_seq, tap.at if tap is not None else 0):
+                 xs = x[:, t0:t1]
+                 if not xs.is_contiguous():
+                     xs = xs.contiguous()
+@@ -1603,6 +1620,8 @@ class GatedDeltaNet(Module):
+                     out = torch.empty((bsz, seqlen, osub.shape[-1]), dtype = osub.dtype, device = osub.device)
+                 out[:, t0:t1].copy_(osub)
+                 del osub
++                if tap is not None and t1 == tap.at:
++                    tap.take(layer_instance, *rsl.live_state(rsg[0].slot, rsg[0].parity))
+             x = out
+         else:
+             x = self._forward_chunk(
+diff --git a/exllamav3/modules/ple.py b/exllamav3/modules/ple.py
+index c94e437f..55496f55 100644
+--- a/exllamav3/modules/ple.py
++++ b/exllamav3/modules/ple.py
+@@ -120,6 +120,11 @@ class PLELayerState:
+             temp = self.id_state[slot, p - self.ctx : p].clone()
+             self.id_state[slot, :self.ctx].copy_(temp)
+ 
++    @property
++    def supports_tap(self):
++        # The conv-less forms keep no conv column to hand over
++        return bool(self.module.conv_kernel_size) and self.win > 0
++
+     def stash(self, slot, position: int = 0):
+         return (host_copy(self.conv_state[slot, :, :self.win]), host_copy(self.id_state[slot, :self.ctx]))
+ 
+@@ -529,13 +534,15 @@ class PLELayer(Module):
+         token_history: torch.Tensor,
+         params: dict,
+         conv_state: torch.Tensor | None = None,
++        split: tuple | None = None,
+     ):
+         """
+         streams: (bsz, seq, hc_mult, hidden) fp32 residual stack;
+         token_history: (bsz, (ngram_size - 1) + seq) token ids (eos-padded at sequence start).
+         Returns (delta (bsz, seq, hc_mult, hidden) fp32 to add to the streams, or None when the
+         fast path has already added it into `streams` in place; full conv column
+-        stream — see _short_conv). The layer sits at the front of the forward pass and was
++        stream — see _short_conv). split: (rows, callback) hands the conv state behind the first `rows`
++        rows of a single sequence to the callback (cache/recurrent.CheckpointTap). The layer sits at the front of the forward pass and was
+         host-bound issued op-by-op from python; the whole sequence runs as one ext call
+         (ple_forward_streams), with the op-by-op form kept below as the reference.
+         """
+@@ -567,6 +574,9 @@ class PLELayer(Module):
+             # keeps (state and history writes)
+             sub = _ple_sub_range if _ple_sub_range > 0 else seq
+             slabs = [(0, seq)] if bsz > 1 or seq <= sub else [(t0, min(t0 + sub, seq)) for t0 in range(0, seq, sub)]
++            if split is not None:
++                cuts = sorted({0, split[0], seq} | {t0 for t0, _ in slabs})
++                slabs = list(zip(cuts[:-1], cuts[1:]))
+             cs = conv_state.contiguous() if conv_state is not None else None
+             delta = None
+             for t0, t1 in slabs:
+@@ -589,6 +599,8 @@ class PLELayer(Module):
+                 streams[:, t0:t1].add_(delta)
+                 if len(slabs) > 1:
+                     cs = conv_stream[:, :, -self.conv_state_len:].contiguous()
++                if split is not None and t1 == split[0]:
++                    split[1](conv_stream[0, :, -self.conv_state_len:])
+             return None, conv_stream
+         if self.kv_proj is not None and not self.conv_kernel_size and not adapted \
+                 and self.kv_proj.quant_type == "fp16" and self.kv_proj.inner.bias is None \
+@@ -612,7 +624,10 @@ class PLELayer(Module):
+                     delta.mul_(keep[:, t0:t1, None, None])
+                 streams[:, t0:t1].add_(delta)
+             return None, None
+-        return self.forward_streams_reference(streams, emb, params, conv_state)
++        delta, conv_stream = self.forward_streams_reference(streams, emb, params, conv_state)
++        if split is not None and conv_stream is not None:
++            split[1](conv_stream[0, :, split[0] : split[0] + self.conv_state_len])
++        return delta, conv_stream
+ 
+     def forward_streams_reference(self, streams, emb, params, conv_state = None):
+         """Op-by-op form of forward_streams (torch + individual ext kernels)."""
+@@ -907,7 +922,12 @@ class PLELayer(Module):
+         if rsl is not None:
+             conv_state, id_state = rsl.get_state_tensors()
+             cs = torch.stack([conv_state[s, :, :win] for s in slots]).to(x.device) if win else None
+-            delta, conv_stream = self.forward_streams(x, history, params, conv_state = cs)
++            tap = params.get("recurrent_tap") if not save_history and len(slots) == 1 else None
++            split = None
++            if tap is not None:
++                key = (self.layer_idx, params.get("layer_instance", 0))
++                split = (tap.at, lambda conv: tap.take(key, conv, history[0, tap.at : tap.at + ctx]))
++            delta, conv_stream = self.forward_streams(x, history, params, conv_state = cs, split = split)
+             for i, s in enumerate(slots):
+                 if save_history:
+                     if conv_stream is not None:
+diff --git a/tests/cache/test_stash_writer.py b/tests/cache/test_stash_writer.py
+new file mode 100644
+index 00000000..98d374dd
+--- /dev/null
++++ b/tests/cache/test_stash_writer.py
+@@ -0,0 +1,177 @@
++"""
++Recurrent checkpoints copied through page-locked staging (cache/recurrent.StashWriter): interrupts and failures along the
++way, contents when the copies are late, what reaches the disk tier, and a failed rolling checkpoint.
++"""
++
++import gc
++from types import SimpleNamespace
++
++import pytest
++import torch
++
++from exllamav3.cache import recurrent
++from exllamav3.cache.recurrent import RecurrentCache, StashFailed, StashWriter, settle_stash, stash_async
++
++
++@pytest.fixture
++def cache(monkeypatch):
++    monkeypatch.setattr(recurrent, "_async_stash", True)
++    return RecurrentCache(SimpleNamespace(loaded_tp = False))
++
++
++def busy(device):
++    """Keep the stream occupied for a few hundred ms, so that copies queued behind it are late"""
++    a = torch.rand((4096, 4096), device = device)
++    for _ in range(60):
++        a = torch.softmax(a @ a, dim = -1)
++    return a
++
++
++def stash(cache, device, value, late = False, kb = 1024):
++    src = torch.full((kb, 256), float(value), device = device)
++    keep = busy(device) if late else None
++    st = stash_async(cache, lambda: {"target": {0: recurrent.host_copy(src)}, "checkpoint_size": src.nbytes}, src.nbytes)
++    src.fill_(-1.0)             # the stash holds the state as it was when taken
++    del keep
++    return st
++
++
++def holds(st, value):
++    settle_stash(st)
++    return bool((st["target"][0] == value).all())
++
++
++def test_contents_and_order(cache, device):
++    sts = [stash(cache, device, v, late = v == 0) for v in range(5)]
++    assert all(b is not None for b in cache.writer.buffers)
++    assert all(holds(st, v) for v, st in enumerate(sts))
++    st = stash(cache, device, 7)
++    torch.cuda.synchronize(device)
++    cache.finish_copies()
++    assert not st["pending"].items and holds(st, 7)
++
++
++def test_interrupted_begin(cache, device, monkeypatch):
++    """Ctrl-C while the third checkpoint waits for the first: nothing is lost, and nobody waits for a batch that never ends"""
++    first, second = stash(cache, device, 1, late = True), stash(cache, device, 2)
++    events = first["pending"].events
++    real = dict(events)
++    ctrl_c = SimpleNamespace(synchronize = lambda: (_ for _ in ()).throw(KeyboardInterrupt()), query = lambda: False)
++    for d in events:
++        events[d] = ctrl_c
++    before = (list(cache.writer.busy), cache.writer.next)
++    with pytest.raises(KeyboardInterrupt):
++        stash(cache, device, 3)
++    assert (list(cache.writer.busy), cache.writer.next) == before
++    events.update(real)
++    third = stash(cache, device, 3)
++    assert holds(first, 1) and holds(second, 2) and holds(third, 3)
++
++
++def test_late_copies_without_an_event(cache, device, monkeypatch):
++    """The point of the copies cannot be recorded: whoever needs them waits for the stream instead"""
++    for v in range(2):
++        settle_stash(stash(cache, device, v))
++    with monkeypatch.context() as mp:
++        mp.setattr(torch.cuda, "Event", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("out of memory")))
++        st = stash(cache, device, 5, late = True)
++    others = [stash(cache, device, v) for v in (6, 7)]      # the second one needs its staging
++    assert holds(st, 5) and holds(others[0], 6) and holds(others[1], 7)
++
++
++def test_first_error_survives_and_staging_is_not_reused(cache, device):
++    for v in range(2):
++        settle_stash(stash(cache, device, v))
++    slot, buf = cache.writer.next, cache.writer.buffers[cache.writer.next]
++    src = torch.full((1024, 256), 9.0, device = device)
++    keep = busy(device)
++
++    def make():
++        recurrent.host_copy(src)
++        raise ValueError("first error")
++
++    with pytest.raises(ValueError, match = "first error"):
++        stash_async(cache, make)
++    assert cache.writer.buffers[slot] is None and buf is not None
++    assert getattr(recurrent._stash_batch, "current", None) is None
++    sts = [stash(cache, device, v) for v in (10, 11, 12)]
++    assert all(holds(st, v) for st, v in zip(sts, (10, 11, 12)))
++    del keep
++
++
++def test_owner_collected_while_a_batch_is_pending(cache, device):
++    other = RecurrentCache(SimpleNamespace(loaded_tp = False))
++    st = [stash(other, device, v, late = v == 1) for v in (1, 2)]
++    del other
++    gc.collect()
++    mine = [stash(cache, device, v) for v in (3, 4)]        # may well get the memory
++    assert holds(st[0], 1) and holds(st[1], 2) and holds(mine[0], 3) and holds(mine[1], 4)
++
++
++def test_close_frees_the_staging(cache, device):
++    st = [stash(cache, device, v, late = v == 1) for v in (1, 2)]
++    cache.close()
++    cache.close()
++    assert cache.writer.buffers == [None, None]
++    assert holds(st[0], 1) and holds(st[1], 2)
++
++
++def test_dropped_stash_never_writes_its_buffers(cache, device):
++    """Its buffers go to the next checkpoint while its copies may still be waiting in the staging"""
++    old = stash(cache, device, 1, late = True)
++    ptr = old["target"][0].data_ptr()
++    cache.recycle(old)
++    new = stash(cache, device, 2)
++    assert new["target"][0].data_ptr() == ptr
++    third = stash(cache, device, 3)                         # reuses the dropped one's staging
++    assert holds(new, 2) and holds(third, 3)
++
++
++def failed(position = 256, size = 40):
++    batch = StashWriter().begin()
++    batch.error = RuntimeError("copy boom")
++    return {"position": position, "checkpoint_size": size, "target": {}, "pending": batch}
++
++
++@pytest.mark.nogpu
++@pytest.mark.parametrize("fails", [False, True])
++def test_rekey_settles_before_the_disk_writer(fails):
++    cache, written = RecurrentCache(SimpleNamespace(loaded_tp = False)), []
++    st = failed() if fails else {"position": 256, "checkpoint_size": 64, "target": {}, "pending": cache.writer.begin()}
++    cache._insert(b"old", st, persist = False)
++    cache.disk_tier = SimpleNamespace(
++        rekey_state = lambda old, new, st: written.append((new, "pending" in st)),
++        has_state = lambda k: False, read_state = lambda k: None, release_after_write = lambda st, give: give(st))
++    cache.rekey(b"old", b"new")
++    assert written == ([] if fails else [(b"new", False)])
++    assert (b"new" in cache) != fails and b"old" not in cache
++
++
++@pytest.mark.nogpu
++def test_failed_copy_is_a_miss_and_evicts_quietly():
++    cache = RecurrentCache(SimpleNamespace(loaded_tp = False), max_size = 100)
++    for key in (b"a", b"b"):
++        cache._insert(key, failed(), persist = False)
++    assert cache.get_stashed(b"a") is None and b"a" not in cache
++    cache._insert(b"c", {"position": 256, "checkpoint_size": 90, "target": {}}, persist = False)
++    assert list(cache) == [b"c"]
++    assert not cache.keeps(SimpleNamespace(checkpoint_size = 101)) and cache.keeps(SimpleNamespace(checkpoint_size = 100))
++    with pytest.raises(StashFailed):
++        settle_stash(failed())
++
++
++@pytest.mark.nogpu
++@pytest.mark.parametrize("older", [True, False])
++def test_failed_rolling_checkpoint_falls_back(older):
++    from exllamav3.constants import PAGE_SIZE
++    from exllamav3.generator.job import Job
++    cache = RecurrentCache(SimpleNamespace(loaded_tp = False))
++    kept = {"position": PAGE_SIZE, "checkpoint_size": 8, "target": {}}
++    if older:
++        cache._insert(b"p0", kept, persist = False)
++    job = Job.__new__(Job)
++    job.generator = SimpleNamespace(recurrent_cache = cache)
++    job.sequences = [SimpleNamespace(allocated_pages = [SimpleNamespace(phash = b"p%d" % i) for i in range(4)])]
++    job.rolling_stash = failed(position = 3 * PAGE_SIZE)
++    assert job.find_recurrent_stash(3 * PAGE_SIZE + 5) is (kept if older else None)
++    assert job.rolling_stash is None

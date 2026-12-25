@@ -1,0 +1,233 @@
+From 9e78a1db8aa104f82fe906fbd32ee405586da93c Mon Sep 17 00:00:00 2001
+From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 20:24:14 +0530
+Subject: [PATCH 32/33] Recurrent checkpoints: pre-reserve staging buffers at
+ generator startup
+
+Reserve page-locked checkpoint staging when the Generator is constructed rather
+than during the first replies, without allocating a recurrent state slot that an
+earlier generator on the same model might still be reading from.
+---
+ exllamav3/cache/recurrent.py                 | 51 ++++++++++++++----
+ exllamav3/generator/generator.py             |  3 ++
+ tests/cache/test_stash_writer.py             | 27 ++++++++++
+ tests/generator/test_checkpoint_intervals.py | 56 ++++++++++++++++++--
+ 4 files changed, 123 insertions(+), 14 deletions(-)
+
+diff --git a/exllamav3/cache/recurrent.py b/exllamav3/cache/recurrent.py
+index b5da0f7e..7886c4fa 100644
+--- a/exllamav3/cache/recurrent.py
++++ b/exllamav3/cache/recurrent.py
+@@ -190,6 +190,33 @@ class StashWriter:
+         self.need = 0                       # staging bytes the largest batch so far wanted
+         self.next = 0
+ 
++    def _fit(self, slot: int, nbytes: int) -> bool:
++        """Staging for a stash of nbytes in a slot that is not in use"""
++        if nbytes:
++            self.need = max(self.need, nbytes + (256 << 10))    # the tensors start at multiples of 256 bytes
++        buf = self.buffers[slot]
++        if self.need and (buf is None or buf.numel() < self.need):
++            try:
++                self.buffers[slot] = torch.empty((self.need,), dtype = torch.uint8, pin_memory = True)
++            except Exception as e:
++                if not out_of_memory(e):
++                    raise
++                return False    # no page-locked memory to be had: the copies stay synchronous
++        return True
++
++
++    def reserve(self, nbytes: int):
++        """
++        Allocate the staging for stashes of nbytes now, ahead of the first one, which otherwise comes at the first page
++        boundary of a reply. With a model that fills the system memory, 16 MB of page-locked memory took up to 440 ms
++        there: the kernel moves and swaps pages to find room, and amdgpu stops the process's queues for as long as pages
++        it has registered (the CPU experts) are being moved
++        """
++        for slot in range(self.SLOTS):
++            if self.busy[slot] is None and not self._fit(slot, nbytes):
++                return
++
++
+     def begin(self, nbytes: int = 0):
+         """nbytes: what the stash will hold, if known"""
+         slot = self.next
+@@ -200,16 +227,7 @@ class StashWriter:
+             except StashFailed:
+                 pass            # for the reader of that stash to find out
+         # Nothing has changed up to here, should the wait be interrupted
+-        if nbytes:
+-            self.need = max(self.need, nbytes + (256 << 10))    # the tensors start at multiples of 256 bytes
+-        buf = self.buffers[slot]
+-        if self.need and (buf is None or buf.numel() < self.need):
+-            try:
+-                self.buffers[slot] = torch.empty((self.need,), dtype = torch.uint8, pin_memory = True)
+-            except Exception as e:
+-                if not out_of_memory(e):
+-                    raise
+-                # No page-locked memory to be had: the copies stay synchronous
++        self._fit(slot, nbytes)
+         batch = self.busy[slot] = StashWriter.Batch(self, slot)
+         self.next = (slot + 1) % self.SLOTS
+         return batch
+@@ -475,6 +493,19 @@ class RecurrentCache(OrderedDict):
+         }
+ 
+ 
++    def reserve_staging(self, caches):
++        """
++        Take the memory that checkpoints of these caches' recurrent layers are copied through now instead of during a reply.
++        Asks the layers for the size: a state would have it as well, but a new one clears its slot on the device, which
++        another generator on the same model may still be reading a checkpoint from
++        """
++        if not _async_stash or not torch.cuda.is_available() or self.model.loaded_tp:
++            return
++        size = sum(l.get_checkpoint_size() for c in caches for l in c.get_all_recurrent_layers().values())
++        if 0 < size <= self.max_size:
++            self.writer.reserve(size)
++
++
+     def finish_copies(self):
+         """Move checkpoints that have reached the staging on into their own buffers. For a moment when the caller would
+         only wait for the device"""
+diff --git a/exllamav3/generator/generator.py b/exllamav3/generator/generator.py
+index 8a516626..3a05ea65 100644
+--- a/exllamav3/generator/generator.py
++++ b/exllamav3/generator/generator.py
+@@ -450,6 +450,9 @@ class Generator:
+             "checkpoint interval must be a multiple of the page size (256)"
+         self.recurrent_checkpoint_interval = recurrent_checkpoint_interval
+         self.recurrent_checkpoint_interval_pp = recurrent_checkpoint_interval_pp
++        if self.recurrent_cache is not None:
++            self.recurrent_cache.reserve_staging(
++                [c for c, on in ((cache, self.target_recurrent), (draft_cache, self.draft_recurrent)) if on])
+         self.rolling_checkpoint = rolling_checkpoint and self.recurrent_cache is not None
+ 
+         # One pipeline per model: a retired generator may not have been closed
+diff --git a/tests/cache/test_stash_writer.py b/tests/cache/test_stash_writer.py
+index 98d374dd..78f2e425 100644
+--- a/tests/cache/test_stash_writer.py
++++ b/tests/cache/test_stash_writer.py
+@@ -51,6 +51,33 @@ def test_contents_and_order(cache, device):
+     assert not st["pending"].items and holds(st, 7)
+ 
+ 
++def recurrent_layers(*sizes):
++    return SimpleNamespace(get_all_recurrent_layers = lambda: {i: SimpleNamespace(get_checkpoint_size = lambda n = n: n)
++                                                              for i, n in enumerate(sizes)})
++
++
++def test_reserved_staging(cache, device, monkeypatch):
++    """The staging is there before the first checkpoint, which then allocates none; without memory for it nothing breaks"""
++    cache.reserve_staging([recurrent_layers(1 << 19, 1 << 18), recurrent_layers(1 << 18)])
++    before = [b.data_ptr() for b in cache.writer.buffers]
++    sts = [stash(cache, device, v) for v in range(3)]
++    assert [b.data_ptr() for b in cache.writer.buffers] == before
++    assert all(holds(st, v) for v, st in enumerate(sts))
++
++    other = RecurrentCache(SimpleNamespace(loaded_tp = False))
++    other.reserve_staging([recurrent_layers(other.max_size, 1)])    # never stashed at all
++    assert other.writer.buffers == [None, None]
++    real = torch.empty
++    def none_left(*a, **k):
++        if k.get("pin_memory"):
++            raise RuntimeError("HIP out of memory")
++        return real(*a, **k)
++    monkeypatch.setattr(recurrent.torch, "empty", none_left)
++    other.reserve_staging([recurrent_layers(1 << 20)])
++    assert other.writer.buffers == [None, None]
++    assert holds(stash(other, device, 5), 5)
++
++
+ def test_interrupted_begin(cache, device, monkeypatch):
+     """Ctrl-C while the third checkpoint waits for the first: nothing is lost, and nobody waits for a batch that never ends"""
+     first, second = stash(cache, device, 1, late = True), stash(cache, device, 2)
+diff --git a/tests/generator/test_checkpoint_intervals.py b/tests/generator/test_checkpoint_intervals.py
+index 52e3b3e6..c3ba0622 100644
+--- a/tests/generator/test_checkpoint_intervals.py
++++ b/tests/generator/test_checkpoint_intervals.py
+@@ -2,13 +2,16 @@
+ Recurrent checkpoint interval arguments of Generator: unaligned intervals are rejected, defaults and the
+ architecture default apply, an explicit interval overrides it, and the prefill interval is kept as given, since
+ checkpoints no longer need a fixed grid. Checked against the documented argument contract with a stub model and cache, without GPU memory.
++Also here: the staging for checkpoints is reserved when the generator is created.
+ """
+ 
+ from types import SimpleNamespace
+ from unittest.mock import Mock, patch
+ 
+ import pytest
++import torch
+ 
++from exllamav3.cache import recurrent
+ from exllamav3.generator.generator import Generator
+ 
+ pytestmark = pytest.mark.nogpu
+@@ -16,14 +19,29 @@ pytestmark = pytest.mark.nogpu
+ UNALIGNED = (1, 255, 257, 1000, 32769)
+ 
+ 
+-def make_generator(recurrent = True, default_interval = None, **kwargs):
++def make_cache(layer_sizes):
++    """A cache whose recurrent layers have checkpoints of these sizes. No state may be made while a generator is created"""
++    layers = {i: SimpleNamespace(get_checkpoint_size = Mock(return_value = n)) for i, n in enumerate(layer_sizes)}
++    return SimpleNamespace(num_slots = 4, max_history = 8, max_num_tokens = 4096, reset_states = Mock(),
++                           get_all_recurrent_layers = lambda: layers,
++                           get_new_state = Mock(side_effect = AssertionError("clears a slot that may be in use")))
++
++
++def make_generator(recurrent = True, default_interval = None, layer_sizes = (), draft_sizes = None, loaded_tp = False,
++                   **kwargs):
+     caps = {"recurrent_states": recurrent}
+     if default_interval is not None:
+         caps["default_recurrent_checkpoint_interval"] = default_interval
+-    model = SimpleNamespace(config = SimpleNamespace(vocab_size = 256), caps = caps)
+-    cache = SimpleNamespace(num_slots = 4, max_history = 0, reset_states = Mock())
++    model = SimpleNamespace(config = SimpleNamespace(vocab_size = 256), caps = caps, loaded_tp = loaded_tp)
++    cache = make_cache(layer_sizes)
++    if draft_sizes is not None:
++        kwargs.update(draft_model = SimpleNamespace(config = model.config, caps = {"recurrent_states": True}),
++                      draft_cache = make_cache(draft_sizes))
++    # Page-locked buffers of a generator with a draft model need a device
++    empty = torch.empty
+     with patch("exllamav3.generator.generator.PageTable", return_value = SimpleNamespace(max_pages = 16)), \
+-         patch("exllamav3.generator.generator.ThreadPoolExecutor"):
++         patch("exllamav3.generator.generator.ThreadPoolExecutor"), \
++         patch("exllamav3.generator.generator.torch.empty", lambda *a, pin_memory = False, **k: empty(*a, **k)):
+         return Generator(model, cache, tokenizer = None, **kwargs)
+ 
+ 
+@@ -61,3 +79,33 @@ def test_explicit_interval_overrides_architecture_default():
+ def test_aligned_prefill_interval_is_kept_regardless_of_chunk_size(interval):
+     gen = make_generator(recurrent_checkpoint_interval_pp = interval, max_chunk_size = 2048)
+     assert gen.recurrent_checkpoint_interval_pp == interval
++
++
++@pytest.fixture
++def reserved(monkeypatch):
++    """The sizes staging is reserved for"""
++    sizes = []
++    monkeypatch.setattr(recurrent.torch.cuda, "is_available", lambda: True)
++    monkeypatch.setattr(recurrent, "_async_stash", True)
++    monkeypatch.setattr(recurrent.StashWriter, "reserve", lambda self, nbytes: sizes.append(nbytes))
++    return sizes
++
++
++def test_staging_is_reserved_for_a_whole_checkpoint(reserved):
++    """All recurrent layers of the target, and of the draft model too if it has any. Without making a state for it, see make_cache"""
++    make_generator(layer_sizes = (1000, 2000))
++    make_generator(layer_sizes = (1000, 2000), draft_sizes = (500,))
++    make_generator(layer_sizes = (1000, 2000), recurrent_cache_size = 3000)
++    assert reserved == [3000, 3500, 3000]
++
++
++@pytest.mark.parametrize("why", ["no recurrent layers", "larger than the cache", "tensor parallel", "synchronous", "no device"])
++def test_nothing_reserved(reserved, monkeypatch, why):
++    kwargs = {"no recurrent layers": dict(recurrent = False), "larger than the cache": dict(recurrent_cache_size = 2999),
++              "tensor parallel": dict(loaded_tp = True)}.get(why, {})
++    if why == "synchronous":
++        monkeypatch.setattr(recurrent, "_async_stash", False)
++    if why == "no device":
++        monkeypatch.setattr(recurrent.torch.cuda, "is_available", lambda: False)
++    make_generator(layer_sizes = (1000, 2000), **kwargs)
++    assert reserved == []

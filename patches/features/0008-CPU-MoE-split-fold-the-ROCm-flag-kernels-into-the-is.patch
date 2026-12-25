@@ -1,7 +1,7 @@
 From 92f6331bc4c8f556ac48c5e71495ec699d2378b1 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 23:45:12 +0530
-Subject: [PATCH 08/30] CPU MoE split: fold the ROCm flag kernels into the
+Subject: [PATCH 08/33] CPU MoE split: fold the ROCm flag kernels into the
  issue and collect launches
 
 On ROCm the decode-size split handoff runs its flags as one-thread kernels

@@ -5,15 +5,15 @@ TabbyAPI needs no patch because it accepts ROCm GPUs natively since `2fd6cc7` (t
 
 | File | Applied by `setup/build_exllamav3.sh` | Contents |
 |---|---|---|
-| `exllamav3-rdna4.patch` | Always | Full combined diff: `git diff a7c9ade2 e77abf88` (61 files). |
-| `features/*.patch` | No | Same changes split into 30 atomic commits for reading and review. |
+| `exllamav3-rdna4.patch` | Always | Full combined diff: `git diff a7c9ade2 309c1e4e` (73 files). |
+| `features/*.patch` | No | Same changes split into 33 atomic commits for reading and review. |
 | `previous/exllamav3-rdna4-62258151.patch` | Only if you select the `62258151` base (`setup/versions.sh`) | Unchanged 30-commit patch for the previous `62258151` (`v1.7.5+53`) base. |
 | `previous/exllamav3-rdna4-603c31c4.patch` | Only if you select the `603c31c4` base (`setup/versions.sh`) | Unchanged 28-commit patch for the previous `603c31c4` (`v1.7.5`) base. |
 | `previous/exllamav3-rdna4-7c6c5b1f.patch` | Only if you select the `7c6c5b1f` base (`setup/versions.sh`) | Unchanged 6-commit patch for the older `7c6c5b1f` base. |
 | `previous/exllamav3-rdna4-0662fac.patch` | Only if you select the `0662fac` base (`setup/versions.sh`) | Unchanged patch for the older `0662fac` base. |
 | `previous/pr423-dflash2-rejection-sampling-0662fac.patch` | Only with `WITH_PR423=1` on the `0662fac` base | Open upstream PR #423 by Rafa ([@rafatxf](https://github.com/rafatxf)), including review fixes. |
 
-`pr/1-base-a7c9ade2` (tip `e77abf88`) is our verified 30-commit stack rebased onto `a7c9ade2` (`v1.7.6+`): the 28 core RDNA4 + Zen 5 commits plus the 2 vetted picks (`0029` fused sandwich RMSNorm, `0030` 3 bpw funnel-shift unpack). The combined patch is the validated artifact that `setup/build_exllamav3.sh` compiles. The 30 files in `features/` are `git format-patch` output from `a7c9ade2..e77abf88`; applying `exllamav3-rdna4.patch` with `git apply` or all 30 patches in order with `git am` on `a7c9ade2` yields the byte-identical tree (`462570b7`).
+`pr/2-cache-ckpt-a7c9ade2` (tip `309c1e4e`) extends the 30-commit `a7c9ade2` base (`e77abf88`) with 3 commits for recurrent checkpoint stashing/pre-reservation (`0031`–`0032`) and the moving expert cache (`0033`). The combined patch is the validated artifact that `setup/build_exllamav3.sh` compiles. The 33 files in `features/` are `git format-patch` output from `a7c9ade2..309c1e4e`; applying `exllamav3-rdna4.patch` with `git apply` or all 33 patches in order with `git am` on `a7c9ade2` yields the byte-identical tree (`d8c1a644`).
 
 ## Commit breakdown
 
@@ -66,6 +66,12 @@ Changes from open upstream PRs, reviewed three ways, fixed, tested and A/B bench
 Dropped after benchmarking: [#791](https://github.com/turboderp-org/exllamav3/pull/791) (batched MoE reconstruct above 128 rows by default on gfx12). It only changes two defaults, and on this stack 16k prefill got 0.6 to 1.2% slower on NemoChonk and Qwen4; `0018`'s native tiles already cover those rows. To try it: `EXL3_MOE_BATCH_RECON=1 EXL3_MOE_FUSED_ROWS=128`. Not pulled in: #798, #755, #788, #813, #816, #821, #836, `EXL3_DFLASH2_PIN_CONV`, and bernardolsp's `exl3-glimmer-512k`, `exl3-nemo-next`, `exl3-tree16-gfx12` and `exl3-rope-asymkv-gfx12` patches.
 
 All fixes from the independent adversarial reviews are folded into the first 28 commits.
+
+### Moving expert cache & recurrent checkpoint staging (`0031`–`0033`, `309c1e4e`)
+
+- `0031` (`88541915`): take last-page recurrent checkpoints inside the prefill pass (`CheckpointTap`, `EXL3_RECURRENT_TAP=0` disables) and stage checkpoint stashes asynchronously via `StashWriter` (`EXL3_RECURRENT_ASYNC_STASH=0` restores synchronous copies), isolating OOM failures per job.
+- `0032` (`9e78a1db`): pre-reserve page-locked recurrent checkpoint staging at `Generator` construction without allocating a recurrent state slot.
+- `0033` (`309c1e4e`): moving expert cache (`EXL3_MOE_EXPERT_CACHE=1`, off by default) via `ext.MoeExpertCache`, letting CPU-split MoE GPU slots track active text routing on low-priority background streams with batched `moe_promote_*` / `moe_writeback_*` layout conversion and 256 MiB pinned arena chunks.
 
 ## Porting history
 
@@ -172,8 +178,8 @@ Enable it on the previous base with `WITH_PR423=1 setup/build_exllamav3.sh` (plu
 `setup/regen_patches.sh` generates the combined diff, per-commit files under `features/`, and mail patches from a local checkout carrying the work branch. The current files came from:
 
 ```bash
-setup/regen_patches.sh --repo "$WORK" a7c9ade2940f58281d77a556699ccb3c1bfe8454 pr/1-base-a7c9ade2
-setup/regen_patches.sh --features patches/features --repo "$WORK" a7c9ade2940f58281d77a556699ccb3c1bfe8454 pr/1-base-a7c9ade2
+setup/regen_patches.sh --repo "$WORK" a7c9ade2940f58281d77a556699ccb3c1bfe8454 pr/2-cache-ckpt-a7c9ade2
+setup/regen_patches.sh --features patches/features --repo "$WORK" a7c9ade2940f58281d77a556699ccb3c1bfe8454 pr/2-cache-ckpt-a7c9ade2
 ```
 
 After porting to a newer upstream commit, regenerate the patches and update `EXLLAMAV3_COMMIT` in `setup/versions.sh`.
