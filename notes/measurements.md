@@ -1,6 +1,6 @@
 # Measurements and details
 
-The detail behind the main [`README.md`](../README.md): how each profile and patch performs, how it was measured, what didn't work, and the known limitations. The scripts are in `bench/` (see [`bench/README.md`](../bench/README.md)); the working notes are in [`notes/research-log.md`](research-log.md) and the code reviews in [`notes/reviews.md`](reviews.md). Context sizes like "80k" mean the server's `max_seq_len`/`cache_size` (80k = 81,920 tokens).
+The detail behind the main [`README.md`](../README.md): how each profile and patch performs, how it was measured, what didn't work, and the known limitations. The scripts are in `bench/` (see [`bench/README.md`](../bench/README.md)). Context sizes like "80k" mean the server's `max_seq_len`/`cache_size` (80k = 81,920 tokens).
 
 ## Contents
 
@@ -1706,7 +1706,7 @@ The Q4W kernel, in the same patch, is a split-decode variant for 4-bit caches: i
 µs per layer at 60k, q_len 8), and it helps at q_len 1 too. It is still bound by LDS shuffles: an fp16 cache runs the
 same kernel at 582 GB/s (91% of peak) while the 4-bit cache gets ~140 GB/s.
 
-**Review fixes**, folded into the commits above. A second model reviewed the patches (`notes/reviews.md`). Fixes: real
+**Review fixes**, folded into the commits above. Fixes: real
 LDS fences around the WMMA exchanges (`__syncwarp()` instead of a bare wave barrier), WMMA gated to gfx1200/gfx1201 at
 runtime, the `EXL3_DEC_*` overrides shared by the eager and graph attention paths and validated, an early exit for idle
 Q4W splits (q_len 1 at 60k: 369 -> 350 µs per layer), and several robustness fixes in the replay code. Greedy output
@@ -1850,7 +1850,7 @@ serve/     run_tabby.sh, run_tabby_inkling.sh, run_tabby_qwen4.sh, run_tabby_gli
 patches/   exllamav3-rdna4.patch, features/ (the same as 17 commits), previous/ (0662fac base and PR #423)
 bench/     speed, context, batching, GPQA and kernel tests (bench/README.md)
 kernels/   standalone HIP experiments: WMMA layout probe, HIP graph repro, hand-written attention
-notes/     measurements.md (this file), research-log.md (the working notes), reviews.md (the code reviews)
+notes/     measurements.md (this file)
 ```
 
 The setup scripts create `.venv/`, `exllamav3/`, `tabbyAPI/`, `deps/`, `models/` and `logs/` in the repo root; all
