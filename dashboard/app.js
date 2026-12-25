@@ -239,6 +239,16 @@
     return `<pattern id="${id}" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" style="fill:${color}" opacity=".18"/><rect width="1.6" height="5" style="fill:${color}"/></pattern>`;
   }
 
+  function svgGrid(m, pw, ticks, y, unit) {
+    let g = '';
+    ticks.forEach((t) => {
+      g += `<line class="grid" x1="${m.l}" x2="${m.l + pw}" y1="${y(t)}" y2="${y(t)}"/>`;
+      g += `<text class="tick" x="${m.l - 8}" y="${y(t) + 3.5}" text-anchor="end">${tickFmt(t)}</text>`;
+    });
+    if (unit) g += `<text class="tick" x="${m.l - 8}" y="${m.t - 12}" text-anchor="end">${esc(unit)}</text>`;
+    return g;
+  }
+
   /**
    * Grouped vertical bar chart.
    * spec: { id, categories:[{label, sub}], series:[{name,color,values,labels,texture}], unit, unitShort, height, refLine:{value,label}, extraTip }
@@ -263,12 +273,7 @@
     const fits = (px) => spec.series.every((s) => s.values.every((v, i) => v == null || textW(lab(s, i), px) <= bw + gap));
     const labelPx = fits(12) ? 12 : fits(11) ? 11 : 0;
 
-    let g = '';
-    ticks.forEach((t) => {
-      g += `<line class="grid" x1="${m.l}" x2="${m.l + pw}" y1="${y(t)}" y2="${y(t)}"/>`;
-      g += `<text class="tick" x="${m.l - 8}" y="${y(t) + 3.5}" text-anchor="end">${tickFmt(t)}</text>`;
-    });
-    if (spec.unit) g += `<text class="tick" x="${m.l - 8}" y="${m.t - 12}" text-anchor="end">${esc(spec.unit)}</text>`;
+    let g = svgGrid(m, pw, ticks, y, spec.unit);
 
     let defs = '';
     spec.series.forEach((s, si) => { if (s.texture) defs += hatch(`tx-${spec.id}-${si}`, s.color); });
@@ -331,12 +336,7 @@
     const pad = Math.min(44, (pw / Math.max(1, nC - 1)) * 0.22);
     const x = (i) => m.l + pad + (nC === 1 ? 0 : ((pw - 2 * pad) / (nC - 1)) * i);
 
-    let g = '';
-    ticks.forEach((t) => {
-      g += `<line class="grid" x1="${m.l}" x2="${m.l + pw}" y1="${y(t)}" y2="${y(t)}"/>`;
-      g += `<text class="tick" x="${m.l - 8}" y="${y(t) + 3.5}" text-anchor="end">${tickFmt(t)}</text>`;
-    });
-    if (spec.unit) g += `<text class="tick" x="${m.l - 8}" y="${m.t - 12}" text-anchor="end">${esc(spec.unit)}</text>`;
+    let g = svgGrid(m, pw, ticks, y, spec.unit);
     spec.categories.forEach((c, i) => {
       g += `<text class="xlabel" x="${x(i)}" y="${m.t + ph + 17}" text-anchor="middle">${esc(c.label)}</text>`;
       if (showSubs) subLines(c).forEach((line, li) => { g += `<text class="tick" x="${x(i)}" y="${m.t + ph + 31 + li * 13}" text-anchor="middle">${esc(line)}</text>`; });
@@ -1482,6 +1482,28 @@
   }
 
 
+  /** Read an SSE ReadableStream, invoking onData(payload) per event (return true to stop early) and optional onBatch(). */
+  async function readSse(body, onData, onBatch) {
+    const reader = body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let idx;
+      let stop = false;
+      while ((idx = buf.search(/\r?\n\r?\n/)) >= 0) {
+        const block = buf.slice(0, idx);
+        buf = buf.slice(idx).replace(/^\r?\n\r?\n/, '');
+        const data = block.split(/\r?\n/).filter((l) => l.startsWith('data:')).map((l) => l.slice(5).replace(/^ /, '')).join('\n');
+        if (data && onData(data)) { stop = true; break; }
+      }
+      if (onBatch) onBatch();
+      if (stop) { try { await reader.cancel(); } catch { /* already closed */ } break; }
+    }
+  }
+
   // ── Streaming chat completion (SSE) ──────────────────────────────────────
   /**
    * POST /v1/chat/completions with stream:true and include_usage. Calls onEvent after every chunk.
@@ -1513,9 +1535,6 @@
       out.error = errText({ status: res.status, json: j });
       return out;
     }
-    const reader = res.body.getReader();
-    const dec = new TextDecoder();
-    let buf = '';
     const handle = (data) => {
       if (data === '[DONE]') { out.done = true; return true; }
       let j;
@@ -1553,21 +1572,7 @@
       return false;
     };
     try {
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buf += dec.decode(value, { stream: true });
-        let idx;
-        let stop = false;
-        while ((idx = buf.search(/\r?\n\r?\n/)) >= 0) {
-          const block = buf.slice(0, idx);
-          buf = buf.slice(idx).replace(/^\r?\n\r?\n/, '');
-          const data = block.split(/\r?\n/).filter((l) => l.startsWith('data:')).map((l) => l.slice(5).replace(/^ /, '')).join('\n');
-          if (data && handle(data)) { stop = true; break; }
-        }
-        onEvent(out);
-        if (stop) { try { await reader.cancel(); } catch { /* already closed */ } break; }
-      }
+      await readSse(res.body, handle, () => onEvent(out));
     } catch (err) {
       out.error = err && err.name === 'AbortError' ? 'stopped' : 'stream interrupted';
     }
@@ -2438,27 +2443,15 @@
         try { j = await res.json(); } catch { j = null; }
         msg = errText({ status: res.status, json: j });
       } else {
-        const reader = res.body.getReader();
-        const dec = new TextDecoder();
-        let buf = '';
-        for (;;) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buf += dec.decode(value, { stream: true });
-          let i;
-          while ((i = buf.search(/\r?\n\r?\n/)) >= 0) {
-            const block = buf.slice(0, i);
-            buf = buf.slice(i).replace(/^\r?\n\r?\n/, '');
-            const data = block.split(/\r?\n/).filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim()).join('');
-            if (!data) continue;
-            try {
-              const j = JSON.parse(data);
-              if (j.error) { msg = j.error.message || String(j.error); continue; }
-              st.textContent = `Loading ${j.model_type || 'model'}: ${fmt0(j.module)} of ${fmt0(j.modules)} modules${j.status === 'finished' ? ', done' : ''}`;
-              if (j.model_type === 'model' && j.status === 'finished') ok = true;
-            } catch { /* keep reading */ }
-          }
-        }
+        await readSse(res.body, (data) => {
+          try {
+            const j = JSON.parse(data.trim());
+            if (j.error) { msg = j.error.message || String(j.error); return false; }
+            st.textContent = `Loading ${j.model_type || 'model'}: ${fmt0(j.module)} of ${fmt0(j.modules)} modules${j.status === 'finished' ? ', done' : ''}`;
+            if (j.model_type === 'model' && j.status === 'finished') ok = true;
+          } catch { /* keep reading */ }
+          return false;
+        });
         if (!ok && !msg) ok = true; // a stream that ends cleanly without an error frame finished loading
       }
     } catch (err) {
@@ -2724,6 +2717,15 @@
     '',
   ].join('\n');
   const litellmRun = 'pip install "litellm[proxy]" && litellm --config litellm.yaml --host 127.0.0.1 --port 4000';
+  const oaiPanelFields = (c, modelLabel, imgLabel) => [
+    ['API Provider', 'OpenAI Compatible'],
+    ['Base URL', c.base],
+    ['API Key', c.env ? 'key from tabbyAPI/api_tokens.yml' : 'none'],
+    [modelLabel, c.model],
+    ['Context Window', String(c.ctx)],
+    ['Max Output', String(c.maxOut)],
+    [imgLabel, c.vision ? 'on' : 'off'],
+  ];
 
   HARNESSES.push(
     {
@@ -2878,15 +2880,7 @@
       ref: 'docs.cline.bot · OpenAI Compatible provider',
       render: (c) => ({
         lede: `Cline keeps these in its settings panel, not a file. Choose <b>OpenAI Compatible</b> and fill in the values for <code>${esc(c.model)}</code>:`,
-        fields: [
-          ['API Provider', 'OpenAI Compatible'],
-          ['Base URL', c.base],
-          ['API Key', c.env ? 'key from tabbyAPI/api_tokens.yml' : 'none'],
-          ['Model ID', c.model],
-          ['Context Window', String(c.ctx)],
-          ['Max Output', String(c.maxOut)],
-          ['Supports Images', c.vision ? 'on' : 'off'],
-        ],
+        fields: oaiPanelFields(c, 'Model ID', 'Supports Images'),
       }),
     },
     {
@@ -2897,15 +2891,7 @@
       ref: 'docs.roocode.com · OpenAI Compatible provider',
       render: (c) => ({
         lede: `Roo Code keeps these in a provider profile. Choose <b>OpenAI Compatible</b> and fill in the values for <code>${esc(c.model)}</code>:`,
-        fields: [
-          ['API Provider', 'OpenAI Compatible'],
-          ['Base URL', c.base],
-          ['API Key', c.env ? 'key from tabbyAPI/api_tokens.yml' : 'none'],
-          ['Model', c.model],
-          ['Context Window', String(c.ctx)],
-          ['Max Output', String(c.maxOut)],
-          ['Image Support', c.vision ? 'on' : 'off'],
-        ],
+        fields: oaiPanelFields(c, 'Model', 'Image Support'),
         notes: c.effort ? ['Roo\'s own reasoning-effort switch sends OpenAI names; leave it off unless the name exists in this model\'s list above.'] : [],
       }),
     },

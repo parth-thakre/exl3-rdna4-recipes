@@ -211,6 +211,36 @@ class MockState:
                 },
             }
 
+    @staticmethod
+    def _job_entry(
+        request_id: str,
+        stage: str,
+        prompt_tokens: int,
+        cached_tokens: int,
+        prefill_tokens: int = 0,
+        gen_tokens: int = 0,
+        duration: float = 0.0,
+        text_length: int = 0,
+        finish_reason: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return {
+            "request_id": request_id,
+            "label": f"chat/completions ({request_id[:8]})",
+            "stage": stage,
+            "prompt_tokens": prompt_tokens,
+            "cached_tokens": cached_tokens,
+            "prefill_tokens": prefill_tokens,
+            "gen_tokens": gen_tokens,
+            "resume_tokens": 0,
+            "resume_total": 0,
+            "tokens_per_second": None,
+            "duration": round(duration, 3),
+            "waiting_for": None,
+            "text_length": text_length,
+            "finish_reason": finish_reason,
+            "can_cancel": False,
+        }
+
     def record_completion(
         self,
         request_id: str,
@@ -230,26 +260,14 @@ class MockState:
             self.generated_tokens += gen_tokens - already_counted
             self.generated_seconds += gen_time
             self.prefilled_tokens += max(prompt_tokens - cached_tokens, 0)
+            # status_display reports no rate for finished jobs
             self.recent_jobs.insert(
                 0,
-                {
-                    "request_id": request_id,
-                    "label": f"chat/completions ({request_id[:8]})",
-                    "stage": "finished",
-                    "prompt_tokens": prompt_tokens,
-                    "cached_tokens": cached_tokens,
-                    "prefill_tokens": prompt_tokens,
-                    "gen_tokens": gen_tokens,
-                    "resume_tokens": 0,
-                    "resume_total": 0,
-                    # status_display reports no rate for finished jobs
-                    "tokens_per_second": None,
-                    "duration": round(duration, 3),
-                    "waiting_for": None,
-                    "text_length": text_length,
-                    "finish_reason": finish_reason,
-                    "can_cancel": False,
-                },
+                self._job_entry(
+                    request_id, "finished", prompt_tokens, cached_tokens,
+                    prefill_tokens=prompt_tokens, gen_tokens=gen_tokens,
+                    duration=duration, text_length=text_length, finish_reason=finish_reason,
+                ),
             )
             del self.recent_jobs[20:]
 
@@ -276,21 +294,17 @@ def extract_prompt_text(messages: List[Dict[str, Any]]) -> str:
 
 def should_emit_reasoning(body: Dict[str, Any]) -> bool:
     tv = body.get("template_vars") or body.get("chat_template_kwargs") or {}
-    if isinstance(tv, dict):
-        if tv.get("enable_thinking") is False:
-            return False
-        if str(tv.get("reasoning_effort", "")).lower() in ("off", "none", "no_think"):
-            return False
-    if body.get("enable_thinking") is False:
-        return False
-    if str(body.get("reasoning_effort", "")).lower() in ("off", "none", "no_think"):
-        return False
-    reasoning_obj = body.get("reasoning")
-    if isinstance(reasoning_obj, dict):
-        if reasoning_obj.get("enabled") is False:
-            return False
-        if str(reasoning_obj.get("effort", "")).lower() in ("off", "none", "no_think"):
-            return False
+    checks = (
+        (tv, "enable_thinking", "reasoning_effort"),
+        (body, "enable_thinking", "reasoning_effort"),
+        (body.get("reasoning"), "enabled", "effort"),
+    )
+    for obj, flag_key, effort_key in checks:
+        if isinstance(obj, dict):
+            if obj.get(flag_key) is False:
+                return False
+            if str(obj.get(effort_key, "")).lower() in ("off", "none", "no_think"):
+                return False
     return True
 
 
@@ -469,53 +483,67 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
             return "admin"
         return "api"
 
-    def _check_auth(self) -> bool:
+    def _check_key_auth(self, header: str, key_type: str, label: str) -> bool:
+        # Mirrors common/auth.py:236-284 (check_api_key / check_admin_key)
         if not self._auth_enabled():
             return True
 
-        x_api_key = self.headers.get("X-API-Key")
-        authorization = self.headers.get("Authorization")
-
-        # Mirrors common/auth.py:236-259 (check_api_key)
-        if x_api_key:
-            if not self._verify_key(x_api_key, "api_key"):
-                self._send_json(401, {"detail": "Invalid API key"})
+        key_hdr = self.headers.get(header)
+        if key_hdr:
+            if not self._verify_key(key_hdr, key_type):
+                self._send_json(401, {"detail": f"Invalid {label}"})
                 return False
             return True
 
+        authorization = self.headers.get("Authorization")
         if authorization:
             parts = authorization.split(" ")
-            if len(parts) < 2 or parts[0].lower() != "bearer" or not self._verify_key(parts[1], "api_key"):
-                self._send_json(401, {"detail": "Invalid API key"})
+            if len(parts) < 2 or parts[0].lower() != "bearer" or not self._verify_key(parts[1], key_type):
+                self._send_json(401, {"detail": f"Invalid {label}"})
                 return False
             return True
 
-        self._send_json(401, {"detail": "Please provide an API key"})
+        self._send_json(401, {"detail": f"Please provide an {label}"})
         return False
+
+    def _check_auth(self) -> bool:
+        return self._check_key_auth("X-API-Key", "api_key", "API key")
 
     def _check_admin_auth(self) -> bool:
-        if not self._auth_enabled():
-            return True
+        return self._check_key_auth("X-Admin-Key", "admin_key", "admin key")
 
-        x_admin_key = self.headers.get("X-Admin-Key")
-        authorization = self.headers.get("Authorization")
+    def _start_sse(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        for k, v in self._cors_headers(preflight=False):
+            self.send_header(k, v)
+        self.end_headers()
+        self.close_connection = True
+        # sse_starlette frames events with CRLF and sends ": ping" comments (15 s by default); one up front
+        # exercises clients' comment handling without slowing tests down.
+        self.wfile.write(f": ping - {time.strftime('%Y-%m-%d %H:%M:%S')}\r\n\r\n".encode("utf-8"))
+        self.wfile.flush()
 
-        # Mirrors common/auth.py:262-284 (check_admin_key)
-        if x_admin_key:
-            if not self._verify_key(x_admin_key, "admin_key"):
-                self._send_json(401, {"detail": "Invalid admin key"})
-                return False
-            return True
+    def _send_sse(self, data: Any) -> None:
+        raw = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)
+        self.wfile.write(f"data: {raw}\r\n\r\n".encode("utf-8"))
+        self.wfile.flush()
 
-        if authorization:
-            parts = authorization.split(" ")
-            if len(parts) < 2 or parts[0].lower() != "bearer" or not self._verify_key(parts[1], "admin_key"):
-                self._send_json(401, {"detail": "Invalid admin key"})
-                return False
-            return True
+    def _prepare_json_post(self, admin: bool = False, need_loaded: bool = True) -> Optional[Dict[str, Any]]:
+        if not (self._check_admin_auth() if admin else self._check_auth()):
+            return None
+        if need_loaded and not self._check_model_loaded():
+            return None
+        return self._read_json_body()
 
-        self._send_json(401, {"detail": "Please provide an admin key"})
-        return False
+    def _sleep_prefill(self) -> Tuple[float, float, float]:
+        t_start = time.monotonic()
+        if self.state.ttft_ms > 0:
+            time.sleep(self.state.ttft_ms / 1000.0)
+        t_after = time.monotonic()
+        return t_start, t_after, t_after - t_start
 
     def _check_model_loaded(self) -> bool:
         # Mirrors common/model.py:448-457 (check_model_container)
@@ -572,31 +600,19 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
         if path == "/v1/model/draft/list":
             if not self._check_auth():
                 return
-            perm = self._get_key_permission()
-            data = []
-            if perm == "admin":
-                for d in self.state.available_draft_models:
-                    data.append({
-                        "id": d,
-                        "object": "model",
-                        "created": self.state.created,
-                        "owned_by": "tabbyAPI",
-                        "logging": None,
-                        "parameters": None,
-                        "meta": None,
-                        "max_model_len": None,
-                    })
+            if self._get_key_permission() == "admin":
+                draft_ids = self.state.available_draft_models
             elif self.state.loaded and self.state.draft_model:
-                data.append({
-                    "id": self.state.draft_model,
-                    "object": "model",
-                    "created": self.state.created,
-                    "owned_by": "tabbyAPI",
-                    "logging": None,
-                    "parameters": None,
-                    "meta": None,
-                    "max_model_len": None,
-                })
+                draft_ids = [self.state.draft_model]
+            else:
+                draft_ids = []
+            data = [
+                {
+                    "id": d, "object": "model", "created": self.state.created, "owned_by": "tabbyAPI",
+                    "logging": None, "parameters": None, "meta": None, "max_model_len": None,
+                }
+                for d in draft_ids
+            ]
             self._send_json(200, {"object": "list", "data": data})
             return
 
@@ -648,18 +664,13 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
 
         if path == "/v1/model/load":
-            if not self._check_admin_auth():
-                return
-            body = self._read_json_body()
-            if body is None:
-                return
-            self._handle_model_load(body)
+            body = self._prepare_json_post(admin=True, need_loaded=False)
+            if body is not None:
+                self._handle_model_load(body)
             return
 
         if path == "/v1/model/unload":
-            if not self._check_admin_auth():
-                return
-            if not self._check_model_loaded():
+            if not self._check_admin_auth() or not self._check_model_loaded():
                 return
             with self.state.lock:
                 self.state.loaded = False
@@ -668,43 +679,19 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, None)
             return
 
-        if path == "/v1/token/encode":
-            if not self._check_auth():
-                return
-            if not self._check_model_loaded():
-                return
-            body = self._read_json_body()
+        if path in ("/v1/token/encode", "/v1/chat/completions", "/v1/completions"):
+            body = self._prepare_json_post()
             if body is None:
                 return
-            text_val = body.get("text", "")
-            if isinstance(text_val, list):
-                text_str = extract_prompt_text(text_val)
+            if path == "/v1/token/encode":
+                text_val = body.get("text", "")
+                text_str = extract_prompt_text(text_val) if isinstance(text_val, list) else str(text_val)
+                tokens = estimate_tokens(text_str)
+                self._send_json(200, {"tokens": tokens, "length": len(tokens)})
+            elif path == "/v1/chat/completions":
+                self._handle_chat_completions(body)
             else:
-                text_str = str(text_val)
-            tokens = estimate_tokens(text_str)
-            self._send_json(200, {"tokens": tokens, "length": len(tokens)})
-            return
-
-        if path == "/v1/chat/completions":
-            if not self._check_auth():
-                return
-            if not self._check_model_loaded():
-                return
-            body = self._read_json_body()
-            if body is None:
-                return
-            self._handle_chat_completions(body)
-            return
-
-        if path == "/v1/completions":
-            if not self._check_auth():
-                return
-            if not self._check_model_loaded():
-                return
-            body = self._read_json_body()
-            if body is None:
-                return
-            self._handle_completions(body)
+                self._handle_completions(body)
             return
 
         self._send_json(404, {"detail": "Not Found"})
@@ -725,29 +712,10 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
             )
             return
 
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("Connection", "close")
-        for k, v in self._cors_headers(preflight=False):
-            self.send_header(k, v)
-        self.end_headers()
-        self.close_connection = True
+        self._start_sse()
 
         def send_load_event(model_type: str, module: int, modules: int, status: str) -> None:
-            payload = {
-                "model_type": model_type,
-                "module": module,
-                "modules": modules,
-                "status": status,
-            }
-            frame = f"data: {json.dumps(payload, ensure_ascii=False)}\r\n\r\n".encode("utf-8")
-            self.wfile.write(frame)
-            self.wfile.flush()
-
-        # sse_starlette ping comment
-        self.wfile.write(f": ping - {time.strftime('%Y-%m-%d %H:%M:%S')}\r\n\r\n".encode("utf-8"))
-        self.wfile.flush()
+            self._send_sse({"model_type": model_type, "module": module, "modules": modules, "status": status})
 
         # Already loaded check (mirrors common/model.py:244-250)
         if self.state.loaded and self.state.model_name == model_name:
@@ -807,82 +775,51 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
 
     def _handle_completions(self, body: Dict[str, Any]) -> None:
         prompt = body.get("prompt", "")
-        if isinstance(prompt, list):
-            prompt_text = "\n".join(str(x) for x in prompt)
-        else:
-            prompt_text = str(prompt)
-
+        prompt_text = "\n".join(str(x) for x in prompt) if isinstance(prompt, list) else str(prompt)
         request_id = uuid.uuid4().hex
         created = int(time.time())
         stream = bool(body.get("stream", False))
         stream_options = body.get("stream_options") or {}
-        include_usage = bool(
-            isinstance(stream_options, dict) and stream_options.get("include_usage", False)
-        )
+        include_usage = bool(isinstance(stream_options, dict) and stream_options.get("include_usage", False))
         max_tokens = body.get("max_tokens")
         token_cap = max_tokens if isinstance(max_tokens, int) and max_tokens > 0 else 16
 
         prompt_tokens = max(4, len(estimate_tokens(prompt_text)))
         cached_tokens = 0
         out_tokens = DEFAULT_RESPONSE_TOKENS[: max(1, token_cap)]
-        t_start = time.monotonic()
-        prefill_s = self.state.ttft_ms / 1000.0
-        if prefill_s > 0:
-            time.sleep(prefill_s)
-        t_after_prefill = time.monotonic()
-        prompt_time = t_after_prefill - t_start
+        t_start, t_after_prefill, prompt_time = self._sleep_prefill()
 
         if not stream:
             gen_tokens = len(out_tokens)
-            gen_delay = gen_tokens / self.state.tps
-            if gen_delay > 0:
-                time.sleep(min(gen_delay, 2.0))
+            if gen_tokens > 0:
+                time.sleep(min(gen_tokens / self.state.tps, 2.0))
             t_end = time.monotonic()
             gen_time = t_end - t_after_prefill
             usage, timings = compute_usage_and_timings(
                 self.state, prompt_tokens, cached_tokens, gen_tokens, prompt_time, gen_time
             )
             text = "".join(out_tokens)
-            payload = {
-                "id": f"cmpl-{request_id}",
-                "object": "text_completion",
-                "created": created,
+            self.state.record_completion(
+                request_id, prompt_tokens, cached_tokens, gen_tokens, gen_time, t_end - t_start, len(text), "stop",
+            )
+            self._send_json(200, {
+                "id": f"cmpl-{request_id}", "object": "text_completion", "created": created,
                 "model": self.state.model_name,
                 "choices": [{"index": 0, "text": text, "finish_reason": "stop", "logprobs": None}],
-                "usage": usage,
-                "timings": timings,
-            }
-            self.state.record_completion(
-                request_id, prompt_tokens, cached_tokens, gen_tokens, gen_time,
-                t_end - t_start, len(text), "stop",
-            )
-            self._send_json(200, payload)
+                "usage": usage, "timings": timings,
+            })
             return
 
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("Connection", "close")
-        for k, v in self._cors_headers(preflight=False):
-            self.send_header(k, v)
-        self.end_headers()
-        self.close_connection = True
+        self._start_sse()
         token_interval = 1.0 / self.state.tps
         gen_tokens = 0
         text_len = 0
         try:
-            self.wfile.write(f": ping - {time.strftime('%Y-%m-%d %H:%M:%S')}\r\n\r\n".encode("utf-8"))
-            self.wfile.flush()
             for tok in out_tokens:
-                chunk = {
-                    "id": f"cmpl-{request_id}",
-                    "object": "text_completion",
-                    "created": int(time.time()),
-                    "model": self.state.model_name,
-                    "choices": [{"index": 0, "text": tok, "finish_reason": None}],
-                }
-                self.wfile.write(f"data: {json.dumps(chunk, ensure_ascii=False)}\r\n\r\n".encode("utf-8"))
-                self.wfile.flush()
+                self._send_sse({
+                    "id": f"cmpl-{request_id}", "object": "text_completion", "created": int(time.time()),
+                    "model": self.state.model_name, "choices": [{"index": 0, "text": tok, "finish_reason": None}],
+                })
                 gen_tokens += 1
                 text_len += len(tok)
                 time.sleep(token_interval)
@@ -892,21 +829,16 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
                 self.state, prompt_tokens, cached_tokens, gen_tokens, prompt_time, gen_time
             )
             final_chunk: Dict[str, Any] = {
-                "id": f"cmpl-{request_id}",
-                "object": "text_completion",
-                "created": int(time.time()),
-                "model": self.state.model_name,
-                "choices": [{"index": 0, "text": "", "finish_reason": "stop"}],
+                "id": f"cmpl-{request_id}", "object": "text_completion", "created": int(time.time()),
+                "model": self.state.model_name, "choices": [{"index": 0, "text": "", "finish_reason": "stop"}],
                 "timings": timings,
             }
             if include_usage:
                 final_chunk["usage"] = usage
-            self.wfile.write(f"data: {json.dumps(final_chunk, ensure_ascii=False)}\r\n\r\n".encode("utf-8"))
-            self.wfile.write(b"data: [DONE]\r\n\r\n")
-            self.wfile.flush()
+            self._send_sse(final_chunk)
+            self._send_sse("[DONE]")
             self.state.record_completion(
-                request_id, prompt_tokens, cached_tokens, gen_tokens, gen_time,
-                t_end - t_start, text_len, "stop",
+                request_id, prompt_tokens, cached_tokens, gen_tokens, gen_time, t_end - t_start, text_len, "stop",
             )
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -921,51 +853,22 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
         created = int(time.time())
         stream = bool(body.get("stream", False))
         stream_options = body.get("stream_options") or {}
-        include_usage = bool(
-            isinstance(stream_options, dict) and stream_options.get("include_usage", False)
-        )
+        include_usage = bool(isinstance(stream_options, dict) and stream_options.get("include_usage", False))
         max_tokens = body.get("max_tokens") or body.get("max_completion_tokens")
-        if isinstance(max_tokens, int) and max_tokens > 0:
-            token_cap = max_tokens
-        else:
-            token_cap = 256
+        token_cap = max_tokens if isinstance(max_tokens, int) and max_tokens > 0 else 256
 
         tools = body.get("tools")
-        tool_choice = body.get("tool_choice")
-        do_tool_call = bool(isinstance(tools, list) and len(tools) > 0 and tool_choice != "none")
+        do_tool_call = bool(isinstance(tools, list) and len(tools) > 0 and body.get("tool_choice") != "none")
         emit_reasoning = should_emit_reasoning(body)
 
         prompt_text = extract_prompt_text(messages)
         prompt_tokens = max(12, len(estimate_tokens(prompt_text)) + 8)
         cached_tokens = min(prompt_tokens - 4, 8) if self.state.completed > 0 else 0
 
-        t_start = time.monotonic()
-
         with self.state.lock:
-            self.state.active_jobs[request_id] = {
-                "request_id": request_id,
-                "label": f"chat/completions ({request_id[:8]})",
-                "stage": "prefill",
-                "prompt_tokens": prompt_tokens,
-                "cached_tokens": cached_tokens,
-                "prefill_tokens": 0,
-                "gen_tokens": 0,
-                "resume_tokens": 0,
-                "resume_total": 0,
-                "tokens_per_second": None,
-                "duration": 0.0,
-                "waiting_for": None,
-                "text_length": 0,
-                "finish_reason": None,
-                "can_cancel": False,
-            }
+            self.state.active_jobs[request_id] = self.state._job_entry(request_id, "prefill", prompt_tokens, cached_tokens)
 
-        # Simulate prefill latency (TTFT)
-        prefill_s = self.state.ttft_ms / 1000.0
-        if prefill_s > 0:
-            time.sleep(prefill_s)
-        t_after_prefill = time.monotonic()
-        prompt_time = t_after_prefill - t_start
+        t_start, t_after_prefill, prompt_time = self._sleep_prefill()
 
         with self.state.lock:
             if request_id in self.state.active_jobs:
@@ -973,7 +876,6 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
                 self.state.active_jobs[request_id]["prefill_tokens"] = prompt_tokens
 
         reasoning_tokens = DEFAULT_REASONING_TOKENS if emit_reasoning else []
-
         if do_tool_call:
             call_id, fn_name, args_dict = build_mock_tool_call(tools)
             args_json = json.dumps(args_dict, ensure_ascii=False)
@@ -991,98 +893,49 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
                 content_str = "".join(out_tokens)
                 gen_tokens = len(reasoning_tokens) + len(out_tokens)
 
-            gen_delay = gen_tokens / self.state.tps
-            if gen_delay > 0:
-                time.sleep(min(gen_delay, 2.0))
+            if gen_tokens > 0:
+                time.sleep(min(gen_tokens / self.state.tps, 2.0))
             t_end = time.monotonic()
             gen_time = t_end - t_after_prefill
-
             usage, timings = compute_usage_and_timings(
                 self.state, prompt_tokens, cached_tokens, gen_tokens, prompt_time, gen_time
             )
             reasoning_str = "".join(reasoning_tokens) if reasoning_tokens else None
             message: Dict[str, Any] = {
-                "role": "assistant",
-                "content": content_str,
-                "reasoning_content": reasoning_str,
+                "role": "assistant", "content": content_str, "reasoning_content": reasoning_str,
                 "tool_calls": (
-                    [
-                        {
-                            "id": call_id,
-                            "function": {"name": fn_name, "arguments": args_json},
-                            "type": "function",
-                            "index": 0,
-                        }
-                    ]
-                    if do_tool_call
-                    else None
+                    [{"id": call_id, "function": {"name": fn_name, "arguments": args_json}, "type": "function", "index": 0}]
+                    if do_tool_call else None
                 ),
                 "tool_call_id": None,
             }
-            payload = {
-                "id": f"cmpl-{request_id}",
-                "choices": [
-                    {
-                        "index": 0,
-                        "finish_reason": finish_reason,
-                        "eos_reason": "stop_token",
-                        "stop_str": None,
-                        "message": message,
-                        "logprobs": None,
-                    }
-                ],
-                "created": created,
-                "model": self.state.model_name,
-                "object": "chat.completion",
-                "usage": usage,
-                "timings": timings,
-            }
             self.state.record_completion(
-                request_id,
-                prompt_tokens,
-                cached_tokens,
-                gen_tokens,
-                gen_time,
-                t_end - t_start,
-                len(content_str or "") + len(reasoning_str or ""),
-                finish_reason,
+                request_id, prompt_tokens, cached_tokens, gen_tokens, gen_time, t_end - t_start,
+                len(content_str or "") + len(reasoning_str or ""), finish_reason,
             )
-            self._send_json(200, payload)
+            self._send_json(200, {
+                "id": f"cmpl-{request_id}", "created": created, "model": self.state.model_name,
+                "object": "chat.completion", "usage": usage, "timings": timings,
+                "choices": [{
+                    "index": 0, "finish_reason": finish_reason, "eos_reason": "stop_token",
+                    "stop_str": None, "message": message, "logprobs": None,
+                }],
+            })
             return
 
         # Streaming SSE response (mirrors endpoints/OAI/utils/chat_completion.py:1064-1166)
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("Connection", "close")
-        for k, v in self._cors_headers(preflight=False):
-            self.send_header(k, v)
-        self.end_headers()
-
-        self.close_connection = True
+        self._start_sse()
         token_interval = 1.0 / self.state.tps
         role_sent = False
         gen_tokens = 0
         text_length = 0
-
-        ping_sent = False
         live_counted = 0
-
-        def send_sse(data_str: str) -> None:
-            nonlocal ping_sent
-            # sse_starlette frames events with CRLF and sends ": ping" comments (15 s by default); one up front
-            # exercises clients' comment handling without slowing tests down.
-            if not ping_sent:
-                self.wfile.write(f": ping - {time.strftime('%Y-%m-%d %H:%M:%S')}\r\n\r\n".encode("utf-8"))
-                ping_sent = True
-            frame = f"data: {data_str}\r\n\r\n".encode("utf-8")
-            self.wfile.write(frame)
-            self.wfile.flush()
 
         def emit_delta(
             delta: Dict[str, Any],
             chunk_finish: Optional[str] = None,
             chunk_timings: Optional[Dict[str, Any]] = None,
+            chunk_usage: Optional[Dict[str, Any]] = None,
         ) -> None:
             nonlocal role_sent, live_counted
             if delta and any(k in delta for k in ("content", "reasoning_content", "tool_calls")):
@@ -1096,23 +949,18 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
             if not role_sent and delta:
                 delta = {"role": "assistant", **delta}
                 role_sent = True
-            choice: Dict[str, Any] = {
-                "index": 0,
-                "delta": delta,
-                "finish_reason": chunk_finish,
-            }
-            if chunk_finish:
+            choice: Dict[str, Any] = {"index": 0, "delta": delta, "finish_reason": chunk_finish}
+            if chunk_finish and chunk_usage is None:
                 choice["eos_reason"] = "stop_token"
             chunk: Dict[str, Any] = {
-                "id": f"chatcmpl-{request_id}",
-                "object": "chat.completion.chunk",
-                "created": int(time.time()),
-                "choices": [choice],
-                "model": self.state.model_name,
+                "id": f"chatcmpl-{request_id}", "object": "chat.completion.chunk",
+                "created": int(time.time()), "choices": [choice], "model": self.state.model_name,
             }
+            if chunk_usage is not None:
+                chunk["usage"] = chunk_usage
             if chunk_timings is not None:
                 chunk["timings"] = chunk_timings
-            send_sse(json.dumps(chunk, ensure_ascii=False))
+            self._send_sse(chunk)
 
         try:
             # 1. Reasoning deltas (never combined with content in the same SSE frame)
@@ -1124,57 +972,19 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
 
             # 2. Tool-call deltas OR content deltas
             if do_tool_call:
-                # Open call with "{" matching ToolCallDeltaEmitter.open_call (toolcall_stream.py:162-177)
                 inner = args_json[1:-1] if args_json.startswith("{") and args_json.endswith("}") else args_json
-                emit_delta(
-                    {
-                        "tool_calls": [
-                            {
-                                "index": 0,
-                                "id": call_id,
-                                "type": "function",
-                                "function": {"name": fn_name, "arguments": "{"},
-                            }
-                        ]
-                    }
-                )
-                gen_tokens += 2
-                time.sleep(token_interval)
-
-                # Stream JSON arguments in pieces
-                step = 6
-                for pos in range(0, len(inner), step):
-                    frag = inner[pos : pos + step]
-                    emit_delta(
-                        {
-                            "tool_calls": [
-                                {
-                                    "index": 0,
-                                    "function": {"arguments": frag},
-                                }
-                            ]
-                        }
-                    )
-                    gen_tokens += 1
-                    text_length += len(frag)
+                tc_steps: List[Tuple[Dict[str, Any], int, int]] = [
+                    ({"index": 0, "id": call_id, "type": "function", "function": {"name": fn_name, "arguments": "{"}}, 2, 0),
+                    *(({"index": 0, "function": {"arguments": inner[p : p + 6]}}, 1, min(6, len(inner) - p)) for p in range(0, len(inner), 6)),
+                    ({"index": 0, "function": {"arguments": "}"}}, 1, 0),
+                ]
+                for tc, tok_inc, text_inc in tc_steps:
+                    emit_delta({"tool_calls": [tc]})
+                    gen_tokens += tok_inc
+                    text_length += text_inc
                     time.sleep(token_interval)
-
-                # Close call with "}" matching ToolCallDeltaEmitter.close_call (toolcall_stream.py:179-181)
-                emit_delta(
-                    {
-                        "tool_calls": [
-                            {
-                                "index": 0,
-                                "function": {"arguments": "}"},
-                            }
-                        ]
-                    }
-                )
-                gen_tokens += 1
-                time.sleep(token_interval)
             else:
-                out_tokens = DEFAULT_RESPONSE_TOKENS[: max(1, token_cap)]
-                for tok in out_tokens:
+                for tok in DEFAULT_RESPONSE_TOKENS[: max(1, token_cap)]:
                     emit_delta({"content": tok})
                     gen_tokens += 1
                     text_length += len(tok)
@@ -1187,41 +997,15 @@ class MockTabbyHandler(http.server.BaseHTTPRequestHandler):
             )
 
             # 3. Final chunk (mirrors chat_completion.py:1128-1165)
-            if include_usage:
-                # TabbyAPI suppresses finish_reason on the previous chunk and emits it on the usage chunk
-                usage_chunk: Dict[str, Any] = {
-                    "id": f"chatcmpl-{request_id}",
-                    "object": "chat.completion.chunk",
-                    "created": int(time.time()),
-                    "choices": [
-                        {
-                            "index": 0,
-                            "delta": {},
-                            "finish_reason": finish_reason,
-                        }
-                    ],
-                    "usage": usage,
-                    "model": self.state.model_name,
-                    "timings": timings,
-                }
-                send_sse(json.dumps(usage_chunk, ensure_ascii=False))
-            else:
-                emit_delta({}, chunk_finish=finish_reason, chunk_timings=timings)
+            emit_delta({}, chunk_finish=finish_reason, chunk_timings=timings, chunk_usage=usage if include_usage else None)
 
             # 4. Terminal [DONE], a moment later: some clients have hung up by then
             time.sleep(0.05)
-            send_sse("[DONE]")
+            self._send_sse("[DONE]")
 
             self.state.record_completion(
-                request_id,
-                prompt_tokens,
-                cached_tokens,
-                gen_tokens,
-                gen_time,
-                t_end - t_start,
-                text_length,
-                finish_reason,
-                already_counted=live_counted,
+                request_id, prompt_tokens, cached_tokens, gen_tokens, gen_time,
+                t_end - t_start, text_length, finish_reason, already_counted=live_counted,
             )
         except (BrokenPipeError, ConnectionResetError):
             with self.state.lock:
