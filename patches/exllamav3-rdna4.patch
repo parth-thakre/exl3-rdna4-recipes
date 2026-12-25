@@ -7015,7 +7015,7 @@ index ceca5c94..6d0f7405 100644
 +    at::Tensor counter
 +);
 diff --git a/exllamav3/generator/generator.py b/exllamav3/generator/generator.py
-index 9f73c742..6c03b822 100644
+index 3006cff7..00bc6ad4 100644
 --- a/exllamav3/generator/generator.py
 +++ b/exllamav3/generator/generator.py
 @@ -739,6 +739,24 @@ class Generator:
@@ -7330,15 +7330,15 @@ index 9f73c742..6c03b822 100644
  
          if conf_cols:
              self._draft_conf_round = {
-@@ -1411,6 +1444,7 @@ class Generator:
-                 "cache_seqlens": kv_seqlens if target_kv else cache_seqlens,
+@@ -1419,6 +1452,7 @@ class Generator:
+                 "cache_seqlens": kv_seqlens if target_kv else step_seqlens[idx],
                  "draft_step": idx,   # heads specialized per depth pick their head from this
                  "sparse_head": self._sparse_flag,
 +                "moe_cpu_defer_health": True,
              }
              if target_kv:
                  params["positions"] = kv_positions
-@@ -1459,6 +1493,7 @@ class Generator:
+@@ -1466,6 +1500,7 @@ class Generator:
                      window = idx + 1
                      break
          self.draft_ids_pinned[:batch_size, :window].copy_(torch.cat(draft_cols, dim = 1)[:, :window])
@@ -7346,7 +7346,7 @@ index 9f73c742..6c03b822 100644
  
          if conf_cols and len(conf_cols) == window:
              self._draft_conf_round = {
-@@ -1529,6 +1564,7 @@ class Generator:
+@@ -1536,6 +1571,7 @@ class Generator:
              "block_table": block_index,
              "cache": self.draft_cache,
              "cache_seqlens": cache_seqlens,
@@ -7354,7 +7354,7 @@ index 9f73c742..6c03b822 100644
          }
          if self.draft_recurrent:
              params["recurrent_states"] = [job.recurrent_state.draft for job in self.active_jobs if job.is_prefill_done()]
-@@ -1571,6 +1607,7 @@ class Generator:
+@@ -1578,6 +1614,7 @@ class Generator:
              window = w_used
  
          self.draft_ids_pinned[:batch_size, :window].copy_(new_ids[:batch_size, :window])
@@ -7362,7 +7362,7 @@ index 9f73c742..6c03b822 100644
          return self.draft_ids_pinned[:, :window]
  
  
-@@ -1651,6 +1688,7 @@ class Generator:
+@@ -1658,6 +1695,7 @@ class Generator:
              "use_lora": True,
              "causal": False,
              "skip_lm_head": True,
@@ -7370,7 +7370,7 @@ index 9f73c742..6c03b822 100644
          }
          if self.prev_ids:
              seq_list = [seq for job in batch_jobs for seq in job.sequences]
-@@ -1689,6 +1727,7 @@ class Generator:
+@@ -1696,6 +1734,7 @@ class Generator:
              w_out = w_used
  
          self.draft_ids_pinned[:batch_size, :w_out].copy_(new_ids[:batch_size, :w_out])
@@ -7378,7 +7378,7 @@ index 9f73c742..6c03b822 100644
          return self.draft_ids_pinned[:, :w_out]
  
  
-@@ -1924,6 +1963,10 @@ class Generator:
+@@ -1931,6 +1970,10 @@ class Generator:
              set_moe_cpu_hot(config, text = False, draft = False)
          promote_tick(config.infer_params)
          torch.cuda.current_stream(device).synchronize()
@@ -7389,7 +7389,7 @@ index 9f73c742..6c03b822 100644
          if handoff_hot:
              set_moe_cpu_hot(config, text = False, draft = True)
  
-@@ -2047,6 +2090,7 @@ class Generator:
+@@ -2054,6 +2097,7 @@ class Generator:
              "positions": positions,
              "recurrent_history": draft_tokens is not None,
              "pinned_staging": True,
@@ -7397,7 +7397,7 @@ index 9f73c742..6c03b822 100644
          }
          self._upload_arena(arena, batch_size, max_pages_batch, use_offsets, params)
          if self.prev_ids:
-@@ -2597,6 +2641,8 @@ class Generator:
+@@ -2604,6 +2648,8 @@ class Generator:
              )
          if job in self.active_jobs:
              self.active_jobs.remove(job)

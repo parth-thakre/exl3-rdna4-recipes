@@ -1,4 +1,4 @@
-From 397b00fec03e0a0cd5254750284b81e30a099094 Mon Sep 17 00:00:00 2001
+From f402dac770549989310c99d9915abff43da99961 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 00:47:39 +0530
 Subject: [PATCH 04/30] GatedMLP: EXL3_BC_MLP_MAX_ROWS (up to 32 rows) and

@@ -1,4 +1,4 @@
-From 3f09de6e6a0ce59049ed62261c20cb01f3cb5653 Mon Sep 17 00:00:00 2001
+From fe621b0de53ad38f45ea26cdda2fcf3162d9b0f8 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 13:36:23 +0530
 Subject: [PATCH 25/30] Phase 5: harden StagePool, fused RMSNorm, CPU-split
@@ -963,7 +963,7 @@ index 1005135c..77bab3e6 100644
  }
  
 diff --git a/exllamav3/generator/generator.py b/exllamav3/generator/generator.py
-index 5264ccc5..cd640cd3 100644
+index ca5a4361..3d1c4d30 100644
 --- a/exllamav3/generator/generator.py
 +++ b/exllamav3/generator/generator.py
 @@ -739,6 +739,24 @@ class Generator:
@@ -1132,15 +1132,15 @@ index 5264ccc5..cd640cd3 100644
  
          if conf_cols:
              self._draft_conf_round = {
-@@ -1420,6 +1445,7 @@ class Generator:
-                 "cache_seqlens": kv_seqlens if target_kv else cache_seqlens,
+@@ -1428,6 +1453,7 @@ class Generator:
+                 "cache_seqlens": kv_seqlens if target_kv else step_seqlens[idx],
                  "draft_step": idx,   # heads specialized per depth pick their head from this
                  "sparse_head": self._sparse_flag,
 +                "moe_cpu_defer_health": True,
              }
              if target_kv:
                  params["positions"] = kv_positions
-@@ -1468,6 +1494,7 @@ class Generator:
+@@ -1475,6 +1501,7 @@ class Generator:
                      window = idx + 1
                      break
          self.draft_ids_pinned[:batch_size, :window].copy_(torch.cat(draft_cols, dim = 1)[:, :window])
@@ -1148,7 +1148,7 @@ index 5264ccc5..cd640cd3 100644
  
          if conf_cols and len(conf_cols) == window:
              self._draft_conf_round = {
-@@ -1538,6 +1565,7 @@ class Generator:
+@@ -1545,6 +1572,7 @@ class Generator:
              "block_table": block_index,
              "cache": self.draft_cache,
              "cache_seqlens": cache_seqlens,
@@ -1156,7 +1156,7 @@ index 5264ccc5..cd640cd3 100644
          }
          if self.draft_recurrent:
              params["recurrent_states"] = [job.recurrent_state.draft for job in self.active_jobs if job.is_prefill_done()]
-@@ -1580,6 +1608,7 @@ class Generator:
+@@ -1587,6 +1615,7 @@ class Generator:
              window = w_used
  
          self.draft_ids_pinned[:batch_size, :window].copy_(new_ids[:batch_size, :window])
@@ -1164,7 +1164,7 @@ index 5264ccc5..cd640cd3 100644
          return self.draft_ids_pinned[:, :window]
  
  
-@@ -1660,6 +1689,7 @@ class Generator:
+@@ -1667,6 +1696,7 @@ class Generator:
              "use_lora": True,
              "causal": False,
              "skip_lm_head": True,
@@ -1172,7 +1172,7 @@ index 5264ccc5..cd640cd3 100644
          }
          if self.prev_ids:
              seq_list = [seq for job in batch_jobs for seq in job.sequences]
-@@ -1698,6 +1728,7 @@ class Generator:
+@@ -1705,6 +1735,7 @@ class Generator:
              w_out = w_used
  
          self.draft_ids_pinned[:batch_size, :w_out].copy_(new_ids[:batch_size, :w_out])
@@ -1180,7 +1180,7 @@ index 5264ccc5..cd640cd3 100644
          return self.draft_ids_pinned[:, :w_out]
  
  
-@@ -1935,7 +1966,8 @@ class Generator:
+@@ -1942,7 +1973,8 @@ class Generator:
          torch.cuda.current_stream(device).synchronize()
          if hosts:
              for h in hosts.values():
@@ -1190,7 +1190,7 @@ index 5264ccc5..cd640cd3 100644
          if handoff_hot:
              set_moe_cpu_hot(config, text = False, draft = True)
  
-@@ -2059,6 +2091,7 @@ class Generator:
+@@ -2066,6 +2098,7 @@ class Generator:
              "positions": positions,
              "recurrent_history": draft_tokens is not None,
              "pinned_staging": True,
@@ -1198,7 +1198,7 @@ index 5264ccc5..cd640cd3 100644
          }
          self._upload_arena(arena, batch_size, max_pages_batch, use_offsets, params)
          if self.prev_ids:
-@@ -2609,6 +2642,8 @@ class Generator:
+@@ -2616,6 +2649,8 @@ class Generator:
              )
          if job in self.active_jobs:
              self.active_jobs.remove(job)

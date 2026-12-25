@@ -1,6 +1,6 @@
 # Container
 
-One image serves every profile with RDNA4-patched ExLlamaV3 (`62258151`, `v1.7.5` + 53 commits) and TabbyAPI (`e0a192d8`).
+One image serves every profile with RDNA4-patched ExLlamaV3 (`a7c9ade2`, `v1.7.6` + 2 commits) and TabbyAPI (`e0a192d8`).
 Weights download once to the host and mount read-only. [Jump to launch commands](#run).
 
 | Profile | Selection | Shared context | Drafting |

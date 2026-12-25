@@ -1,4 +1,4 @@
-From e07a8caf2cf94f662fee9cccad3315639e3bb3ee Mon Sep 17 00:00:00 2001
+From a9258d5eeb502f82fd0086be974baae5b7410c88 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 02:31:53 +0530
 Subject: [PATCH 13/30] Phase 0: harden CPU split ring, WideResidual, and DS3
@@ -1135,10 +1135,10 @@ index 0a886da5..d830be0a 100644
  
  void routing_sel_norm
 diff --git a/exllamav3/generator/generator.py b/exllamav3/generator/generator.py
-index 9f73c742..6c207dd9 100644
+index 3006cff7..92085095 100644
 --- a/exllamav3/generator/generator.py
 +++ b/exllamav3/generator/generator.py
-@@ -1924,6 +1924,9 @@ class Generator:
+@@ -1931,6 +1931,9 @@ class Generator:
              set_moe_cpu_hot(config, text = False, draft = False)
          promote_tick(config.infer_params)
          torch.cuda.current_stream(device).synchronize()

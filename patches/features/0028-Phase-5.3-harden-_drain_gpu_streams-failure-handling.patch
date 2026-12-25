@@ -1,4 +1,4 @@
-From d3302a7894e2291d1a4e1d784d44c5bf3a8c141d Mon Sep 17 00:00:00 2001
+From 1208bf3bcda0bd3db056e8e27e29e1c88e06e211 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 14:14:55 +0530
 Subject: [PATCH 28/30] Phase 5.3: harden _drain_gpu_streams() failure

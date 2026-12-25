@@ -1,4 +1,4 @@
-From f5d0c393b5696f37f4fedd0ea44b6e3b93d54eee Mon Sep 17 00:00:00 2001
+From 0b9096838afa71db4cb4fadfe4e3edc4f22e361f Mon Sep 17 00:00:00 2001
 From: lazm0 <359418609+lazm0@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 06:44:02 -0600
 Subject: [PATCH 29/30] hip/cuda: fuse sandwich RMSNorm (post_norm + residual
