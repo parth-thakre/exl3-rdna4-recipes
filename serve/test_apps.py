@@ -34,7 +34,6 @@ from companion import jobs
 from companion.jobs import Cancelled, JobFailed
 from companion.proc import stream
 
-LABEL = {"io.exl3.companion": "1"}
 EXECUTOR_KEY = "local-key-7f3a9c"
 RUN_IT = {"confirm": ["remote_installer"]}
 CONTEXT = 261888

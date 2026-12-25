@@ -57,6 +57,9 @@ from unittest import mock
 
 SERVE_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(SERVE_DIR)
+sys.path.insert(0, SERVE_DIR)
+import tabby_telemetry as tt  # noqa: E402
+
 TELEMETRY_SCRIPT = os.path.join(SERVE_DIR, "tabby_telemetry.py")
 MOCK_SCRIPT = os.path.join(REPO_ROOT, "dashboard", "scripts", "mock_tabby.py")
 
@@ -1037,9 +1040,6 @@ def run_all_tests() -> None:
 
         # 18. The PCI ID names a card without product_name
         def test_gpu_name_from_pci_id() -> None:
-            sys.path.insert(0, SERVE_DIR)
-            import tabby_telemetry
-
             drm = make_synthetic_drm_root(os.path.join(tmpdir, "noname"), 100, 16304, 40, 110)
             dev = os.path.join(drm, "card0", "device")
             os.remove(os.path.join(dev, "product_name"))
@@ -1048,14 +1048,12 @@ def run_all_tests() -> None:
                     if value:
                         with open(os.path.join(dev, fname), "w") as f:
                             f.write(value + "\n")
-                assert tabby_telemetry.GpuReader(drm_root=drm).name == name
+                assert tt.GpuReader(drm_root=drm).name == name
 
         check("GPU name from the PCI ID when sysfs has no product_name", test_gpu_name_from_pci_id)
 
         # 19. Old GPU samples are deleted at the start and when a new day begins
         def test_gpu_log_retention() -> None:
-            import tabby_telemetry
-
             folder = os.path.join(tmpdir, "retention")
             os.makedirs(folder)
             now = dt.datetime.now(dt.timezone.utc)
@@ -1068,7 +1066,7 @@ def run_all_tests() -> None:
                 with open(os.path.join(folder, fname), "w") as f:
                     f.write("{}\n")
             drm = make_synthetic_drm_root(os.path.join(tmpdir, "retention-drm"), 100, 16304, 40, 110)
-            state = tabby_telemetry.TelemetryState("127.0.0.1:0", "http://127.0.0.1:9", folder, drm_root=drm)
+            state = tt.TelemetryState("127.0.0.1:0", "http://127.0.0.1:9", folder, drm_root=drm)
             state.start()
             state.stop()
             assert keep <= set(os.listdir(folder)), os.listdir(folder)
@@ -1079,8 +1077,6 @@ def run_all_tests() -> None:
             assert day(-1) in left and day(14) not in left and keep - {day(14)} <= left, left
 
         check("GPU samples older than 14 days are deleted", test_gpu_log_retention)
-
-        import tabby_telemetry as tt
 
         no_gpu = os.path.join(tmpdir, "no-drm")
         os.makedirs(no_gpu)
@@ -1293,6 +1289,41 @@ def run_all_tests() -> None:
                 assert q.qsize() == 256 and list(q.queue)[-1] == ("gpu", 299)
 
         check("A full event queue never raises", test_full_queue)
+
+        # 27. TPS extraction precedence & 4xx error classification without an explicit error string
+        def test_tps_precedence_and_4xx_error_classification() -> None:
+            base_kw = dict(
+                req_id="r", ts="2026-01-01T00:00:00.000Z", ts_ms=1000, client="curl", ua="",
+                run_id=None, tag=None, path="/v1/chat/completions", req_body={}, stream=True,
+                status=200, duration_ms=1100.0, ttft_ms=100.0,
+            )
+            r_timings = tt.build_completion_record(
+                **base_kw,
+                usage={"completion_tokens": 50, "completion_tokens_per_sec": 80.0, "prompt_tokens_per_sec": 1000.0},
+                timings={"predicted_per_second": 123.45, "prompt_per_second": 2345.67},
+            )
+            assert (r_timings["decode_tps"], r_timings["prefill_tps"]) == (123.45, 2345.67), r_timings
+            r_usage = tt.build_completion_record(
+                **base_kw,
+                usage={"completion_tokens": 50, "completion_tokens_per_sec": 80.0, "prompt_tokens_per_sec": 1000.0},
+                timings={},
+            )
+            assert (r_usage["decode_tps"], r_usage["prefill_tps"]) == (80.0, 1000.0), r_usage
+            r_fallback = tt.build_completion_record(**base_kw, usage={"completion_tokens": 50}, timings={})
+            assert (r_fallback["decode_tps"], r_fallback["prefill_tps"]) == (50.0, None), r_fallback
+
+            with collector("err-class") as (state, _):
+                recs = [
+                    {"ts_ms": 1000, "status": 200, "error": None, "model": "m", "client": "c"},
+                    {"ts_ms": 1001, "status": 400, "error": None, "model": "m", "client": "c"},
+                    {"ts_ms": 1002, "status": 200, "error": "client disconnected", "model": "m", "client": "c"},
+                ]
+                assert len(state.filter_requests(recs, status_filter="error")) == 2
+                assert len(state.filter_requests(recs, status_filter="ok")) == 1
+                summary = state.build_summary_block(recs, [], None, "2026-01-01T00:00:00.000Z", None)
+                assert summary["errors"] == 2 and summary["by_model"]["m"]["errors"] == 2
+
+        check("TPS precedence (timings > usage > fallback) & 4xx error classification", test_tps_precedence_and_4xx_error_classification)
 
     print(f"\nALL {len(passed)} TELEMETRY TESTS PASSED.", flush=True)
 

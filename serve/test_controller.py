@@ -24,6 +24,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 from urllib.parse import urlsplit
@@ -688,6 +689,9 @@ class ServerCase(TempCase):
         self.machine = FakeMachine(self.tmp / "machine", held_mib=self.held_mib)
         self.models_dir = self.tmp / "models"
         self.models_dir.mkdir()
+        # Keep controller tests independent of host /tmp free space (e.g. small tmpfs);
+        # DetectTest tests real statvfs and test_what_is_refused_or_asked_first stubs low free space.
+        self.enterContext(mock.patch("companion.detect.os.statvfs", return_value=SimpleNamespace(f_bavail=500 * 1024**3 // 4096, f_frsize=4096)))
 
         self.tabby = MockServer("Qwen4-35B-A3B-EXL3-3.65bpw", 261888, None, 200.0, 20.0, None)
         self.tabby.container = self.bin / "container.json"
