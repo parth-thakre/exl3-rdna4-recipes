@@ -1,0 +1,185 @@
+From 9e34b25fda15017ae6a04f4409db2269623cb9c8 Mon Sep 17 00:00:00 2001
+From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 20:28:33 +0530
+Subject: [PATCH 37/38] RDNA MoE: specialized 2.5 bpw gateless clamped_relu2
+ kernels and Pade tanh
+
+- Compile dedicated 2.5 bpw N=256 gateless clamped_relu2 fused MoE instances
+  (EXL3_ROCM_MOE_ACT=0 restores general instances) to avoid register spills from
+  carrying gated paths and every activation.
+- Use a (7, 6) Pade approximant in clamped_relu2 on ROCm instead of tanhf
+  (at most 1 fp16 ULP on 27 of 31,743 positive fp16 inputs).
+---
+ .../quant/comp_units/exl3_moe_inst_h2_cb2.cu  |  3 +++
+ exllamav3/exllamav3_ext/quant/exl3_moe.cu     |  8 ++++++++
+ .../exllamav3_ext/quant/exl3_moe_kernel.cuh   | 18 ++++++++++++------
+ .../exllamav3_ext/quant/hadamard_inner.cuh    | 19 +++++++++++++++++++
+ .../quant/exl3_moe_pipe_instances_rdna.cuh    |  4 ++++
+ 5 files changed, 46 insertions(+), 6 deletions(-)
+
+diff --git a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_h2_cb2.cu b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_h2_cb2.cu
+index e9f07061..49b351ee 100644
+--- a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_h2_cb2.cu
++++ b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_h2_cb2.cu
+@@ -6,6 +6,9 @@ fp_exl3_moe_kernel exl3_moe_kernel_h2_n256_cb2_pipe() { return exl3_moe_kernel<2
+ fp_exl3_moe_kernel exl3_moe_kernel_h2_n128_cb2_pipe_i8() { return exl3_moe_kernel<2, 128, 2, MOE_TILESIZE_M, true, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_h2_n256_cb2_pipe_i8() { return exl3_moe_kernel<2, 256, 2, MOE_TILESIZE_M, true, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_h2_n256_cb2_pipe_i8w() { return exl3_moe_kernel<2, 256, 2, MOE_TILESIZE_M, true, false, true, true>; }
++// Gateless clamped relu2 (NemoChonk)
++fp_exl3_moe_kernel exl3_moe_kernel_h2_n256_cb2_pipe_act6() { return exl3_moe_kernel<2, 256, 2, MOE_TILESIZE_M, true, true, false, false, MOE_ACT_CLAMPED_RELU2_NOGATE>; }
++fp_exl3_moe_kernel exl3_moe_kernel_h2_n256_cb2_pipe_i8w_act6() { return exl3_moe_kernel<2, 256, 2, MOE_TILESIZE_M, true, false, true, true, MOE_ACT_CLAMPED_RELU2_NOGATE>; }
+ #else
+ fp_exl3_moe_kernel exl3_moe_kernel_h2_n128_cb2() { return exl3_moe_kernel<2, 128, 2, MOE_TILESIZE_M, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_h2_n256_cb2() { return exl3_moe_kernel<2, 256, 2, MOE_TILESIZE_M, true>; }
+diff --git a/exllamav3/exllamav3_ext/quant/exl3_moe.cu b/exllamav3/exllamav3_ext/quant/exl3_moe.cu
+index f6068c07..f65f2d60 100644
+--- a/exllamav3/exllamav3_ext/quant/exl3_moe.cu
++++ b/exllamav3/exllamav3_ext/quant/exl3_moe.cu
+@@ -711,6 +711,13 @@ void exl3_moe
+         cuda_check(cudaPeekAtLastError());
+     };
+ 
++    // Kernels with the activation compiled in: 2.5 bpw gateless clamped relu2 so far (NemoChonk). EXL3_ROCM_MOE_ACT=0 keeps
++    // the general ones
++    const char* act_env = getenv("EXL3_ROCM_MOE_ACT");
++    const bool act6 = pipe_half && K == 2 && N_off && act_function == MOE_ACT_CLAMPED_RELU2_NOGATE && row_transforms &&
++        hidden_dim <= 16 * 128 && !(act_env && *act_env == '0');
++    if (act6) kernel = exl3_moe_kernel_h2_n256_cb2_pipe_act6();
++
+     const bool pipe_i8_avail =
+         pipe && gate_mul1 && K >= 1 && K <= (pipe_half ? 3 : 5) &&
+         rocm_has_wmma_i8(device) && moe_pipe_i8_enabled(device);
+@@ -727,6 +734,7 @@ void exl3_moe
+             fp_exl3_moe_kernel wide = pipe_half ? exl3_moe_kernel_instances_pipe_half_i8w[K - 1]
+                                                 : exl3_moe_kernel_instances_pipe_i8w[K - 1];
+             if (wide) kernel_i8 = wide;
++            if (act6) kernel_i8 = exl3_moe_kernel_h2_n256_cb2_pipe_i8w_act6();
+         }
+         const int smem_i8 = moe_pipe_i8_smem(N_off ? 256 : 128);
+         if (count_lo >= i8_min)
+diff --git a/exllamav3/exllamav3_ext/quant/exl3_moe_kernel.cuh b/exllamav3/exllamav3_ext/quant/exl3_moe_kernel.cuh
+index edf538a5..822343c9 100644
+--- a/exllamav3/exllamav3_ext/quant/exl3_moe_kernel.cuh
++++ b/exllamav3/exllamav3_ext/quant/exl3_moe_kernel.cuh
+@@ -210,8 +210,11 @@ void moe_gemm_rows_pipe_i8
+ 
+ // PIPE (RDNA only): true = the g/u/d GEMMs run the pipelined mainloop (EXL3_ROCM_MOE_PIPE=1, default),
+ // false = the shared inner through moe_gemm_tile (the CUDA path, EXL3_ROCM_MOE_PIPE=0 on RDNA).
++// ACT (RDNA only): an activation compiled in (-1 = the act_function argument). The general instances carry the gated path
++// and every activation, and spill registers for it. The launcher picks an ACT instance only with row_transforms on,
++// hidden_dim up to MOE_ROW_BLOCKS blocks
+ // PIPE_I8 (RDNA only, mul1): true = INT8 WMMA pipelined mainloop (EXL3_ROCM_MOE_INT8=1, gfx11/gfx12).
+-template<int t_bits, int MOE_TILESIZE_N, int cb, int M_TILE = MOE_TILESIZE_M, bool t_half = false, bool PIPE = false, bool PIPE_I8 = false, bool WIDE = false>
++template<int t_bits, int MOE_TILESIZE_N, int cb, int M_TILE = MOE_TILESIZE_M, bool t_half = false, bool PIPE = false, bool PIPE_I8 = false, bool WIDE = false, int ACT = -1>
+ __global__ __launch_bounds__(EXL3_GEMM_BASE_THREADS * MOE_TILESIZE_K / 16)
+ EXL3_MOE_KERNEL_ATTR
+ void exl3_moe_kernel(EXL3_MOE_KERNEL_ARGS)
+@@ -219,6 +222,9 @@ void exl3_moe_kernel(EXL3_MOE_KERNEL_ARGS)
+ #if !defined(USE_ROCM)
+     static_assert(!PIPE && !PIPE_I8, "the pipelined mainloops exist for RDNA only");
+ #endif
++    constexpr bool ACT_GATELESS = ACT == MOE_ACT_RELU2_NOGATE || ACT == MOE_ACT_CLAMPED_RELU2_NOGATE;
++    static_assert(ACT < 0 || (ACT_GATELESS && (PIPE || PIPE_I8)), "activation instances exist for gateless experts on RDNA");
++    const int act = ACT >= 0 ? ACT : act_function;
+     const int group_idx = blockIdx.z;
+     const int block_idx = blockIdx.x;
+     const int group_size = gridDim.x;  // SMs per expert, set at launch
+@@ -307,7 +313,7 @@ void exl3_moe_kernel(EXL3_MOE_KERNEL_ARGS)
+ 
+         // Gather + input hadamard for g, u. Non-gated mode skips the g staging (and the g GEMM
+         // below); the activation synthesizes the gate lane from u
+-        const bool gated = act_function != MOE_ACT_RELU2_NOGATE && act_function != MOE_ACT_CLAMPED_RELU2_NOGATE;
++        const bool gated = !ACT_GATELESS && act != MOE_ACT_RELU2_NOGATE && act != MOE_ACT_CLAMPED_RELU2_NOGATE;
+         auto had_gather_gu_in = [&]()
+         {
+             const int warps_per_token = hidden_dim / 128;
+@@ -316,7 +322,7 @@ void exl3_moe_kernel(EXL3_MOE_KERNEL_ARGS)
+             // A row at a time (exl3_moe_rows_rdna.cuh); the per-block forms below serve wider rows
+             if constexpr (PIPE || PIPE_I8)
+             {
+-                if (row_transforms && warps_per_token <= MOE_ROW_BLOCKS)
++                if (ACT >= 0 || (row_transforms && warps_per_token <= MOE_ROW_BLOCKS))
+                 {
+                     const int lane = threadIdx.x & 31;
+                     half4 sg[MOE_ROW_BLOCKS], su[MOE_ROW_BLOCKS], x[MOE_ROW_BLOCKS];
+@@ -447,7 +453,7 @@ void exl3_moe_kernel(EXL3_MOE_KERNEL_ARGS)
+                         for (int c = 0; c < MOE_ROW_BLOCKS / 2; ++c)
+                         {
+                             if (c >= warps_per_token) continue;
+-                            vg[c] = had_h_r_128_guad_vals(vg[c], vu[c], sg[c], su[c], sd[c], 0.088388347648f, act_limit, act_limit2, act_function);
++                            vg[c] = had_h_r_128_guad_vals(vg[c], vu[c], sg[c], su[c], sd[c], 0.088388347648f, act_limit, act_limit2, act);
+                             if (PIPE_I8) amax = fmaxf(amax, moe_rows::amax4(vg[c]));
+                         }
+                         moe_rows::store_row<PIPE_I8>(vg, row_g, warps_per_token, intermediate_dim, amax, lane);
+@@ -477,7 +483,7 @@ void exl3_moe_kernel(EXL3_MOE_KERNEL_ARGS)
+                             sg = ((const half4*) (exp_gate_svh + off))[lane];
+                         }
+                         half4 sd = ((const half4*) (exp_down_suh + off))[lane];
+-                        half4 v = had_h_r_128_guad_vals(vg, vu, sg, su, sd, 0.088388347648f, act_limit, act_limit2, act_function);
++                        half4 v = had_h_r_128_guad_vals(vg, vu, sg, su, sd, 0.088388347648f, act_limit, act_limit2, act);
+                         ((half4*) (row_g + off))[lane] = v;
+                         local_amax = fmaxf(local_amax, moe_rows::amax4(v));
+                     }
+@@ -502,7 +508,7 @@ void exl3_moe_kernel(EXL3_MOE_KERNEL_ARGS)
+                     0.088388347648f,
+                     act_limit,
+                     act_limit2,
+-                    act_function
++                    act
+                 );
+             }
+             group_barrier(group_idx, group_size, barrier_counters_sense);
+diff --git a/exllamav3/exllamav3_ext/quant/hadamard_inner.cuh b/exllamav3/exllamav3_ext/quant/hadamard_inner.cuh
+index 370e911b..ca893de0 100644
+--- a/exllamav3/exllamav3_ext/quant/hadamard_inner.cuh
++++ b/exllamav3/exllamav3_ext/quant/hadamard_inner.cuh
+@@ -389,6 +389,20 @@ void had_fh_r_128_inner
+ 
+ // Fused op: o <- in_had(silu(out_had(g)) * out_had(u))
+ 
++#if defined(USE_ROCM)
++// limit * tanh(max(u, 0) / limit), for a result that is rounded to fp16: (7, 6) Pade approximant, relative error 3e-7 up
++// to u = 2.5 limits and 1e-4 at 5, where it is cut off. With limit = 16, 27 of the 31,743 positive fp16 inputs round
++// differently from tanhf, by one step. tanhf took most of the time between the projections of 4096-wide experts
++__device__ __forceinline__ float clamp_tanh_pos(const float u, const float limit)
++{
++    const float x = fminf(fmaxf(u, 0.0f) * __builtin_amdgcn_rcpf(limit), 4.97f);
++    const float y = x * x;
++    const float p = x * (135135.0f + y * (17325.0f + y * (378.0f + y)));
++    const float q = 135135.0f + y * (62370.0f + y * (3150.0f + y * 28.0f));
++    return fminf(limit * (p * __builtin_amdgcn_rcpf(q)), limit);
++}
++#endif
++
+ __device__ __forceinline__
+ half4 had_h_r_128_guad_vals
+ (
+@@ -487,8 +501,13 @@ half4 had_h_r_128_guad_vals
+             auto cr = [&](const half2& x)
+             {
+                 float2 f = __half22float2(x);
++#if defined(USE_ROCM)
++                f.x = clamp_tanh_pos(f.x, act_limit);
++                f.y = clamp_tanh_pos(f.y, act_limit);
++#else
+                 f.x = f.x > 0.0f ? act_limit * tanhf(f.x / act_limit) : 0.0f;
+                 f.y = f.y > 0.0f ? act_limit * tanhf(f.y / act_limit) : 0.0f;
++#endif
+                 return __float22half2_rn(f);
+             };
+             vg.x = vu.x = cr(vu.x);
+diff --git a/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_pipe_instances_rdna.cuh b/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_pipe_instances_rdna.cuh
+index 6ae2c453..5ab82bb5 100644
+--- a/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_pipe_instances_rdna.cuh
++++ b/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_pipe_instances_rdna.cuh
+@@ -49,6 +49,10 @@ fp_exl3_moe_kernel exl3_moe_kernel_k4_n256_cb2_pipe_i8w();
+ fp_exl3_moe_kernel exl3_moe_kernel_h2_n256_cb2_pipe_i8w();
+ fp_exl3_moe_kernel exl3_moe_kernel_h3_n256_cb2_pipe_i8w();
+ 
++// Instances with the activation compiled in (exl3_moe_kernel ACT)
++fp_exl3_moe_kernel exl3_moe_kernel_h2_n256_cb2_pipe_act6();
++fp_exl3_moe_kernel exl3_moe_kernel_h2_n256_cb2_pipe_i8w_act6();
++
+ #undef EXL3_MOE_DECLARE_PIPE_I8_GETTERS
+ #undef EXL3_MOE_DECLARE_PIPE_GETTERS_H
+ #undef EXL3_MOE_DECLARE_PIPE_GETTERS

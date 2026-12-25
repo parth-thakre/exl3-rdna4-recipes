@@ -1,0 +1,2726 @@
+From cb139888eac0484efc69216f373a69694e18a830 Mon Sep 17 00:00:00 2001
+From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 20:59:54 +0530
+Subject: [PATCH 34/38] MoE prefill: device planning, upload-ahead ring, banded
+ reads, row Hadamards, and chunk memory guard
+
+- Plan large CPU-split prefill chunks on-device via exl3_moe_plan* and upload
+  worker experts ahead of their layer into a shared VRAM ring (moe_stream_ahead,
+  moe_prefill_ahead; EXL3_MOE_PREFILL_AHEAD=0 disables).
+- Read banded worker trellises directly in RDNA pipelined kernels via tagged
+  pointers (HAS_MOE_BANDED_ORDER), add 128-row INT8 WMMA tiles, row-at-a-time
+  Hadamard transforms (exl3_moe_rows_rdna.cuh), and shape-aware expert group
+  sizing (moe_fused_groups).
+- Trim autosplit transient cache between measured modules and adaptively halve
+  prefill chunks above 2048 tokens under VRAM pressure (EXL3_PREFILL_CHUNK_AUTO).
+---
+ exllamav3/exllamav3_ext/bindings.cpp          |  13 +
+ .../quant/comp_units/exl3_moe_inst_h3_cb2.cu  |   1 +
+ .../quant/comp_units/exl3_moe_inst_k3_cb2.cu  |   1 +
+ .../quant/comp_units/exl3_moe_inst_k4_cb2.cu  |   1 +
+ exllamav3/exllamav3_ext/quant/exl3_moe.cu     |  57 ++-
+ .../exllamav3_ext/quant/exl3_moe_common.cuh   |   9 +-
+ .../exllamav3_ext/quant/exl3_moe_kernel.cuh   | 105 ++++-
+ .../exllamav3_ext/quant/exl3_moe_plan.cu      | 359 ++++++++++++++++++
+ .../exllamav3_ext/quant/exl3_moe_plan.cuh     |  42 ++
+ .../exllamav3_ext/quant/hadamard_inner.cuh    |  61 ++-
+ .../rocm/quant/exl3_moe_inner_i8_rdna.cuh     |  15 +-
+ .../rocm/quant/exl3_moe_inner_rdna.cuh        |  41 +-
+ .../quant/exl3_moe_pipe_instances_rdna.cuh    |   5 +
+ .../rocm/quant/exl3_moe_rows_rdna.cuh         | 100 +++++
+ exllamav3/generator/generator.py              |  34 +-
+ exllamav3/generator/job.py                    |   2 +
+ exllamav3/model/model.py                      |   2 +
+ exllamav3/model/model_ls.py                   |  15 +
+ exllamav3/model/moe_cpu_host.py               | 175 ++++++++-
+ exllamav3/model/moe_stream_ahead.py           | 205 ++++++++++
+ exllamav3/modules/block_sparse_mlp.py         |  22 +-
+ exllamav3/modules/block_sparse_mlp_cpu.py     |   4 +
+ exllamav3/modules/moe_prefill_ahead.py        | 176 +++++++++
+ exllamav3/util/backend.py                     |  14 +
+ tests/cache/test_checkpoint_streams.py        | 244 ++++++++++++
+ tests/moe_cpu/test_fused_groups.py            |  19 +
+ tests/moe_cpu/test_stream_ahead.py            | 250 ++++++++++++
+ 27 files changed, 1902 insertions(+), 70 deletions(-)
+ create mode 100644 exllamav3/exllamav3_ext/quant/exl3_moe_plan.cu
+ create mode 100644 exllamav3/exllamav3_ext/quant/exl3_moe_plan.cuh
+ create mode 100644 exllamav3/exllamav3_ext/rocm/quant/exl3_moe_rows_rdna.cuh
+ create mode 100644 exllamav3/model/moe_stream_ahead.py
+ create mode 100644 exllamav3/modules/moe_prefill_ahead.py
+ create mode 100644 tests/cache/test_checkpoint_streams.py
+ create mode 100644 tests/moe_cpu/test_fused_groups.py
+ create mode 100644 tests/moe_cpu/test_stream_ahead.py
+
+diff --git a/exllamav3/exllamav3_ext/bindings.cpp b/exllamav3/exllamav3_ext/bindings.cpp
+index 92fc2257..c4907b40 100644
+--- a/exllamav3/exllamav3_ext/bindings.cpp
++++ b/exllamav3/exllamav3_ext/bindings.cpp
+@@ -36,6 +36,7 @@
+ #include "quant/util.cuh"
+ #include "quant/exl3_devctx.cuh"
+ #include "quant/exl3_moe.cuh"
++#include "quant/exl3_moe_plan.cuh"
+ #include "quant/exl3_moe_coop.cuh"
+ 
+ #include "generator/strings.h"
+@@ -100,6 +101,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+     m.attr("HAS_HGEMM_F16ACC") = cuda_only;     // hgemm_f16acc, hgemm_f16acc_status, hgemm_ragged
+     m.attr("HAS_INT8_PREFILL") = true;          // reconstruct_int8_slice, had_r_128_quant_int8, igemm_recon, igemm_had_dequant, had_r_128_dequant_int32
+     m.attr("HAS_DFLASH2") = true;               // dflash2_dynconv, dflash2_selector_walk, dflash2_topk
++    m.attr("HAS_MOE_BANDED_ORDER") = !cuda_only; // exl3_moe reads trellises in the CPU worker's banded tile order (tagged pointers, RDNA pipelined kernels)
+ 
+     m.def("stloader_read", &stloader_read, "stloader_read");
+     m.def("stloader_open_file", &stloader_open_file, "stloader_open_file");
+@@ -479,6 +481,17 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+           py::arg("x"), py::arg("token_sorted"), py::arg("seg_start"), py::arg("seg_count"),
+           py::arg("out"), py::arg("cmax") = 0);
+     m.def("exl3_moe_coop", &exl3_moe_coop, "exl3_moe_coop");
++    m.attr("MOE_PLAN_MAX_SLOTS") = PLAN_MAX_SLOTS;
++    m.attr("MOE_PLAN_MAX_TOPK") = PLAN_MAX_TOPK;
++    m.def("exl3_moe_plan_jobs", &exl3_moe_plan_jobs, "exl3_moe_plan_jobs");
++    m.def("exl3_moe_plan_scratch", &exl3_moe_plan_scratch, "exl3_moe_plan_scratch");
++    m.def("exl3_moe_plan", &exl3_moe_plan, "exl3_moe_plan",
++          py::arg("sel"), py::arg("weights"), py::arg("slot_ptrs"), py::arg("first_rel"), py::arg("rel_base"), py::arg("cap"),
++          py::arg("scratch"), py::arg("job_count"), py::arg("job_base"), py::arg("job_ptrs"),
++          py::arg("token_sorted"), py::arg("weight_sorted"), py::arg("pos"));
++    m.def("exl3_moe_plan_stride", &exl3_moe_plan_stride, "exl3_moe_plan_stride");
++    m.def("exl3_moe_plan_gather", &exl3_moe_plan_gather, "exl3_moe_plan_gather",
++          py::arg("out"), py::arg("slab"), py::arg("pos"), py::arg("part"), py::arg("stride"));
+ 
+     m.def("bighead_attn", &bighead_attn, "bighead_attn");
+     m.def("bighead_attn_paged", &bighead_attn_paged, "bighead_attn_paged");
+diff --git a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_h3_cb2.cu b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_h3_cb2.cu
+index 16884700..ebe25287 100644
+--- a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_h3_cb2.cu
++++ b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_h3_cb2.cu
+@@ -5,6 +5,7 @@ fp_exl3_moe_kernel exl3_moe_kernel_h3_n128_cb2_pipe() { return exl3_moe_kernel<3
+ fp_exl3_moe_kernel exl3_moe_kernel_h3_n256_cb2_pipe() { return exl3_moe_kernel<3, 256, 2, MOE_TILESIZE_M, true, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_h3_n128_cb2_pipe_i8() { return exl3_moe_kernel<3, 128, 2, MOE_TILESIZE_M, true, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_h3_n256_cb2_pipe_i8() { return exl3_moe_kernel<3, 256, 2, MOE_TILESIZE_M, true, false, true>; }
++fp_exl3_moe_kernel exl3_moe_kernel_h3_n256_cb2_pipe_i8w() { return exl3_moe_kernel<3, 256, 2, MOE_TILESIZE_M, true, false, true, true>; }
+ #else
+ fp_exl3_moe_kernel exl3_moe_kernel_h3_n128_cb2() { return exl3_moe_kernel<3, 128, 2, MOE_TILESIZE_M, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_h3_n256_cb2() { return exl3_moe_kernel<3, 256, 2, MOE_TILESIZE_M, true>; }
+diff --git a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k3_cb2.cu b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k3_cb2.cu
+index bdd204c3..92b2d4f7 100644
+--- a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k3_cb2.cu
++++ b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k3_cb2.cu
+@@ -8,4 +8,5 @@ fp_exl3_moe_kernel exl3_moe_kernel_k3_n128_cb2_pipe() { return exl3_moe_kernel<3
+ fp_exl3_moe_kernel exl3_moe_kernel_k3_n256_cb2_pipe() { return exl3_moe_kernel<3, 256, 2, MOE_TILESIZE_M, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k3_n128_cb2_pipe_i8() { return exl3_moe_kernel<3, 128, 2, MOE_TILESIZE_M, false, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k3_n256_cb2_pipe_i8() { return exl3_moe_kernel<3, 256, 2, MOE_TILESIZE_M, false, false, true>; }
++fp_exl3_moe_kernel exl3_moe_kernel_k3_n256_cb2_pipe_i8w() { return exl3_moe_kernel<3, 256, 2, MOE_TILESIZE_M, false, false, true, true>; }
+ #endif
+diff --git a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k4_cb2.cu b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k4_cb2.cu
+index 00bc5739..d0e47327 100644
+--- a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k4_cb2.cu
++++ b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_k4_cb2.cu
+@@ -8,4 +8,5 @@ fp_exl3_moe_kernel exl3_moe_kernel_k4_n128_cb2_pipe() { return exl3_moe_kernel<4
+ fp_exl3_moe_kernel exl3_moe_kernel_k4_n256_cb2_pipe() { return exl3_moe_kernel<4, 256, 2, MOE_TILESIZE_M, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k4_n128_cb2_pipe_i8() { return exl3_moe_kernel<4, 128, 2, MOE_TILESIZE_M, false, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_k4_n256_cb2_pipe_i8() { return exl3_moe_kernel<4, 256, 2, MOE_TILESIZE_M, false, false, true>; }
++fp_exl3_moe_kernel exl3_moe_kernel_k4_n256_cb2_pipe_i8w() { return exl3_moe_kernel<4, 256, 2, MOE_TILESIZE_M, false, false, true, true>; }
+ #endif
+diff --git a/exllamav3/exllamav3_ext/quant/exl3_moe.cu b/exllamav3/exllamav3_ext/quant/exl3_moe.cu
+index b44da536..9a397fe0 100644
+--- a/exllamav3/exllamav3_ext/quant/exl3_moe.cu
++++ b/exllamav3/exllamav3_ext/quant/exl3_moe.cu
+@@ -90,6 +90,16 @@ fp_exl3_moe_kernel exl3_moe_kernel_instances_pipe_half_i8[] =
+     exl3_moe_kernel_h3_n128_cb2_pipe_i8(), exl3_moe_kernel_h3_n256_cb2_pipe_i8()
+ };
+ 
++// The INT8 instances with 128-row tiles, N = 256: [K - 1] and [K - 1] at K + 0.5; null where none is built
++fp_exl3_moe_kernel exl3_moe_kernel_instances_pipe_i8w[] =
++{
++    nullptr, nullptr, exl3_moe_kernel_k3_n256_cb2_pipe_i8w(), exl3_moe_kernel_k4_n256_cb2_pipe_i8w(), nullptr
++};
++fp_exl3_moe_kernel exl3_moe_kernel_instances_pipe_half_i8w[] =
++{
++    nullptr, nullptr, exl3_moe_kernel_h3_n256_cb2_pipe_i8w()
++};
++
+ static bool rocm_is_gfx12(int device)
+ {
+     static int cache[MAX_DEVICES];
+@@ -140,6 +150,21 @@ static int moe_pipe_i8_min_rows()
+     return 49;
+ }
+ 
++// EXL3_ROCM_MOE_I8_M128: 1 (default) = INT8 jobs past 96 rows run 128-row tiles where an instance exists
++static bool moe_i8_m128_enabled()
++{
++    const char* e = getenv("EXL3_ROCM_MOE_I8_M128");
++    return !(e && e[0] == '0');
++}
++
++// EXL3_ROCM_MOE_ROWS: 1 (default) = whole-row Hadamards in the pipelined kernels, 0 = one 128-value block at a time.
++// The results differ at the level of one fp16 rounding
++static bool moe_row_transforms_enabled()
++{
++    const char* e = getenv("EXL3_ROCM_MOE_ROWS");
++    return !(e && e[0] == '0');
++}
++
+ static int moe_pipe_i8_smem(int n_tile)
+ {
+     return n_tile == 256 ? moe_pipe_i8::smem_launch_bytes<MOE_TILESIZE_K, 256>()
+@@ -162,7 +187,12 @@ static bool moe_half_pipe_enabled()
+     return !(e && e[0] == '0');
+ }
+ 
+-// Expert group width (blocks per expert): MOE_SMS_PER_EXPERT, or EXL3_ROCM_MOE_GROUP. Sets the buffer
++// Two blocks per expert: a wider group splits a 2048 x 512 projection into slices of a few k-tiles each, which spend
++// their time on pipeline start-up and on handing partial sums over (4096 rows: 6.7 ms a layer at 8 blocks, 5.8 at 2),
++// and rounds those partial sums to fp16 more often
++#define MOE_SMS_PER_EXPERT_RDNA 2
++
++// Expert group width (blocks per expert): MOE_SMS_PER_EXPERT_RDNA, or EXL3_ROCM_MOE_GROUP. Sets the buffer
+ // count through exl3_moe_max_concurrency, so it must be in the environment before the model loads
+ static int moe_group_width()
+ {
+@@ -170,8 +200,9 @@ static int moe_group_width()
+     if (v < 0)
+     {
+         const char* e = getenv("EXL3_ROCM_MOE_GROUP");
+-        v = e ? atoi(e) : MOE_SMS_PER_EXPERT;
+-        if (v < 1) v = MOE_SMS_PER_EXPERT;
++        v = e ? atoi(e) : MOE_SMS_PER_EXPERT_RDNA;
++        if (v < 1) v = MOE_SMS_PER_EXPERT_RDNA;
++        v = MIN(v, MOE_MAX_SMS_PER_EXPERT);
+     }
+     return v;
+ }
+@@ -459,6 +490,7 @@ void exl3_moe
+     TORCH_CHECK_DIM(temp_intermediate_u, 3);
+     TORCH_CHECK_SHAPES_FULL(temp_intermediate_g, temp_intermediate_u);
+     TORCH_CHECK_SHAPES(temp_intermediate_g, 1, temp_state_g, 1, 1);
++    TORCH_CHECK_SHAPES(temp_intermediate_g, 0, temp_state_g, 0, 1);
+     size_t intermediate_dim = temp_intermediate_g.size(2);
+ 
+     // TORCH_CHECK(!(gate_mcg && gate_mul1), "Specified both mcg and mul1 (gate)");
+@@ -595,10 +627,11 @@ void exl3_moe
+ 
+ #if defined(USE_ROCM)
+     // Slots: WGPs x blocks per WGP (pipelined kernel: 2 when the runtime confirms it, cached per instance).
+-    // The buffers were sized by exl3_moe_max_concurrency; a mainloop switch after allocation only lowers the
++    // The buffers were sized by exl3_moe_max_concurrency or for fewer groups; a mainloop switch after allocation only lowers the
+     // group count, never oversubscribes
+     static std::map<void*, int> bps_cache[MAX_DEVICES];
+ 
++    const int row_transforms = moe_row_transforms_enabled() ? 1 : 0;
+     auto launch_rocm = [&] (fp_exl3_moe_kernel k_fn, bool is_piped, int k_smem, int c_lo, int c_hi, int n_act)
+     {
+         int bps = 1;
+@@ -613,10 +646,11 @@ void exl3_moe
+             else bps = it->second;
+         }
+         const int slots = num_sms * bps;
+-        int l_num_groups = MIN((int) concurrency, MOE_MAX_GROUPS);
+-        l_num_groups = MIN(l_num_groups, slots / moe_group_width());
++        const int max_groups = MIN(slots / moe_group_width(), MOE_MAX_GROUPS);
++        int l_num_groups = MIN((int) concurrency, max_groups);
+         TORCH_CHECK(l_num_groups >= 1, "exl3_moe: no co-resident expert group fits the device");
+-        int l_group_size = moe_group_width();
++        // Buffers for fewer groups than there are slots for (models with large experts): wider groups
++        int l_group_size = l_num_groups < max_groups ? MIN(slots / l_num_groups, MOE_MAX_SMS_PER_EXPERT) : moe_group_width();
+         if (n_act > 0)
+         {
+             l_num_groups = MIN(l_num_groups, n_act);
+@@ -669,7 +703,8 @@ void exl3_moe
+             (void*) &c_lo,
+             (void*) &c_hi,
+             &_order,
+-            (void*) &num_order
++            (void*) &num_order,
++            (void*) &row_transforms
+         };
+ 
+         cudaLaunchKernel((void*) k_fn, grid_dim, block_dim, kernelArgs, k_smem, stream);
+@@ -687,6 +722,12 @@ void exl3_moe
+         fp_exl3_moe_kernel kernel_i8 = pipe_half
+             ? exl3_moe_kernel_instances_pipe_half_i8[2 * (K - 1) + N_off]
+             : exl3_moe_kernel_instances_pipe_i8[2 * (K - 1) + N_off];
++        if (N_off && count_hi > 96 && bsz > 96 && moe_i8_m128_enabled())
++        {
++            fp_exl3_moe_kernel wide = pipe_half ? exl3_moe_kernel_instances_pipe_half_i8w[K - 1]
++                                                : exl3_moe_kernel_instances_pipe_i8w[K - 1];
++            if (wide) kernel_i8 = wide;
++        }
+         const int smem_i8 = moe_pipe_i8_smem(N_off ? 256 : 128);
+         if (count_lo >= i8_min)
+         {
+diff --git a/exllamav3/exllamav3_ext/quant/exl3_moe_common.cuh b/exllamav3/exllamav3_ext/quant/exl3_moe_common.cuh
+index fda048a5..f6c60627 100644
+--- a/exllamav3/exllamav3_ext/quant/exl3_moe_common.cuh
++++ b/exllamav3/exllamav3_ext/quant/exl3_moe_common.cuh
+@@ -17,6 +17,13 @@
+ #define MOE_SH_STAGES 3
+ #define MOE_FRAG_STAGES 3
+ 
++// row_transforms: the Hadamards around the GEMMs take a row at a time (rocm/quant/exl3_moe_rows_rdna.cuh)
++#if defined(USE_ROCM)
++#define EXL3_MOE_KERNEL_ARGS_ROCM , const int row_transforms
++#else
++#define EXL3_MOE_KERNEL_ARGS_ROCM
++#endif
++
+ #define EXL3_MOE_KERNEL_ARGS                    \
+     const half* __restrict__ hidden_state,      \
+     half* __restrict__ temp_state_g,            \
+@@ -61,4 +68,4 @@
+     const int count_hi,                         \
+                                                 \
+     const int* __restrict__ order,              \
+-    const int num_order
++    const int num_order EXL3_MOE_KERNEL_ARGS_ROCM
+diff --git a/exllamav3/exllamav3_ext/quant/exl3_moe_kernel.cuh b/exllamav3/exllamav3_ext/quant/exl3_moe_kernel.cuh
+index 5f0174df..ad9b5146 100644
+--- a/exllamav3/exllamav3_ext/quant/exl3_moe_kernel.cuh
++++ b/exllamav3/exllamav3_ext/quant/exl3_moe_kernel.cuh
+@@ -17,6 +17,7 @@
+     #include "../rocm/quant/exl3_gemm_inner_rdna.cuh"
+     #include "../rocm/quant/exl3_moe_inner_rdna.cuh"
+     #include "../rocm/quant/exl3_moe_inner_i8_rdna.cuh"
++    #include "../rocm/quant/exl3_moe_rows_rdna.cuh"
+ #else
+     #include "exl3_gemm_inner.cuh"
+ #endif
+@@ -153,7 +154,10 @@ void moe_gemm_rows_pipe
+ // Pipelined INT8 WMMA mainloop (rocm/quant/exl3_moe_inner_i8_rdna.cuh): mul1 only, compile-time K.
+ // Input rows sit in-place inside each row's 2*size_k-byte half slot ([0..size_k) int8 + float scale at size_k),
+ // so advancing `const half* in_addr += tm * size_k` advances by tm * 2*size_k bytes automatically.
+-template<int t_bits, int N_TILE, bool t_half>
++// WIDE: rows past 96 go in 128-row tiles first, which decode the weights once for twice the rows. They need the
++// N = 128 column tile (register budget), and the column locks only order GEMMs of equal slicing, so the group
++// meets (sync) wherever the column tile changes, including behind the call when 128-row tiles ran.
++template<int t_bits, int N_TILE, bool t_half, bool WIDE, typename Sync>
+ __device__ __forceinline__
+ void moe_gemm_rows_pipe_i8
+ (
+@@ -163,11 +167,25 @@ void moe_gemm_rows_pipe_i8
+     int size_m,
+     const int size_k,
+     const int size_n,
+-    int* __restrict__ locks
++    int* __restrict__ locks,
++    const Sync& sync
+ )
+ {
+     constexpr int PB = t_half ? EXL3_HALF_BITS(t_bits) : t_bits;
+     #define PIPE_I8_ARGS(MT) in_addr, trellis, out_addr, MIN(size_m, MT), size_k, size_n, locks
++    if constexpr (WIDE)
++    {
++        const bool wide = size_m > 96;
++        while (size_m > 96)
++        {
++            moe_pipe_i8::moe_gemm_pipe_i8<PB, 8, MOE_TILESIZE_K, 128>(PIPE_I8_ARGS(128));
++            in_addr += 128 * size_k;
++            out_addr += 128 * size_n;
++            size_m -= 128;
++        }
++        if (wide) sync();
++        if (size_m <= 0) return;
++    }
+     while (size_m > 0)
+     {
+         int tm;
+@@ -193,7 +211,7 @@ void moe_gemm_rows_pipe_i8
+ // PIPE (RDNA only): true = the g/u/d GEMMs run the pipelined mainloop (EXL3_ROCM_MOE_PIPE=1, default),
+ // false = the shared inner through moe_gemm_tile (the CUDA path, EXL3_ROCM_MOE_PIPE=0 on RDNA).
+ // PIPE_I8 (RDNA only, mul1): true = INT8 WMMA pipelined mainloop (EXL3_ROCM_MOE_INT8=1, gfx11/gfx12).
+-template<int t_bits, int MOE_TILESIZE_N, int cb, int M_TILE = MOE_TILESIZE_M, bool t_half = false, bool PIPE = false, bool PIPE_I8 = false>
++template<int t_bits, int MOE_TILESIZE_N, int cb, int M_TILE = MOE_TILESIZE_M, bool t_half = false, bool PIPE = false, bool PIPE_I8 = false, bool WIDE = false>
+ __global__ __launch_bounds__(EXL3_GEMM_BASE_THREADS * MOE_TILESIZE_K / 16)
+ EXL3_MOE_KERNEL_ATTR
+ void exl3_moe_kernel(EXL3_MOE_KERNEL_ARGS)
+@@ -295,6 +313,25 @@ void exl3_moe_kernel(EXL3_MOE_KERNEL_ARGS)
+             const int warps_per_token = hidden_dim / 128;
+             const int64_t* top_x = token_sorted + start;
+ #if defined(USE_ROCM)
++            // A row at a time (exl3_moe_rows_rdna.cuh); the per-block forms below serve wider rows
++            if constexpr (PIPE || PIPE_I8)
++            {
++                if (row_transforms && warps_per_token <= MOE_ROW_BLOCKS)
++                {
++                    const int lane = threadIdx.x & 31;
++                    half4 sg[MOE_ROW_BLOCKS], su[MOE_ROW_BLOCKS], x[MOE_ROW_BLOCKS];
++                    if (gated) moe_rows::load_row(sg, exp_gate_suh, warps_per_token, lane);
++                    moe_rows::load_row(su, exp_up_suh, warps_per_token, lane);
++                    for (int row = warp_idx0; row < token_count; row += warps_per_group)
++                    {
++                        moe_rows::load_row(x, hidden_state + (size_t) top_x[row] * hidden_dim, warps_per_token, lane);
++                        if (gated) moe_rows::rotate_in<PIPE_I8>(x, sg, temp_state_g + (size_t) row * hidden_dim, warps_per_token, hidden_dim, lane);
++                        moe_rows::rotate_in<PIPE_I8>(x, su, temp_state_u + (size_t) row * hidden_dim, warps_per_token, hidden_dim, lane);
++                    }
++                    group_barrier(group_idx, group_size, barrier_counters_sense);
++                    return;
++                }
++            }
+             if constexpr (PIPE_I8)
+             {
+                 const int lane = threadIdx.x & 31;
+@@ -391,6 +428,34 @@ void exl3_moe_kernel(EXL3_MOE_KERNEL_ARGS)
+         {
+             const int warps_per_token = intermediate_dim / 128;
+ #if defined(USE_ROCM)
++            if constexpr (PIPE || PIPE_I8)
++            {
++                if (row_transforms && warps_per_token <= MOE_ROW_BLOCKS / 2)
++                {
++                    const int lane = threadIdx.x & 31;
++                    half4 sg[MOE_ROW_BLOCKS], su[MOE_ROW_BLOCKS], sd[MOE_ROW_BLOCKS], vg[MOE_ROW_BLOCKS], vu[MOE_ROW_BLOCKS];
++                    moe_rows::load_row(sg, exp_gate_svh, warps_per_token, lane);
++                    moe_rows::load_row(su, exp_up_svh, warps_per_token, lane);
++                    moe_rows::load_row(sd, exp_down_suh, warps_per_token, lane);
++                    for (int row = warp_idx0; row < token_count; row += warps_per_group)
++                    {
++                        half* row_g = temp_intermediate_g + (size_t) row * intermediate_dim;
++                        if (gated) moe_rows::load_row(vg, row_g, warps_per_token, lane);
++                        moe_rows::load_row(vu, temp_intermediate_u + (size_t) row * intermediate_dim, warps_per_token, lane);
++                        float amax = 0.0f;
++                        #pragma unroll
++                        for (int c = 0; c < MOE_ROW_BLOCKS / 2; ++c)
++                        {
++                            if (c >= warps_per_token) continue;
++                            vg[c] = had_h_r_128_guad_vals(vg[c], vu[c], sg[c], su[c], sd[c], 0.088388347648f, act_limit, act_limit2, act_function);
++                            if (PIPE_I8) amax = fmaxf(amax, moe_rows::amax4(vg[c]));
++                        }
++                        moe_rows::store_row<PIPE_I8>(vg, row_g, warps_per_token, intermediate_dim, amax, lane);
++                    }
++                    group_barrier(group_idx, group_size, barrier_counters_sense);
++                    return;
++                }
++            }
+             if constexpr (PIPE_I8)
+             {
+                 const int lane = threadIdx.x & 31;
+@@ -467,7 +532,13 @@ void exl3_moe_kernel(EXL3_MOE_KERNEL_ARGS)
+             const int size_k        = p == 2 ? intermediate_dim : hidden_dim;
+             const int size_n        = p == 2 ? hidden_dim : intermediate_dim;
+             if constexpr (PIPE_I8)
+-                moe_gemm_rows_pipe_i8<t_bits, MOE_TILESIZE_N, t_half>(in_addr, trellis, out_addr, token_count, size_k, size_n, locks);
++            {
++                auto sync = [&] () { group_barrier(group_idx, group_size, barrier_counters_sense); };
++                moe_gemm_rows_pipe_i8<t_bits, MOE_TILESIZE_N, t_half, WIDE>(
++                    in_addr, trellis, out_addr, token_count, size_k, size_n, locks, sync);
++                // The next projection starts with the other column tile again
++                if (WIDE && p == 0 && token_count > 96) sync();
++            }
+             else if constexpr (PIPE)
+                 moe_gemm_rows_pipe<t_bits, cb, MOE_TILESIZE_N, t_half>(in_addr, trellis, out_addr, token_count, size_k, size_n, locks, K);
+             else
+@@ -505,6 +576,32 @@ void exl3_moe_kernel(EXL3_MOE_KERNEL_ARGS)
+             // order. Otherwise the contributions are atomically added into the token row in
+             // arrival order, which is not bit-reproducible run to run
+             const int64_t slot_base = output_scratch ? fused_base[expert_idx] : 0;
++#if defined(USE_ROCM)
++            if constexpr (PIPE || PIPE_I8)
++            {
++                if (row_transforms && output_scratch && warps_per_token <= MOE_ROW_BLOCKS)
++                {
++                    const int lane = threadIdx.x & 31;
++                    half4 sd[MOE_ROW_BLOCKS], v[MOE_ROW_BLOCKS];
++                    moe_rows::load_row(sd, exp_down_svh, warps_per_token, lane);
++                    for (int row = warp_idx0; row < token_count; row += warps_per_group)
++                    {
++                        moe_rows::load_row(v, temp_state_g + (size_t) row * hidden_dim, warps_per_token, lane);
++                        const float r_scale = 0.088388347648f * __half2float(weights[row]);
++                        float4* out4 = (float4*) (output_scratch + (slot_base + row) * hidden_dim);
++                        #pragma unroll
++                        for (int c = 0; c < MOE_ROW_BLOCKS; ++c)
++                        {
++                            if (c >= warps_per_token) continue;
++                            const float4 h = moe_rows::had128_f(v[c], r_scale, lane);
++                            out4[c * 32 + lane] = make_float4(h.x * __low2float(sd[c].x), h.y * __high2float(sd[c].x),
++                                                              h.z * __low2float(sd[c].y), h.w * __high2float(sd[c].y));
++                        }
++                    }
++                    return;
++                }
++            }
++#endif
+             for (int warp_idx = warp_idx0; warp_idx < total_warps; warp_idx += warps_per_group)
+             {
+                 int row = warp_idx / warps_per_token;
+diff --git a/exllamav3/exllamav3_ext/quant/exl3_moe_plan.cu b/exllamav3/exllamav3_ext/quant/exl3_moe_plan.cu
+new file mode 100644
+index 00000000..3343e9b7
+--- /dev/null
++++ b/exllamav3/exllamav3_ext/quant/exl3_moe_plan.cu
+@@ -0,0 +1,359 @@
++#include <cuda_fp16.h>
++#include "exl3_moe_plan.cuh"
++#include <c10/cuda/CUDAGuard.h>
++#include <ATen/cuda/CUDAContext.h>
++#include "../util.h"
++#include "../util.cuh"
++
++// Planning of a prefill chunk's routed experts on the device, without reading the routing histogram back.
++//
++// exl3_moe takes the picks of a chunk grouped by expert, with every group within its temp buffers' row
++// capacity. The host-planned path sorts the picks, reads the per-expert counts back and splits the experts
++// into tiers, which stalls the queue once per layer. Here the groups ("jobs") are planned by three small
++// launches, so a whole chunk can be queued ahead:
++//
++//   mark      one bit per (expert, token): a token picks an expert at most once, so the picks of an expert
++//             in token order are exactly the set bits of its row
++//   layout    one block, a thread per expert: running popcounts of its row, then the job table. An expert of
++//             n rows gives n / cap full jobs and one of the rest. Full jobs come first and the rest follow by
++//             size, so the kernel's in-order draw is largest first and each launch's count range is one run
++//   scatter   the rank of a pick within its expert is a popcount away, which gives its sorted position (a
++//             stable counting sort: identical inputs give identical layouts)
++//
++// Job j covers sorted assignments [job_base[j], job_base[j] + job_count[j]), and jobs are laid out back to
++// back in table order, as exl3_moe derives its offsets from the counts. The outputs land in a slab in sorted
++// order (exl3_moe's output_scratch, fused_base = job_base) and exl3_moe_plan_gather sums each token's rows in
++// pick order.
++//
++// The slab holds a row per pick, 256 MiB for 4096 tokens of 8 picks at hidden size 2048. With parts > 1 the jobs
++// run in that many launches over one smaller slab: a job belongs to the part its base falls in, job_count has a
++// row per part, and the picks before a part are lumped into its first entry. That exceeds cap, so exl3_moe skips
++// the entry but keeps its running offset. Slab positions carry the part (part * stride + row), and each gather adds
++// its part's rows.
++
++#define PLAN_THREADS 256
++#define PLAN_MAX_PARTS 16
++
++int64_t exl3_moe_plan_jobs(int64_t rows, int64_t topk, int64_t num_slots, int64_t cap)
++{
++    // One partial job per expert plus the full ones
++    return num_slots + (rows * topk) / cap;
++}
++
++static int64_t plan_part_picks(int64_t picks, int64_t parts)
++{
++    return (picks + parts - 1) / parts;
++}
++
++int64_t exl3_moe_plan_stride(int64_t picks, int64_t parts, int64_t cap)
++{
++    // Slab rows of one part: its last job may run past the end of its range
++    return parts <= 1 ? picks : plan_part_picks(picks, parts) + cap;
++}
++
++static int64_t plan_words(int64_t rows)
++{
++    // Bitmap words per expert, padded for the layout kernel's 4-wide loads
++    return ((rows + 31) / 32 + 3) / 4 * 4;
++}
++
++int64_t exl3_moe_plan_scratch(int64_t rows, int64_t num_slots)
++{
++    // Bitmap, running popcounts, and per expert (full base, full rows, rest base, unused)
++    return 2 * num_slots * plan_words(rows) + 4 * num_slots;
++}
++
++// One block per bitmap word (32 tokens). The last block also clears the padding words
++__global__ __launch_bounds__(PLAN_MAX_SLOTS)
++void exl3_moe_plan_mark_kernel
++(
++    const int64_t* __restrict__ sel,
++    uint32_t* __restrict__ bitmap,
++    const int rows,
++    const int topk,
++    const int slots,
++    const int words
++)
++{
++    __shared__ uint32_t w[PLAN_MAX_SLOTS];
++    const int t = threadIdx.x;
++    if (t < slots) w[t] = 0;
++    __syncthreads();
++    const int row0 = blockIdx.x * 32;
++    const int picks = MIN(32, rows - row0) * topk;      // <= 0 in the padding words
++    for (int i = t; i < picks; i += blockDim.x)
++    {
++        const int64_t e = sel[(int64_t) row0 * topk + i];
++        if (e < 0 || e >= slots) continue;
++        atomicOr(&w[(int) e], 1u << (i / topk));
++    }
++    __syncthreads();
++    if (t < slots) bitmap[(size_t) t * words + blockIdx.x] = w[t];
++}
++
++__global__ __launch_bounds__(PLAN_MAX_SLOTS)
++void exl3_moe_plan_layout_kernel
++(
++    const uint32_t* __restrict__ bitmap,
++    uint32_t* __restrict__ prefix,
++    int4* __restrict__ layout,
++    const int64_t* __restrict__ slot_ptrs,
++    int64_t* __restrict__ job_count,
++    int64_t* __restrict__ job_base,
++    int64_t* __restrict__ job_ptrs,
++    const int64_t rel_base,
++    const int first_rel,
++    const int slots,
++    const int words,
++    const int cap,
++    const int jobs,
++    const int parts,
++    const int part_picks
++)
++{
++    __shared__ int s_full[PLAN_MAX_SLOTS];
++    __shared__ int s_rest[PLAN_MAX_SLOTS];
++    __shared__ int s_before[PLAN_MAX_PARTS];    // picks in earlier parts
++    const int e = threadIdx.x;
++    int count = 0;
++    if (e < slots)
++    {
++        const uint4* bm = (const uint4*) (bitmap + (size_t) e * words);
++        uint4* pf = (uint4*) (prefix + (size_t) e * words);
++        for (int i = 0; i < words / 4; ++i)
++        {
++            const uint4 b = bm[i];
++            uint4 p;
++            p.x = count; count += __popc(b.x);
++            p.y = count; count += __popc(b.y);
++            p.z = count; count += __popc(b.z);
++            p.w = count; count += __popc(b.w);
++            pf[i] = p;
++        }
++        s_full[e] = count / cap;
++        s_rest[e] = count % cap;
++    }
++    if (e < PLAN_MAX_PARTS) s_before[e] = 0;
++    __syncthreads();
++
++    // Positions of this expert's jobs: full jobs in expert order, then the rests by falling size
++    int full_before = 0, full_total = 0, rest_rank = 0, rest_rows = 0, rest_total = 0, total = 0;
++    const int full = e < slots ? s_full[e] : 0;
++    const int rest = e < slots ? s_rest[e] : 0;
++    for (int j = 0; j < slots; ++j)
++    {
++        const int f = s_full[j], r = s_rest[j];
++        full_total += f;
++        total += f * cap + r;
++        if (j < e) full_before += f;
++        if (r)
++        {
++            rest_total++;
++            if (r > rest || (r == rest && j < e)) { rest_rank++; rest_rows += r; }
++        }
++    }
++    if (e < slots)
++    {
++        const int full_base = full_before * cap;
++        const int rest_base = full_total * cap + rest_rows;
++        layout[e] = make_int4(full_base, full * cap, rest_base, 0);
++        for (int i = 0; i <= full; ++i)
++        {
++            const bool is_rest = i == full;
++            if (is_rest && !rest) break;
++            const int j = is_rest ? full_total + rest_rank : full_before + i;
++            const int n = is_rest ? rest : cap;
++            const int base = is_rest ? rest_base : full_base + i * cap;
++            const int part = base / part_picks;
++            for (int k = 0; k < parts; ++k)
++            {
++                job_count[(size_t) k * (jobs + 1) + j] = k == part ? n : 0;
++                if (k > part) atomicAdd(&s_before[k], n);
++            }
++            job_base[j] = base - part * part_picks;
++            for (int p = 0; p < 9; ++p)
++            {
++                int64_t v = slot_ptrs[p * slots + e];
++                if (p % 3 == 0 && e >= first_rel) v += rel_base;
++                job_ptrs[p * jobs + j] = v;
++            }
++        }
++    }
++    // Empty jobs, and exl3_moe's sentinel bin
++    for (int j = full_total + rest_total + e; j <= jobs; j += blockDim.x)
++        for (int k = 0; k < parts; ++k) job_count[(size_t) k * (jobs + 1) + j] = 0;
++    __syncthreads();
++    // Job 0 is in part 0. Past the last pick the parts are empty
++    if (e > 0 && e < parts) job_count[(size_t) e * (jobs + 1)] = s_before[e] < total ? s_before[e] : 0;
++}
++
++__global__ __launch_bounds__(PLAN_THREADS)
++void exl3_moe_plan_scatter_kernel
++(
++    const int64_t* __restrict__ sel,
++    const half* __restrict__ weights,
++    const uint32_t* __restrict__ bitmap,
++    const uint32_t* __restrict__ prefix,
++    const int4* __restrict__ layout,
++    int64_t* __restrict__ token_sorted,
++    half* __restrict__ weight_sorted,
++    int* __restrict__ pos,
++    const int picks,
++    const int topk,
++    const int slots,
++    const int words,
++    const int cap,
++    const int part_picks,
++    const int stride
++)
++{
++    const int a = blockIdx.x * PLAN_THREADS + threadIdx.x;
++    if (a >= picks) return;
++    const int64_t e = sel[a];
++    if (e < 0 || e >= slots) { pos[a] = -1; return; }
++    const int token = a / topk;
++    const size_t wi = (size_t) e * words + (token >> 5);
++    const int rank = (int) prefix[wi] + __popc(bitmap[wi] & ((1u << (token & 31)) - 1u));
++    const int4 l = layout[e];
++    const int p = rank < l.y ? l.x + rank : l.z + (rank - l.y);
++    token_sorted[p] = token;
++    weight_sorted[p] = weights[a];
++    const int part = (rank < l.y ? l.x + rank / cap * cap : l.z) / part_picks;
++    pos[a] = part * stride + (p - part * part_picks);
++}
++
++void exl3_moe_plan
++(
++    const at::Tensor& sel,
++    const at::Tensor& weights,
++    const at::Tensor& slot_ptrs,
++    int64_t first_rel,
++    int64_t rel_base,
++    int64_t cap,
++    at::Tensor scratch,
++    at::Tensor job_count,
++    at::Tensor job_base,
++    at::Tensor job_ptrs,
++    at::Tensor token_sorted,
++    at::Tensor weight_sorted,
++    at::Tensor pos
++)
++{
++    const at::cuda::OptionalCUDAGuard device_guard(sel.device());
++    cudaStream_t stream = at::cuda::getCurrentCUDAStream().stream();
++
++    TORCH_CHECK_DTYPE(sel, kLong);
++    TORCH_CHECK_DTYPE(weights, kHalf);
++    TORCH_CHECK_DTYPE(slot_ptrs, kLong);
++    TORCH_CHECK_DTYPE(scratch, kInt);
++    TORCH_CHECK_DTYPE(job_count, kLong);
++    TORCH_CHECK_DTYPE(job_base, kLong);
++    TORCH_CHECK_DTYPE(job_ptrs, kLong);
++    TORCH_CHECK_DTYPE(token_sorted, kLong);
++    TORCH_CHECK_DTYPE(weight_sorted, kHalf);
++    TORCH_CHECK_DTYPE(pos, kInt);
++    TORCH_CHECK(sel.dim() == 2 && sel.is_contiguous() && weights.is_contiguous() && weights.sizes() == sel.sizes(),
++                "exl3_moe_plan: sel and weights must be contiguous [rows, topk]");
++    TORCH_CHECK(slot_ptrs.dim() == 2 && slot_ptrs.size(0) == 9 && slot_ptrs.is_contiguous(), "exl3_moe_plan: slot_ptrs must be [9, slots]");
++    const int64_t rows = sel.size(0), topk = sel.size(1), slots = slot_ptrs.size(1);
++    if (!rows) return;
++    TORCH_CHECK(topk >= 1 && topk <= PLAN_MAX_TOPK, "exl3_moe_plan: top-k out of range");
++    TORCH_CHECK(slots >= 1 && slots <= PLAN_MAX_SLOTS, "exl3_moe_plan: too many experts");
++    TORCH_CHECK(cap >= 1 && rows * topk < (1ll << 31), "exl3_moe_plan: bad cap or row count");
++    const int64_t jobs = job_base.size(0);
++    TORCH_CHECK(jobs >= exl3_moe_plan_jobs(rows, topk, slots, cap), "exl3_moe_plan: job table too small");
++    const int64_t parts = job_count.dim() == 2 ? job_count.size(0) : 1;
++    TORCH_CHECK(job_count.size(-1) == jobs + 1 && job_count.is_contiguous() && job_ptrs.dim() == 2 && job_ptrs.size(0) == 9 && job_ptrs.size(1) == jobs &&
++                job_ptrs.is_contiguous(), "exl3_moe_plan: job table shapes");
++    TORCH_CHECK(token_sorted.numel() == rows * topk && weight_sorted.numel() == rows * topk && pos.numel() == rows * topk,
++                "exl3_moe_plan: sorted lists must hold rows * topk entries");
++    TORCH_CHECK(scratch.numel() >= exl3_moe_plan_scratch(rows, slots) && (uintptr_t) scratch.data_ptr() % 16 == 0,
++                "exl3_moe_plan: scratch too small or misaligned");
++
++    TORCH_CHECK(parts >= 1 && parts <= PLAN_MAX_PARTS, "exl3_moe_plan: parts out of range");
++    const int64_t part_picks = plan_part_picks(rows * topk, parts), stride = exl3_moe_plan_stride(rows * topk, parts, cap);
++    TORCH_CHECK((parts == 1 || part_picks > cap) && parts * stride < (1ll << 31),
++                "exl3_moe_plan: too many parts");
++    const int words = (int) plan_words(rows);
++    uint32_t* bitmap = (uint32_t*) scratch.data_ptr();
++    uint32_t* prefix = bitmap + slots * words;
++    int4* layout = (int4*) (prefix + slots * words);
++    const int threads = (int) MAX(256, (slots + 31) / 32 * 32);
++
++    exl3_moe_plan_mark_kernel<<<words, threads, 0, stream>>>
++    ((const int64_t*) sel.data_ptr(), bitmap, (int) rows, (int) topk, (int) slots, words);
++    cuda_check(cudaPeekAtLastError());
++
++    exl3_moe_plan_layout_kernel<<<1, threads, 0, stream>>>
++    (
++        bitmap, prefix, layout, (const int64_t*) slot_ptrs.data_ptr(),
++        (int64_t*) job_count.data_ptr(), (int64_t*) job_base.data_ptr(), (int64_t*) job_ptrs.data_ptr(),
++        rel_base, (int) first_rel, (int) slots, words, (int) cap, (int) jobs, (int) parts, (int) part_picks
++    );
++    cuda_check(cudaPeekAtLastError());
++
++    const int picks = (int) (rows * topk);
++    exl3_moe_plan_scatter_kernel<<<(picks + PLAN_THREADS - 1) / PLAN_THREADS, PLAN_THREADS, 0, stream>>>
++    (
++        (const int64_t*) sel.data_ptr(), (const half*) weights.data_ptr(), bitmap, prefix, layout,
++        (int64_t*) token_sorted.data_ptr(), (half*) weight_sorted.data_ptr(), (int*) pos.data_ptr(),
++        picks, (int) topk, (int) slots, words, (int) cap, (int) part_picks, (int) stride
++    );
++    cuda_check(cudaPeekAtLastError());
++}
++
++// One block per token: every thread streams its columns of the token's rows in pick order
++__global__ __launch_bounds__(512)
++void exl3_moe_plan_gather_kernel
++(
++    float4* __restrict__ out,
++    const float4* __restrict__ slab,
++    const int* __restrict__ pos,
++    const int topk,
++    const int dim4,
++    const int first,
++    const int stride
++)
++{
++    const int64_t token = blockIdx.x;
++    int p[PLAN_MAX_TOPK];
++    int n = 0;
++    for (int k = 0; k < topk; ++k)
++    {
++        const int q = pos[token * topk + k] - first;
++        if (q >= 0 && q < stride) p[n++] = q;
++    }
++    if (first && !n) return;
++    for (int v = threadIdx.x; v < dim4; v += blockDim.x)
++    {
++        float4 s = first ? out[token * dim4 + v] : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
++        for (int k = 0; k < n; ++k)
++        {
++            const float4 x = slab[(int64_t) p[k] * dim4 + v];
++            s.x += x.x; s.y += x.y; s.z += x.z; s.w += x.w;
++        }
++        out[token * dim4 + v] = s;
++    }
++}
++
++void exl3_moe_plan_gather(at::Tensor out, const at::Tensor& slab, const at::Tensor& pos, int64_t part, int64_t stride)
++{
++    const at::cuda::OptionalCUDAGuard device_guard(out.device());
++    cudaStream_t stream = at::cuda::getCurrentCUDAStream().stream();
++    TORCH_CHECK_DTYPE(out, kFloat);
++    TORCH_CHECK_DTYPE(slab, kFloat);
++    TORCH_CHECK_DTYPE(pos, kInt);
++    TORCH_CHECK(out.dim() == 2 && out.is_contiguous() && slab.dim() == 2 && slab.is_contiguous() && slab.size(1) == out.size(1) &&
++                out.size(1) % 4 == 0, "exl3_moe_plan_gather: out [rows, hidden], slab [picks, hidden], hidden a multiple of 4");
++    const int rows = (int) out.size(0);
++    if (!rows) return;
++    TORCH_CHECK(pos.is_contiguous() && pos.numel() % rows == 0 && slab.size(0) >= stride && part >= 0 && stride > 0 &&
++                (part + 1) * stride < (1ll << 31), "exl3_moe_plan_gather: picks");
++    const int topk = (int) (pos.numel() / rows);
++    TORCH_CHECK(topk <= PLAN_MAX_TOPK, "exl3_moe_plan_gather: top-k out of range");
++    TORCH_CHECK((uintptr_t) out.data_ptr() % 16 == 0 && (uintptr_t) slab.data_ptr() % 16 == 0, "exl3_moe_plan_gather: alignment");
++    const int dim4 = (int) out.size(1) / 4;
++    exl3_moe_plan_gather_kernel<<<rows, MAX(32, MIN(dim4, 512)), 0, stream>>>
++    ((float4*) out.data_ptr(), (const float4*) slab.data_ptr(), (const int*) pos.data_ptr(), topk, dim4, (int) (part * stride), (int) stride);
++    cuda_check(cudaPeekAtLastError());
++}
+diff --git a/exllamav3/exllamav3_ext/quant/exl3_moe_plan.cuh b/exllamav3/exllamav3_ext/quant/exl3_moe_plan.cuh
+new file mode 100644
+index 00000000..4484384b
+--- /dev/null
++++ b/exllamav3/exllamav3_ext/quant/exl3_moe_plan.cuh
+@@ -0,0 +1,42 @@
++#pragma once
++
++#include <ATen/Tensor.h>
++
++// Host-sync-free planning of a prefill chunk's routed experts for exl3_moe (see exl3_moe_plan.cu)
++
++// Fixed tables of the planning kernels
++#define PLAN_MAX_SLOTS 1024
++#define PLAN_MAX_TOPK 32
++
++int64_t exl3_moe_plan_jobs(int64_t rows, int64_t topk, int64_t num_slots, int64_t cap);
++
++void exl3_moe_plan
++(
++    const at::Tensor& sel,              // (rows, topk) int64 physical expert slot of every pick; outside [0, slots) = none
++    const at::Tensor& weights,          // (rows, topk) fp16 routing weights
++    const at::Tensor& slot_ptrs,        // (9, slots) int64: trellis, suh, svh of gate, up, down per slot
++    int64_t first_rel,                  // slots >= first_rel hold trellis entries relative to rel_base
++    int64_t rel_base,
++    int64_t cap,                        // rows per job at most (the fused kernel's temp rows)
++    at::Tensor scratch,                 // int32 work space, exl3_moe_plan_scratch() elements
++    at::Tensor job_count,               // (jobs + 1,) or (parts, jobs + 1) int64 out: rows of each job, largest first, 0 past the last
++    at::Tensor job_base,                // (jobs,) int64 out: first slab row of each job, within its part
++    at::Tensor job_ptrs,                // (9, jobs) int64 out
++    at::Tensor token_sorted,            // (rows * topk,) int64 out
++    at::Tensor weight_sorted,           // (rows * topk,) fp16 out
++    at::Tensor pos                      // (rows * topk,) int32 out: slab position of every pick, part * stride + row; -1 = none
++);
++
++// Slab rows needed when the jobs run in `parts` launches
++int64_t exl3_moe_plan_stride(int64_t picks, int64_t parts, int64_t cap);
++
++int64_t exl3_moe_plan_scratch(int64_t rows, int64_t num_slots);
++
++void exl3_moe_plan_gather
++(
++    at::Tensor out,                     // (rows, hidden) fp32: part 0 overwrites it with each token's sum over its picks, later parts add
++    const at::Tensor& slab,             // (stride, hidden) fp32 weighted outputs of the part in sorted order
++    const at::Tensor& pos,
++    int64_t part,
++    int64_t stride
++);
+diff --git a/exllamav3/exllamav3_ext/quant/hadamard_inner.cuh b/exllamav3/exllamav3_ext/quant/hadamard_inner.cuh
+index af023d9e..76028741 100644
+--- a/exllamav3/exllamav3_ext/quant/hadamard_inner.cuh
++++ b/exllamav3/exllamav3_ext/quant/hadamard_inner.cuh
+@@ -364,15 +364,14 @@ void had_fh_r_128_inner
+ 
+ // Fused op: o <- in_had(silu(out_had(g)) * out_had(u))
+ 
+-inline __device__
+-void had_hf_r_128_guad_inner
++__device__ __forceinline__
++half4 had_h_r_128_guad_vals
+ (
+-    const half* __restrict__ input_ptr_g,
+-    const half* __restrict__ input_ptr_u,
+-    half* __restrict__ output_ptr,
+-    const half* __restrict__ post_scale_g,
+-    const half* __restrict__ post_scale_u,
+-    const half* __restrict__ pre_scale_d,
++    half4 vg,
++    half4 vu,
++    const half4 scales_g,
++    const half4 scales_u,
++    const half4 scales_d,
+     const float r_scale,
+     const float act_limit,
+     const float act_limit2,
+@@ -425,25 +424,17 @@ void had_hf_r_128_guad_inner
+         return __float22half2_rn(xf);
+     };
+ 
+-    // Load. In non-gated mode the g buffer holds no data (its GEMM is skipped); the gate lane
+-    // is synthesized from u in the activation switch below
+-    half4 vg = {};
+-    half4 vu = ((half4*) input_ptr_u)[t];
+ 
+     // Hadamard
+     vu = had(vu);
+ 
+     // Post scale
+-    int i = blockIdx.y * 32 + t;
+-    half4 scales_u = ((half4*) post_scale_u)[i];
+     vu.x = __hmul2(vu.x, scales_u.x);
+     vu.y = __hmul2(vu.y, scales_u.y);
+ 
+     if (act_function != ACT_RELU2_NOGATE && act_function != ACT_CLAMPED_RELU2_NOGATE)
+     {
+-        vg = ((half4*) input_ptr_g)[t];
+         vg = had(vg);
+-        half4 scales_g = ((half4*) post_scale_g)[i];
+         vg.x = __hmul2(vg.x, scales_g.x);
+         vg.y = __hmul2(vg.y, scales_g.y);
+     }
+@@ -524,15 +515,47 @@ void had_hf_r_128_guad_inner
+     vg.y = __hmul2(vg.y, vu.y);
+ 
+     // Pre scale (d)
+-    half4 scales_d = ((half4*) pre_scale_d)[i];
+     vg.x = __hmul2(vg.x, scales_d.x);
+     vg.y = __hmul2(vg.y, scales_d.y);
+ 
+     // Hadamard
+     vg = had(vg);
+ 
+-    // Store
+-    ((half4*) output_ptr)[t] = vg;
++    return vg;
++}
++
++inline __device__
++void had_hf_r_128_guad_inner
++(
++    const half* __restrict__ input_ptr_g,
++    const half* __restrict__ input_ptr_u,
++    half* __restrict__ output_ptr,
++    const half* __restrict__ post_scale_g,
++    const half* __restrict__ post_scale_u,
++    const half* __restrict__ pre_scale_d,
++    const float r_scale,
++    const float act_limit,
++    const float act_limit2,
++    const int act_function
++)
++{
++    int t = threadIdx.x & 31;
++    int i = blockIdx.y * 32 + t;
++
++    // In non-gated mode the g buffer holds no data (its GEMM is skipped); the gate lane is synthesized
++    // from u in the activation switch
++    half4 vg = {};
++    half4 scales_g = {};
++    half4 vu = ((half4*) input_ptr_u)[t];
++    half4 scales_u = ((half4*) post_scale_u)[i];
++    if (act_function != ACT_RELU2_NOGATE && act_function != ACT_CLAMPED_RELU2_NOGATE)
++    {
++        vg = ((half4*) input_ptr_g)[t];
++        scales_g = ((half4*) post_scale_g)[i];
++    }
++    half4 scales_d = ((half4*) pre_scale_d)[i];
++
++    ((half4*) output_ptr)[t] = had_h_r_128_guad_vals(vg, vu, scales_g, scales_u, scales_d, r_scale, act_limit, act_limit2, act_function);
+ }
+ 
+ // Fused op: o += float(out_had(i)), atomic (ATOMIC) or o = float(out_had(i)), plain store
+diff --git a/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_inner_i8_rdna.cuh b/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_inner_i8_rdna.cuh
+index d03dd257..c2b5ed9c 100644
+--- a/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_inner_i8_rdna.cuh
++++ b/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_inner_i8_rdna.cuh
+@@ -70,6 +70,8 @@ __device__ __forceinline__ void exl3_dq_tile_decode_i8
+ constexpr int BT_STRIDE = 16;   // int8 bytes per N-row of a 16x16 B block (zero bank conflicts)
+ constexpr int BT_SETS = 2;      // double-buffered B staging for all shapes
+ constexpr int AG_I8 = 4;        // 4 K-tiles per A chunk (<= 16 KB for 64 rows x 32 B x 2 bufs)
++// K-tiles per A chunk by row tile: 128 rows take 2, for the same LDS as 64 rows at 4
++template <int TILEBLOCKS_M> constexpr int a_chunk_tiles() { return TILEBLOCKS_M > 4 ? AG_I8 / 2 : AG_I8; }
+ 
+ template <int TILEBLOCKS_M, int TILESIZE_K, int TILESIZE_N>
+ constexpr int smem_bytes()
+@@ -80,7 +82,7 @@ constexpr int smem_bytes()
+     constexpr int FN = TILEBLOCKS_N / NUM_WARPS;
+     constexpr int WARPS = NUM_WARPS * TILEBLOCKS_K;
+     constexpr int bt_bytes = BT_SETS * WARPS * FN * 16 * BT_STRIDE;
+-    constexpr int a_bytes  = 2 * AG_I8 * (TILEBLOCKS_M * 16) * TILESIZE_K;
++    constexpr int a_bytes  = 2 * a_chunk_tiles<TILEBLOCKS_M>() * (TILEBLOCKS_M * 16) * TILESIZE_K;
+     return bt_bytes + a_bytes;
+ }
+ 
+@@ -137,7 +139,7 @@ void moe_gemm_pipe_i8
+ )
+ {
+     constexpr int DB = (TILEBLOCKS_M >= 4 && EXL3_MOE_PIPE_DB > 2) ? 2 : EXL3_MOE_PIPE_DB;
+-    constexpr int AG = AG_I8;
++    constexpr int AG = a_chunk_tiles<TILEBLOCKS_M>();
+ 
+     constexpr int TILEBLOCKS_K = TILESIZE_K / 16;
+     constexpr int TILEBLOCKS_N = TILESIZE_N / 16;
+@@ -193,10 +195,11 @@ void moe_gemm_pipe_i8
+ 
+     const int u_sub_k   = exl3_uni(sub_k);
+     const int u_warp_id = exl3_uni(warp_id);
+-    const uint32_t b_k_step = (uint32_t) (blocks_n * TILEBLOCKS_K * BLK_BYTES);
+-    const uint32_t b_n_step = (uint32_t) (TILEBLOCKS_N * BLK_BYTES);
+-    const exl3_g_char* b_origin = exl3_uni_ptr((exl3_g_char*) B)
+-        + (size_t) (u_sub_k * blocks_n + u_warp_id * FN) * BLK_BYTES;
++    const moe_pipe::BlockOrder bo =
++        moe_pipe::block_order<TILEBLOCKS_K, TILEBLOCKS_N, FN, BLK_BYTES>(B, size_k, blocks_n, u_sub_k, u_warp_id);
++    const uint32_t b_k_step = (uint32_t) exl3_uni(bo.step_k);
++    const uint32_t b_n_step = (uint32_t) exl3_uni(bo.step_n);
++    const exl3_g_char* b_origin = exl3_uni_ptr((exl3_g_char*) moe_pipe::untag_packed(B)) + (size_t) exl3_uni(bo.origin);
+ 
+     int bf_k = k0;
+     int bf_n = n0;
+diff --git a/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_inner_rdna.cuh b/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_inner_rdna.cuh
+index ae07a133..4314c3df 100644
+--- a/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_inner_rdna.cuh
++++ b/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_inner_rdna.cuh
+@@ -113,6 +113,39 @@ constexpr int BT_SETS = EXL3_MOE_PIPE_AHEAD ? 2 : 1;
+ // padding used to (padding costs more LDS, which decides whether two blocks fit a
+ // WGP).
+ 
++// Tile order of the weights. Native: tile (k, n) at k * blocks_n + n. An expert uploaded from the CPU worker may keep
++// the order its AVX-512 kernels stream (bands of 8 columns, see moe_unswizzle.cu): tile (k, n) at
++// (n / 8 * blocks_k + k) * 8 + n % 8, tagged by the lowest bit of its trellis address. A warp's FN blocks are
++// contiguous either way, so the two differ in the warp's first block and the strides only
++struct BlockOrder { int origin, step_k, step_n; };
++
++__device__ __forceinline__ const uint16_t* untag_packed(const uint16_t* B)
++{
++    return (const uint16_t*) ((uintptr_t) B & ~(uintptr_t) 1);
++}
++
++template <int TILEBLOCKS_K, int TILEBLOCKS_N, int FN, int BLK_BYTES>
++__device__ __forceinline__ BlockOrder block_order(const uint16_t* B, int size_k, int blocks_n, int sub_k, int warp_id)
++{
++    static_assert(TILEBLOCKS_N % 8 == 0 && 8 % FN == 0, "column tiles must cover whole bands");
++    const int n0 = warp_id * FN;
++    BlockOrder o;
++    if ((uintptr_t) B & 1)
++    {
++        const int blocks_k = size_k / 16;
++        o.origin = ((n0 / 8 * blocks_k + sub_k) * 8 + n0 % 8) * BLK_BYTES;
++        o.step_k = TILEBLOCKS_K * 8 * BLK_BYTES;
++        o.step_n = TILEBLOCKS_N * blocks_k * BLK_BYTES;
++    }
++    else
++    {
++        o.origin = (sub_k * blocks_n + n0) * BLK_BYTES;
++        o.step_k = TILEBLOCKS_K * blocks_n * BLK_BYTES;
++        o.step_n = TILEBLOCKS_N * BLK_BYTES;
++    }
++    return o;
++}
++
+ // LDS needed by moe_gemm_pipe, bytes. The sub_k reduction scratch aliases the B staging
+ // set that is free at a column end, so it adds nothing. Independent of bits.
+ template <int bits, int TILEBLOCKS_M, int TILESIZE_K, int TILESIZE_N>
+@@ -206,10 +239,10 @@ void moe_gemm_pipe
+     uint32_t b_off[R];
+     #pragma unroll
+     for (int r = 0; r < R; ++r) b_off[r] = lp.off[r];
+-    exl3_g_char* b_base = exl3_uni_ptr((exl3_g_char*) B) +
+-                          exl3_uni((sub_k * blocks_n + warp_id * FN) * BLK_BYTES);
+-    const int b_step_k = TILEBLOCKS_K * blocks_n * BLK_BYTES;
+-    const int b_step_n = TILEBLOCKS_N * BLK_BYTES;
++    const BlockOrder bo = block_order<TILEBLOCKS_K, TILEBLOCKS_N, FN, BLK_BYTES>(B, size_k, blocks_n, sub_k, warp_id);
++    exl3_g_char* b_base = exl3_uni_ptr((exl3_g_char*) untag_packed(B)) + exl3_uni(bo.origin);
++    const int b_step_k = exl3_uni(bo.step_k);
++    const int b_step_n = exl3_uni(bo.step_n);
+     int bp_k = k0;
+     int bp_n = n0;
+     int bp_j = 0;
+diff --git a/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_pipe_instances_rdna.cuh b/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_pipe_instances_rdna.cuh
+index cb209472..9b1553dd 100644
+--- a/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_pipe_instances_rdna.cuh
++++ b/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_pipe_instances_rdna.cuh
+@@ -43,6 +43,11 @@ EXL3_MOE_DECLARE_PIPE_I8_GETTERS(3);
+ EXL3_MOE_DECLARE_PIPE_I8_GETTERS(4);
+ EXL3_MOE_DECLARE_PIPE_I8_GETTERS(5);
+ 
++// INT8 instances with 128-row tiles for jobs past 96 rows (exl3_moe_kernel WIDE), at the rates MoE experts use most
++fp_exl3_moe_kernel exl3_moe_kernel_k3_n256_cb2_pipe_i8w();
++fp_exl3_moe_kernel exl3_moe_kernel_k4_n256_cb2_pipe_i8w();
++fp_exl3_moe_kernel exl3_moe_kernel_h3_n256_cb2_pipe_i8w();
++
+ #undef EXL3_MOE_DECLARE_PIPE_I8_GETTERS
+ #undef EXL3_MOE_DECLARE_PIPE_GETTERS_H
+ #undef EXL3_MOE_DECLARE_PIPE_GETTERS
+diff --git a/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_rows_rdna.cuh b/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_rows_rdna.cuh
+new file mode 100644
+index 00000000..bdb7516b
+--- /dev/null
++++ b/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_rows_rdna.cuh
+@@ -0,0 +1,100 @@
++#pragma once
++
++// Row-at-a-time transforms of the fused MoE kernel on RDNA. The per-block helpers (had_hf_r_128_*_inner) load 128
++// values, wait for them, transform and store, so a wave has one load in flight and spends most of a prefill launch
++// waiting on VRAM; the INT8 path also wrote each row as fp16 and read it back to quantize it. Here a wave takes a
++// whole row: all its blocks are requested at once, transformed in registers and written once, quantized on the way
++// where the GEMM wants INT8. The operations and their order are the per-block helpers', but the results are not
++// bit-identical: most values differ by about one fp16 rounding (measured 4e-4 relative, 2e-3 with INT8 activations).
++
++#define MOE_ROW_BLOCKS 16       // 128-value blocks a wave holds: rows up to 2048 wide
++
++namespace moe_rows
++{
++
++__device__ __forceinline__ half4 had128(half4 v, const float r_scale, const int t)
++{
++    const float v0 = __half2float(__low2half(v.x)), v1 = __half2float(__high2half(v.x));
++    const float v2 = __half2float(__low2half(v.y)), v3 = __half2float(__high2half(v.y));
++    const float s0 = v0 + v1, d0 = v0 - v1, s1 = v2 + v3, d1 = v2 - v3;
++    float h0 = s0 + s1, h1 = d0 + d1, h2 = s0 - s1, h3 = d0 - d1;
++    shuffle_had_f4x32(h0, h1, h2, h3, t);
++    v.x = __floats2half2_rn(h0 * r_scale, h1 * r_scale);
++    v.y = __floats2half2_rn(h2 * r_scale, h3 * r_scale);
++    return v;
++}
++
++// The down projection's output rotation stays in fp32
++__device__ __forceinline__ float4 had128_f(half4 v, const float r_scale, const int t)
++{
++    const float v0 = __half2float(__low2half(v.x)), v1 = __half2float(__high2half(v.x));
++    const float v2 = __half2float(__low2half(v.y)), v3 = __half2float(__high2half(v.y));
++    const float s0 = v0 + v1, d0 = v0 - v1, s1 = v2 + v3, d1 = v2 - v3;
++    float h0 = s0 + s1, h1 = d0 + d1, h2 = s0 - s1, h3 = d0 - d1;
++    shuffle_had_f4x32(h0, h1, h2, h3, t);
++    return make_float4(h0 * r_scale, h1 * r_scale, h2 * r_scale, h3 * r_scale);
++}
++
++__device__ __forceinline__ float amax4(half4 v)
++{
++    return fmaxf(fmaxf(fabsf(__half2float(__low2half(v.x))), fabsf(__half2float(__high2half(v.x)))),
++                 fmaxf(fabsf(__half2float(__low2half(v.y))), fabsf(__half2float(__high2half(v.y)))));
++}
++
++__device__ __forceinline__ void load_row(half4 (&v)[MOE_ROW_BLOCKS], const half* p, const int blocks, const int t)
++{
++    #pragma unroll
++    for (int c = 0; c < MOE_ROW_BLOCKS; ++c)
++        if (c < blocks) v[c] = ((const half4*) (p + c * 128))[t];
++}
++
++// Store a row of rotated values: fp16, or quantized as quantize_row_inplace_wave leaves it (INT8 values, then the scale)
++template <bool I8>
++__device__ __forceinline__ void store_row(const half4 (&v)[MOE_ROW_BLOCKS], half* dst, const int blocks, const int cols, float amax, const int t)
++{
++    if constexpr (I8)
++    {
++        #pragma unroll
++        for (int d = 16; d >= 1; d >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, d));
++        const float inv = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
++        #pragma unroll
++        for (int c = 0; c < MOE_ROW_BLOCKS; ++c)
++        {
++            if (c >= blocks) continue;
++            int q0 = __float2int_rn(__half2float(__low2half(v[c].x)) * inv), q1 = __float2int_rn(__half2float(__high2half(v[c].x)) * inv);
++            int q2 = __float2int_rn(__half2float(__low2half(v[c].y)) * inv), q3 = __float2int_rn(__half2float(__high2half(v[c].y)) * inv);
++            q0 = MAX(-127, MIN(127, q0)); q1 = MAX(-127, MIN(127, q1));
++            q2 = MAX(-127, MIN(127, q2)); q3 = MAX(-127, MIN(127, q3));
++            const uint32_t p01 = __byte_perm((uint32_t) q0, (uint32_t) q1, 0x0040u), p23 = __byte_perm((uint32_t) q2, (uint32_t) q3, 0x0040u);
++            ((uint32_t*) ((int8_t*) dst + c * 128))[t] = __byte_perm(p01, p23, 0x5410u);
++        }
++        if (t == 0) *(float*) ((int8_t*) dst + cols) = amax * (1.0f / 127.0f);
++    }
++    else
++    {
++        #pragma unroll
++        for (int c = 0; c < MOE_ROW_BLOCKS; ++c)
++            if (c < blocks) ((half4*) (dst + c * 128))[t] = v[c];
++    }
++}
++
++// One input row, scaled and rotated for one projection
++template <bool I8>
++__device__ __forceinline__ void rotate_in(const half4 (&x)[MOE_ROW_BLOCKS], const half4 (&scale)[MOE_ROW_BLOCKS], half* dst, const int blocks, const int cols, const int t)
++{
++    half4 v[MOE_ROW_BLOCKS];
++    float amax = 0.0f;
++    #pragma unroll
++    for (int c = 0; c < MOE_ROW_BLOCKS; ++c)
++    {
++        if (c >= blocks) continue;
++        half4 a = x[c];
++        a.x = __hmul2(a.x, scale[c].x);
++        a.y = __hmul2(a.y, scale[c].y);
++        v[c] = had128(a, 0.088388347648f, t);
++        if (I8) amax = fmaxf(amax, amax4(v[c]));
++    }
++    store_row<I8>(v, dst, blocks, cols, amax, t);
++}
++
++}  // namespace moe_rows
+diff --git a/exllamav3/generator/generator.py b/exllamav3/generator/generator.py
+index ec3e4155..c154120f 100644
+--- a/exllamav3/generator/generator.py
++++ b/exllamav3/generator/generator.py
+@@ -12,7 +12,7 @@ from ..util import cuda_sync_active
+ from ..ext import exllamav3_ext as ext
+ 
+ logger = logging.getLogger(__name__)
+-from ..util.memory import malloc_trim
++from ..util.memory import malloc_trim, device_mem_info
+ from .pagetable import PageTable, is_content_hash
+ from .cpu_cache import CPUPageCache
+ from .disk_cache import DiskPageCache
+@@ -41,6 +41,12 @@ _NO_BATCH_READBACK = False
+ # Hot CPU MoE polling through plain (non-speculative) decode, see iterate(); EXL3_MOE_CPU_DECODE_HOT=0 disables
+ _DECODE_HOT = os.environ.get("EXL3_MOE_CPU_DECODE_HOT", "1") != "0"
+ 
++# Shorter prefill chunks while free VRAM is low, see Generator.prefill_chunk_limit(); EXL3_PREFILL_CHUNK_AUTO=0 always
++# runs max_chunk_size
++_prefill_chunk_auto = os.environ.get("EXL3_PREFILL_CHUNK_AUTO", "1") != "0"
++PREFILL_CHUNK_FLOOR = 2048
++PREFILL_CHUNK_MARGIN = 256 << 20       # not all of the allocator's cache can serve the pass's largest buffers
++
+ class Generator:
+ 
+     # Sparse drafting head and its per-round flag (set up in the constructor when enabled; class-level
+@@ -872,11 +878,16 @@ class Generator:
+                     deferred = [job for job in prefilling if job is not selected]
+             else:
+                 self.prefill_cooldown_left = 0
++            limit = self.prefill_chunk_limit() if prefilling else self.max_chunk_size
+             for job in list(self.active_jobs):
+                 if any(job is d for d in deferred):
+                     continue
+                 try:
+-                    job.prefill(results, chunk_size)
++                    # A prompt keeps a reduced chunk to its end: what its passes leave in the allocator's cache counts
++                    # as free in prefill_chunk_limit(), but not all of it can serve a larger chunk
++                    job.prefill_limit = min(getattr(job, "prefill_limit", None) or limit, limit)
++                    reduced = job.prefill_limit < (chunk_size or self.max_chunk_size)
++                    job.prefill(results, job.prefill_limit if reduced else chunk_size)
+                 except Exception as e:
+                     self.reap_failed_job(job, e, results)
+ 
+@@ -2638,6 +2649,25 @@ class Generator:
+             self.on_queue_drained()
+ 
+ 
++    def prefill_chunk_limit(self) -> int:
++        """
++        Largest prefill chunk the devices have memory for right now: max_chunk_size, halved while a device's free
++        memory (other processes included, as a desktop session sharing the card) doesn't cover what the autosplit
++        loader measured for a pass, scaled to the chunk. Never goes below PREFILL_CHUNK_FLOOR tokens.
++        """
++        chunk = self.max_chunk_size
++        if not _prefill_chunk_auto or chunk <= PREFILL_CHUNK_FLOOR:
++            return chunk
++        measured = getattr(self.model, "prefill_transient", None)
++        if measured is None or not torch.cuda.is_available():
++            return chunk
++        for device, transient in measured[1].items():
++            have = device_mem_info(device)[0] + torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
++            while chunk > PREFILL_CHUNK_FLOOR and have < transient * chunk // measured[0] + PREFILL_CHUNK_MARGIN:
++                chunk = max(PREFILL_CHUNK_FLOOR, chunk // 2 // PAGE_SIZE * PAGE_SIZE)
++        return chunk
++
++
+     def reap_pipeline_failures(self, results: list):
+         """Fail the jobs whose work in the prefill pipeline raised, which only comes out once it has moved on"""
+         for job, error in self.pipeline.take_failures():
+diff --git a/exllamav3/generator/job.py b/exllamav3/generator/job.py
+index d75056c1..0f3208ce 100644
+--- a/exllamav3/generator/job.py
++++ b/exllamav3/generator/job.py
+@@ -320,6 +320,8 @@ class Job:
+         # Recurrent state
+         self.recurrent_state = None
+         self.last_recurrent_checkpoint_pos = None
++        # Largest prefill chunk memory has allowed so far, see Generator.iterate()
++        self.prefill_limit = None
+         self.rolling_stash = None
+ 
+         # Loop detector. A requeued job continues the detector of its first pass (whose input is the original
+diff --git a/exllamav3/model/model.py b/exllamav3/model/model.py
+index 08ab0d26..3b265a50 100644
+--- a/exllamav3/model/model.py
++++ b/exllamav3/model/model.py
+@@ -29,6 +29,7 @@ class Model(Model_TPMixin, Model_LSMixin):
+         }
+         self.active_devices = []
+         self.output_device = None
++        self.prefill_transient = None
+         self.cache_weakrefs = {}
+         self.recurrent_state_cls = None
+         self.draft_verifier_params = {}
+@@ -529,6 +530,7 @@ class Model(Model_TPMixin, Model_LSMixin):
+         self.active_devices = []
+         self.unload_tp()
+         self.output_device = None
++        self.prefill_transient = None
+         # Attached caches lose their layer tensors with the modules that allocated them
+         for ref in self.cache_weakrefs.values():
+             cache = ref()
+diff --git a/exllamav3/model/model_ls.py b/exllamav3/model/model_ls.py
+index 29275e81..4666ac19 100644
+--- a/exllamav3/model/model_ls.py
++++ b/exllamav3/model/model_ls.py
+@@ -299,12 +299,18 @@ class Model_LSMixin(ABC):
+         # is closed when its remaining headroom no longer covers the largest one seen
+         device_budget = {}
+         max_transient = {}
++        # The same plus what a pass carries past the module at that point (its input state and the states exported
++        # for a drafter): what a whole pass needs on top of the loaded model, for Generator.prefill_chunk_limit()
++        pass_transient = {}
+         # Physical margin on top of the largest measured transient: the measure is per module,
+         # while a real forward also carries what the caller keeps live around it (recurrent
+         # test states, gathered embeddings, allocator slack), so a device packed to exactly one
+         # transient of headroom fails on the first real chunk
+         autosplit_margin = int(os.environ.get("EXL3_AUTOSPLIT_MARGIN_MB", 256)) << 20
+         autosplit_prepare = os.environ.get("EXL3_AUTOSPLIT_PREPARE", "1") != "0"
++        # Return the measuring forward's cached blocks before the next module loads. Its weights would otherwise be
++        # carved out of them, and what is left of each block stays reserved for as long as the model is loaded
++        autosplit_trim = os.environ.get("EXL3_AUTOSPLIT_TRIM", "1") != "0"
+ 
+         from ..modules.block_sparse_mlp_cpu import plan_heterogeneous_cpu_split
+         plan_heterogeneous_cpu_split(config, modules)
+@@ -441,6 +447,11 @@ class Model_LSMixin(ABC):
+                                 torch.cuda.reset_peak_memory_stats(load_device)
+                                 alloc_before = torch.cuda.memory_allocated(load_device)
+                                 in_bytes = dummy_state.untyped_storage().nbytes() if dummy_state.device == load_device else 0
++                                exported_bytes = {
++                                    t.untyped_storage().data_ptr(): t.untyped_storage().nbytes()
++                                    for t in params.get("export_states") or [] if t.device == load_device
++                                }
++                                carried = in_bytes + sum(exported_bytes.values())
+                                 statics_before = set(g_tensor_cache.cache)
+                             dummy_state = module.prepare_for_device(dummy_state, params)
+                             dummy_state = module.forward(dummy_state, params)
+@@ -494,6 +505,7 @@ class Model_LSMixin(ABC):
+                                         params["export_states"].append(torch.empty_like(exported))
+ 
+                                 max_transient[i] = max(max_transient.get(i, 0), transient)
++                                pass_transient[i] = max(pass_transient.get(i, 0), transient + carried)
+                                 # Models with mixed layer type and dramatically different transient memory requirements
+                                 # per layer break the assumption that if layer n fits and subsequently layer n+1 also
+                                 # fits, then layer n will continue to work even with the weights of layer n+1 loaded
+@@ -519,6 +531,8 @@ class Model_LSMixin(ABC):
+                                         f"({max_transient[i] >> 20} MiB) plus the {autosplit_margin >> 20} MiB "
+                                         f"margin (EXL3_AUTOSPLIT_MARGIN_MB)"
+                                     )
++                                if autosplit_trim:
++                                    torch.cuda.empty_cache()
+ 
+                         # Modules riding along on this device: loaded now, so the headroom check
+                         # below sees them (they run no measuring forward of their own)
+@@ -621,6 +635,7 @@ class Model_LSMixin(ABC):
+                           f"{torch.cuda.mem_get_info(i)[0] >> 20} MiB free after load")
+ 
+         self.active_devices = active_devices
++        self.prefill_transient = (max_chunk_size, pass_transient)
+ 
+         # Python will not run anything in an async function without at least one yield statement
+         if 'yield' in locals():
+diff --git a/exllamav3/model/moe_cpu_host.py b/exllamav3/model/moe_cpu_host.py
+index 5860b250..f6cdf002 100644
+--- a/exllamav3/model/moe_cpu_host.py
++++ b/exllamav3/model/moe_cpu_host.py
+@@ -7,11 +7,12 @@ import numpy as np
+ import torch
+ 
+ from ..ext import exllamav3_ext as ext
+-from ..util.backend import MOE_MEMOPS
++from ..util.backend import MOE_MEMOPS, moe_fused_groups
+ from ..util.device_copy import host_to_device
+ from ..util.misc import Cleanupper, install_parent_death_signal
+ from ..util.shm import check_shm_capacity
+ from ..util.memory import check_host_memory, windows_memory_status
++from . import moe_stream_ahead
+ from .moe_cpu_affinity import (plan_host_cpus, parse_host_lps, default_worker_threads,
+                               apply_process_affinity, process_cpus,
+                               set_host_torch_threads_cap, sync_host_torch_threads)
+@@ -1157,8 +1158,9 @@ class MoeCpuHost:
+         self.next_wslot = 0
+         self.wslot_prev_seq = [0] * MOE_MAX_WSLOTS
+         self.aux = {}
++        self._ahead = {}         # per device: upload-ahead ring of large prefill chunks (stream_ahead)
++        self.placement_epoch = 0 # counts changes to which expert a worker slot holds, for uploads made ahead
+         self._dev_bufs = {}      # per device: persistent streamed-prefill buffers (see _device_buffers)
+-        self.placement_epoch = 0 # counts changes to which expert a worker slot holds
+         # Pinned arena (config.infer_params.moe_cpu_pinned_arena, EXL3_MOE_PINNED_ARENA its
+         # default): parent-side mappings of the worker's memfd chunks (mmap, int16 view) indexed
+         # like the worker's chunk list, and per layer the per-expert (chunk, byte offset) of its
+@@ -1651,6 +1653,19 @@ class MoeCpuHost:
+         self._wd_thread = t
+         t.start()
+ 
++    def _wait_ring(self, tail, head, limit: int, what: str):
++        """Throttle a producer until fewer than `limit` published jobs of a ring are waiting to be taken (host-only
++        polling; tail and head are views of free-running u32 indices)."""
++        import time
++        used = lambda: (int(tail[0]) - int(head[0])) & 0xFFFFFFFF
++        deadline = time.monotonic() + ext.exl3_moe_get_wait_timeout_ns() * 1e-9
++        while used() >= limit:
++            self.check_healthy()
++            if time.monotonic() > deadline and used() >= limit:
++                self.poison(f"{what} ring stayed full: worker alive but stalled")
++                raise RuntimeError(f"CPU MoE worker stalled ({what} ring full)")
++            time.sleep(0.0002)
++
+     def begin_pass(self):
+         sync_host_torch_threads()
+         if not self.started:
+@@ -2046,8 +2061,8 @@ class MoeCpuHost:
+             )
+             self._dev_bufs[key] = d
+         if spec is not None and d["native_slots"] is None and self._stream_layout(spec)[1]:
+-            d["native_slots"] = [torch.empty(self.wslot_size // 2, dtype = torch.int16, device = device)
+-                                 for _ in range(self.num_wslots)]
++            d["native_slots"] = self._ring_slots(d, self.num_wslots) or \
++                [torch.empty(self.wslot_size // 2, dtype = torch.int16, device = device) for _ in range(self.num_wslots)]
+         # Reconstruct scratch sized for the largest projection registered so far; grows if a
+         # later layer is larger
+         if mx and (d["w_scratch"] is None or d["w_scratch"].numel() < mx):
+@@ -2062,7 +2077,7 @@ class MoeCpuHost:
+         bufs = self._device_buffers(device)
+         st = dict(
+             copy_stream = torch.cuda.Stream(device = device),
+-            vram_slots = bufs["vram_slots"],
++            vram_slots = bufs["vram_slots"],        # may lie in the upload-ahead ring, see the wait below
+             native_slots = bufs["native_slots"],
+             wready_ev = [torch.cuda.Event() for _ in range(self.num_wslots)],
+             wconsumed_ev = [torch.cuda.Event() for _ in range(self.num_wslots)],
+@@ -2076,6 +2091,9 @@ class MoeCpuHost:
+             recon = bufs["recon"],
+         )
+ 
++        if bufs.get("ring_ready") is not None:
++            st["copy_stream"].wait_event(bufs["ring_ready"])
++
+         # Probe pinned->device bandwidth once: the break-even assignment count for streaming an
+         # expert scales inversely with the link's bandwidth, so a chipset-attached x4 card needs
+         # a much hotter expert to justify the weight DMA than a CPU-direct x16 one. An explicit
+@@ -2211,6 +2229,17 @@ class MoeCpuHost:
+         return self._promo_state(device)["stream"]
+ 
+ 
++    def wait_demotions(self, stream, device):
++        """Order `stream` behind the demotions still writing worker slots"""
++        P = self._promo.get(torch.device(device).index or 0)
++        ev = P.get("demoted") if P is not None else None
++        if ev is not None:
++            if ev.query():
++                P["demoted"] = None
++            else:
++                stream.wait_event(ev)
++
++
+     def promo_drain(self):
+         """Wait for the in-flight promote-on-miss transfers, ahead of releasing the GPU slots and arena pages they write"""
+         for P in self._promo.values():
+@@ -2266,7 +2295,6 @@ class MoeCpuHost:
+                     t.copy_(lst[cpu_local], non_blocking = True)
+             ev = torch.cuda.Event()
+             ev.record(stream)
+-            self.placement_epoch += 1
+         return ev
+ 
+ 
+@@ -2312,6 +2340,8 @@ class MoeCpuHost:
+             ext.cuda_memcpy_async(dst_block.data_ptr(), raw.data_ptr(), eb, 2)
+             ev = torch.cuda.Event()
+             ev.record(stream)
++            P["demoted"] = ev
++            self.placement_epoch += 1
+             if hold:
+                 # Temporaries live until their copies have landed; landed entries are dropped on the
+                 # next call (no synchronization on the transfer stream)
+@@ -2378,38 +2408,36 @@ class MoeCpuHost:
+         return heavy + mid64 + small
+ 
+     def _enqueue_stream_batch_dma(self, layer_idx, batch, st, spec, y_device, blocks, pinned_chunks,
+-                                  exp_b, gb, ub, pd, layout, restore, abort):
++                                  exp_b, gb, ub, pd, layout, restore, abort, dst = None):
+         """Enqueue one batch's H2D DMA + optional unswizzle on copy_stream and return its wslot.
++        The native-order experts land in `dst` when given, else in the slot's own buffer.
+         Transactional with respect to the stage ring: allocates device buffers before publishing
+         wseq/v_stage_tail, and poisons the host if any stream op throws after publishing so the
+         stager thread never spins forever."""
+         self.check_healthy()
+         copy_stream = st["copy_stream"]
+-        if restore and st["native_slots"] is None:
++        if dst is None:
++            self._ring_claim(y_device, "slots")
++        if dst is None and restore and st["native_slots"] is None:
+             st["native_slots"] = self._device_buffers(y_device, spec)["native_slots"]
+             copy_stream.wait_stream(torch.cuda.current_stream())
+ 
+         ws = self.next_wslot
+         seq = self.wseq + 1
+         staged_published = False
++        raw = dst if dst is not None and not restore else st["vram_slots"][ws]
++        native = dst if dst is not None else (st["native_slots"][ws] if restore else None)
+ 
+         if blocks is not None and (pinned_chunks is None or all(blocks[e][0] < pinned_chunks for e in batch)):
+             with torch.cuda.stream(copy_stream):
+                 if st["wslot_used"][ws]:
+                     copy_stream.wait_event(st["wconsumed_ev"][ws])
+-                raw = st["vram_slots"][ws]
+                 self._coalesced_h2d_arena(raw, batch, blocks, exp_b)
+             self.next_wslot = (ws + 1) % self.num_wslots
+             self.wseq = seq
+         else:
++            self._wait_ring(self.v_stage_tail, self.v_stage_head, MOE_STAGE_RING - 2, "stage")
+             stail = int(self.v_stage_tail[0])
+-            while stail - int(self.v_stage_head[0]) >= MOE_STAGE_RING - 2:
+-                import time
+-                self.check_healthy()
+-                if self.v_abort[0] or (self.proc is not None and not self.proc.is_alive()):
+-                    self.poison("CPU MoE worker failed (stage ring stall)")
+-                    raise RuntimeError("CPU MoE worker failed (stage ring stall)")
+-                time.sleep(0.0002)
+             job = self.v_stage_jobs[stail % MOE_STAGE_RING]
+             _set_job_seq(job, seq)
+             job[1] = layer_idx
+@@ -2420,7 +2448,7 @@ class MoeCpuHost:
+             job[6] = self.wslot_prev_seq[ws] & 0xFFFFFFFF
+             for bi, e in enumerate(batch):
+                 job[7 + bi] = e
+-            self.v_stage_tail[0] = stail + 1
++            self.v_stage_tail[0] = (stail + 1) & 0xFFFFFFFF
+             self.wseq = seq
+             self.next_wslot = (ws + 1) % self.num_wslots
+             self.wslot_prev_seq[ws] = seq
+@@ -2432,7 +2460,7 @@ class MoeCpuHost:
+                     if st["wslot_used"][ws]:
+                         copy_stream.wait_event(st["wconsumed_ev"][ws])
+                     ext.exl3_moe_flag_wait(self.stage_done_addr[ws], seq, abort)
+-                    ext.cuda_memcpy_async(st["vram_slots"][ws].data_ptr(), self.wviews[ws].data_ptr(), nbytes, 1)
++                    ext.cuda_memcpy_async(raw.data_ptr(), self.wviews[ws].data_ptr(), nbytes, 1)
+                     ext.exl3_moe_flag_write(self.pinned_free_addr[ws], seq, abort)
+             except Exception as e:
+                 self.poison(f"_enqueue_stream_batch_dma failed after publishing stage_tail: {e}")
+@@ -2446,14 +2474,15 @@ class MoeCpuHost:
+                             continue
+                         k, n, K = pd[name]
+                         ext.moe_unswizzle_trellis(
+-                            st["vram_slots"][ws], st["native_slots"][ws], len(batch), exp_b, off,
++                            raw, native, len(batch), exp_b, off,
+                             k // 16, n // 16, K, layout[pi][0], layout[pi][1])
+                 st["wready_ev"][ws].record(copy_stream)
+         except Exception as e:
+             if staged_published:
+                 self.poison(f"_enqueue_stream_batch_dma post-DMA op failed: {e}")
+             raise
+-        st["wslot_used"][ws] = True
++        if dst is None:
++            st["wslot_used"][ws] = True
+         return ws
+ 
+     def arena_direct(self, layer_idx):
+@@ -2462,6 +2491,107 @@ class MoeCpuHost:
+             return False
+         return self.arena_registered is None or all(b[0] < self.arena_registered for b in self.layer_blocks[layer_idx])
+ 
++    def stream_expert_run(self, layer_idx, e0, e1, st, dst, raw = False):
++        """Queue the upload of worker experts [e0, e1) of a layer into `dst` (int16) on the copy stream, in
++        native tile order or, with raw, as the arena holds them (model/moe_stream_ahead.py)"""
++        spec = self.specs[layer_idx]
++        gb, ub, _ = spec["proj_bytes"]
++        layout, restore = self._stream_layout(spec)
++        restore = restore and not raw
++        if not restore and self.arena_direct(layer_idx):
++            # Straight out of the page-locked arena, adjacent experts in one copy: no staging slot involved
++            self.check_healthy()
++            with torch.cuda.stream(st["copy_stream"]):
++                self._coalesced_h2d_arena(dst, range(e0, e1), self.layer_blocks[layer_idx], spec["expert_bytes"])
++            return
++        self._enqueue_stream_batch_dma(
++            layer_idx, range(e0, e1), st, spec, dst.device,
++            self.layer_blocks[layer_idx] if self.pinned else None, self.arena_registered,
++            spec["expert_bytes"], gb, ub, spec["proj_dims"], layout, restore, self.gpu_base_ptr + 128, dst = dst)
++
++    def stream_ahead(self, device, layer_idx):
++        """The device's upload-ahead ring (model/moe_stream_ahead.StreamAhead), None when disabled. layer_idx is the
++        layer asking, see _ahead_ring()"""
++        key = torch.device(device).index or 0
++        s = self._ahead.get(key)
++        if s is None:
++            ring, shared = self._ahead_ring(device, layer_idx)
++            if ring is not None:
++                s = self._ahead[key] = moe_stream_ahead.StreamAhead(self, device, ring, shared)
++        return s
++
++    def _ahead_ring(self, device, layer_idx):
++        """(ring, shared): the ring's VRAM and whether the planned path's stage slots live in it. The autosplit loader
++        asks for it while it measures the first split layer, so the load accounts for it; without that it is allocated
++        on the first large chunk if it fits. The first layer to ask settles the sharing: it needs uploads that don't
++        pass through the stage slots themselves (moe_stream_ahead.layer_fits). (None, False) for a layer too large for
++        the ring, which is not allocated on its account: on NemoChonk, with 690 MiB of worker experts per layer, no
++        layer would ever use it"""
++        key = torch.device(device).index or 0
++        bufs = self._device_buffers(device)
++        if "ahead_ring" not in bufs:
++            if not moe_stream_ahead.layer_fits(self, layer_idx, moe_stream_ahead.RING_MB << 20, False):
++                return None, False
++            ring, ready = None, None
++            try:
++                if moe_stream_ahead.RING_MB > 0:
++                    ring = torch.empty(moe_stream_ahead.RING_MB << 19, dtype = torch.int16, device = device)
++            except torch.cuda.OutOfMemoryError:
++                pass
++            if ring is not None and torch.device(device).type == "cuda":
++                # The allocator may have recycled memory whose last user is still queued on this stream; the copy stream
++                # writes the ring
++                ready = torch.cuda.Event()
++                ready.record(torch.cuda.current_stream(device))
++            shared = ring is not None and moe_stream_ahead.SHARE_SLOTS and \
++                key not in (getattr(self, "sstate", None) or {}) and \
++                2 * self.num_wslots * self.wslot_size <= ring.numel() * 2 and \
++                moe_stream_ahead.raw_order(self, layer_idx)
++            # All or nothing: had something above raised, the next call starts over
++            bufs.update(ahead_ring = ring, ring_ready = ready, ring_shared = shared)
++            if bufs["ring_shared"]:
++                # The planned path's stage slots move into the ring: a chunk takes one path or the other
++                for name in ("vram_slots", "native_slots"):
++                    if bufs[name] is not None:
++                        bufs[name] = self._ring_slots(bufs, len(bufs[name]))
++        return bufs["ahead_ring"], bufs["ring_shared"]
++
++    def _ring_slots(self, bufs, count):
++        """`count` stage slots carved from the end of the upload-ahead ring, None when it isn't shared"""
++        if not bufs.get("ring_shared"):
++            return None
++        ring, n = bufs["ahead_ring"], self.wslot_size // 2
++        end = ring.numel() - bufs.get("ring_carved", 0)
++        bufs["ring_carved"] = bufs.get("ring_carved", 0) + count * n
++        return [ring[end - (i + 1) * n : end - i * n] for i in range(count)]
++
++    def _ring_claim(self, device, user):
++        """Hand the memory shared by the upload-ahead ring and the stage slots to `user` ("ring" or "slots").
++        On a change, uploads queue behind everything the compute stream was given so far, which includes the
++        other user's last reads, and what the ring held is forgotten"""
++        key = torch.device(device).index or 0
++        bufs = getattr(self, "_dev_bufs", {}).get(key)
++        if bufs is None:
++            return
++        if not bufs.get("ring_shared") or bufs.get("ring_user", user) == user:
++            bufs["ring_user"] = user
++            return
++        st = self.sstate[key]
++        copy_stream = st["copy_stream"]
++        copy_stream.wait_stream(torch.cuda.current_stream(device))
++        s = self._ahead.get(key)
++        if user == "ring":
++            # The slots' readers may have been queued on another stream than the current one
++            for used, ev in zip(st["wslot_used"], st["wconsumed_ev"]):
++                if used:
++                    copy_stream.wait_event(ev)
++        elif s:
++            s.drop()
++            for ev in s.readers:
++                copy_stream.wait_event(ev)
++            s.readers = []
++        bufs["ring_user"] = user        # only now: a wait that failed is made up for by the next claim
++
+     def submit_prefill(self, layer_idx, y, selected_experts, routing_weights, precomputed_counts = None):
+         """
+         Split the routed-expert workload by per-expert token count (synchronous single-call wrapper).
+@@ -2552,7 +2682,7 @@ class MoeCpuHost:
+         key = (spec["hi"], spec["proj_dims"]["u"][1])
+         fbufs = st["fused_bufs"].get(key)
+         if fbufs is None:
+-            conc = ext.exl3_moe_max_concurrency(torch.device(device).index or 0)
++            conc = moe_fused_groups(ext.exl3_moe_max_concurrency(torch.device(device).index or 0), *key)
+             fbufs = tuple(
+                 torch.empty((conc, TUNING.stream_fused_t, dim), dtype = torch.half, device = device)
+                 for dim in (key[0], key[0], key[1], key[1]))
+@@ -2586,6 +2716,8 @@ class MoeCpuHost:
+             if self._stream_fused_t(spec, aux, h):
+                 self._stream_fused_bufs(bufs, spec, device)
+             recon = self._stream_recon_layer(bufs, layer_idx, spec, aux, device)
++            if moe_stream_ahead.ENABLED and rows >= moe_stream_ahead.MIN_ROWS:
++                self._ahead_ring(device, layer_idx)
+         dq_sub = int(os.environ.get("EXL3_PREFILL_SUB_CHUNK", "4096"))
+         r = min(rows, A)
+         if dq_sub > 0:
+@@ -3049,6 +3181,7 @@ class MoeCpuHost:
+             self.wviews = None
+             self.sstate = None
+             self._dev_bufs = {}
++            self._ahead = {}
+             self._copy_ones = {}
+             self.v_quit = self.v_pass_wake = self.v_hot = self.v_abort = self.v_ready = None
+             self.v_jobs_tail = self.v_jobs_head = self.v_jobs = None
+diff --git a/exllamav3/model/moe_stream_ahead.py b/exllamav3/model/moe_stream_ahead.py
+new file mode 100644
+index 00000000..0e8c449c
+--- /dev/null
++++ b/exllamav3/model/moe_stream_ahead.py
+@@ -0,0 +1,205 @@
++"""
++Upload-ahead streaming of CPU-resident experts for large prefill chunks.
++
++The streamed prefill of MoeCpuHost (begin_prefill / finish_prefill) decides per layer which experts to
++upload, from the layer's own routing: the host waits for the routing histogram, plans, and only then starts
++the layer's transfers, so the GPU idles once per layer and no upload overlaps an earlier layer. Past a chunk
++size where the whole set of CPU-resident experts pays for its transfer, none of that needs to be known: this
++class uploads every worker expert of a layer into a VRAM ring ahead of the layer that reads it, while earlier
++layers compute. Together with the device-side planning of exl3_moe_plan a chunk is queued without a single
++host sync.
++
++Ordering is by stream events only. An upload into a ring range waits for the pass that last read the range;
++the reading layer waits for its upload. Uploads happen in layer order and a layer's range is only given up
++after its reader was queued, so the two streams cannot wait on each other.
++"""
++
++from __future__ import annotations
++import collections
++import os
++import torch
++from ..ext import exllamav3_ext as ext
++
++# EXL3_MOE_PREFILL_AHEAD=0 restores the per-layer planned path
++ENABLED = os.environ.get("EXL3_MOE_PREFILL_AHEAD", "1") != "0" and hasattr(ext, "exl3_moe_plan")
++# Smallest chunk that takes this path: below it most uploads would serve a handful of rows
++MIN_ROWS = int(os.environ.get("EXL3_MOE_PREFILL_AHEAD_ROWS", 1024))
++# Ring size in MiB. A layer whose worker experts do not fit takes the planned path
++RING_MB = int(os.environ.get("EXL3_MOE_PREFILL_RING_MB", 384))
++# Keep the planned path's stage slots inside the ring instead of beside it
++SHARE_SLOTS = os.environ.get("EXL3_MOE_PREFILL_SHARE_SLOTS", "1") != "0"
++# Leave uploaded experts in the worker's banded tile order where the expert kernel reads it (exl3_moe_inner_rdna.cuh,
++# BlockOrder), instead of a restore pass per upload; 0 always restores
++PACKED = os.environ.get("EXL3_MOE_PREFILL_PACKED", "1") != "0" and getattr(ext, "HAS_MOE_BANDED_ORDER", False)
++# Layers uploaded ahead of the one being queued at most (the ring usually limits it first)
++LOOKAHEAD = max(0, int(os.environ.get("EXL3_MOE_PREFILL_LOOKAHEAD", 4)))
++
++
++def packed() -> bool:
++    """Whether the expert kernel would read banded order right now. exl3_moe looks its switches up on every launch"""
++    return PACKED and all(os.environ.get(k, "1")[:1] != "0" for k in ("EXL3_ROCM_MOE_PIPE", "EXL3_ROCM_HALF_MOE_PIPE"))
++
++
++def raw_order(host, layer_idx) -> bool:
++    """The layer's experts can be read in the arena's order: every projection in bands of 8 columns, no planar
++    repack, and a rate the pipelined kernels are built for"""
++    spec = host.specs[layer_idx]
++    layout, restore = host._stream_layout(spec)
++    rates = {d[2] for d in spec["proj_dims"].values() if d is not None}
++    dims = [n for d in spec["proj_dims"].values() if d is not None for n in d[:2]]
++    return packed() and restore and len(rates) == 1 and all(n % 256 == 0 for n in dims) and \
++        all(l == (8, 0) for l, d in zip(layout, (spec["proj_dims"].get(p) for p in ("g", "u", "d"))) if d is not None)
++
++
++def layer_bytes(spec) -> int:
++    return spec["num_experts"] * spec["expert_bytes"]
++
++
++def layer_fits(host, layer_idx, ring_bytes: int, shared: bool) -> bool:
++    """Whether a layer streams through a ring of this size. The loader's bound and the runtime both ask here. A ring
++    that holds the stage slots takes layers in raw order only: a restored upload passes through those slots"""
++    spec = host.specs[layer_idx]
++    return spec.get("expert_bytes") is not None and spec["expert_bytes"] <= host.wslot_size and \
++        layer_bytes(spec) <= ring_bytes and (not shared or raw_order(host, layer_idx))
++
++
++class _Region:
++    __slots__ = ("layer", "start", "end", "epoch", "ready", "consumed")
++
++    def __init__(self, layer, start, end, epoch):
++        self.layer, self.start, self.end, self.epoch = layer, start, end, epoch
++        self.ready = None
++        self.consumed = None
++
++
++class StreamAhead:
++    """
++    Ring of uploaded layers on one device. use() / done() bracket a layer's expert kernels. When anything raises in
++    between, drop() forgets every upload, and the next one queues behind all the failing stream was given so far, which
++    covers kernels that were already queued on the failed layer's range.
++    """
++
++    def __init__(self, host, device, ring, shared = False):
++        self.host = host
++        self.shared = shared                        # the planned path's stage slots live in the ring's tail
++        # Events the next upload waits for: readers of dropped uploads, and at first whatever used the ring's memory
++        # before it was allocated
++        ready = host._device_buffers(device).get("ring_ready")
++        self.readers = [ready] if ready is not None else []
++        self.device = torch.device(device)
++        self.ring = ring                            # int16
++        self.size = ring.numel() * 2
++        self.base = ring.data_ptr()
++        self.head = 0
++        self.regions = collections.deque()          # oldest first
++        self.live = {}                              # layer -> its region, uploaded and not yet read
++        self.order = [i for i in range(len(host.specs)) if self.eligible(i)]
++        self.next_of = {l: self.order[p + 1 : p + 1 + LOOKAHEAD] for p, l in enumerate(self.order)}
++        self.raw_of = {l: raw_order(host, l) for l in self.order}
++        self.st = host._ensure_stream_state(self.device)
++
++    def eligible(self, layer_idx):
++        aux = self.host.aux.get(layer_idx)
++        return aux is not None and aux["suh_u"][0].device == self.device and \
++            layer_fits(self.host, layer_idx, self.size, self.shared)
++
++    def takes(self, layer_idx) -> bool:
++        """Whether a chunk of the layer can run here. A layer planned in banded order can't while the kernel's
++        switches have it reading native order"""
++        return layer_idx in self.next_of and (not self.raw_of[layer_idx] or packed())
++
++    def use(self, layer_idx):
++        """Device address of the layer's worker experts (expert e at e * expert_bytes), tagged in its lowest bit
++        when they are in banded order. Queues the wait for their upload on the compute stream"""
++        try:
++            r = self.live.get(layer_idx)
++            if r is None or r.epoch != self.host.placement_epoch:
++                # First layer of a pass. Anything still live is left over from a pass that ended early, or older than
++                # the experts' current placement
++                if self.live:
++                    self.drop()
++                r = self._upload(layer_idx)
++            self._ahead(layer_idx)
++            torch.cuda.current_stream(self.device).wait_event(r.ready)
++        except BaseException:
++            self.drop()
++            raise
++        return self.base + r.start + int(self.raw_of[layer_idx])
++
++    def done(self, layer_idx):
++        """The layer's expert kernels are queued: its range can be reused behind them"""
++        try:
++            r = self.live[layer_idx]
++            consumed = torch.cuda.Event()
++            consumed.record(torch.cuda.current_stream(self.device))
++            r.consumed = consumed
++            del self.live[layer_idx]
++            self._ahead(layer_idx)
++        except BaseException:
++            self.drop()
++            raise
++
++    def drop(self):
++        """Forget every upload, read or not. Later ones queue behind the readers so far: those done() saw, and whatever
++        the current stream has been given, as the next upload may be made from another"""
++        self.readers += [r.consumed for r in self.regions if r.consumed is not None]
++        self.live.clear()
++        self.regions.clear()
++        self.head = 0
++        stream = torch.cuda.current_stream(self.device)
++        try:
++            ev = torch.cuda.Event()
++            ev.record(stream)
++            self.readers.append(ev)
++        except Exception:
++            stream.synchronize()
++
++    def _ahead(self, layer_idx):
++        for l in self.next_of[layer_idx]:
++            if l not in self.live and self._upload(l, optional = True) is None:
++                break
++
++    def _upload(self, layer_idx, optional = False):
++        host, st = self.host, self.st
++        host._ring_claim(self.device, "ring")
++        spec = host.specs[layer_idx]
++        exp_b, num = spec["expert_bytes"], spec["num_experts"]
++        nbytes = layer_bytes(spec)
++        start = self.head if self.head + nbytes <= self.size else 0
++        end = start + nbytes
++
++        # Ranges this upload overwrites, oldest first. One that still has a reader to come blocks it
++        waits = []
++        for r in self.regions:
++            if r.start < end and start < r.end:
++                if self.live.get(r.layer) is r:
++                    assert optional, "expert ring: the next layer's range is still in use"
++                    return None
++                waits.append(r)
++
++        region = _Region(layer_idx, start, end, host.placement_epoch)
++        copy = st["copy_stream"]
++        for ev in self.readers:
++            copy.wait_event(ev)
++        # Experts demoted to the worker by DMA: their arena slots are written before this upload reads them
++        host.wait_demotions(copy, self.device)
++        with torch.cuda.stream(copy):
++            for r in waits:
++                if r.consumed is not None:
++                    copy.wait_event(r.consumed)
++        # Every wait is queued. Had one failed, drop() would still have found all the readers
++        self.readers = []
++        for r in waits:
++            self.regions.remove(r)
++        dst = self.ring[start // 2 : (start + nbytes + 1) // 2]
++        # Batches are bounded by the staging slots; the page-locked arena needs none
++        direct = host.arena_direct(layer_idx) and (self.raw_of[layer_idx] or not host._stream_layout(spec)[1])
++        per_slot = num if direct else min(host.wslot_size // exp_b, host.batch_experts)
++        for e0 in range(0, num, per_slot):
++            host.stream_expert_run(layer_idx, e0, min(e0 + per_slot, num), st, dst[e0 * exp_b // 2 :], self.raw_of[layer_idx])
++        region.ready = torch.cuda.Event()
++        region.ready.record(copy)
++        self.head = (end + 255) // 256 * 256
++        self.regions.append(region)
++        self.live[layer_idx] = region
++        return region
+diff --git a/exllamav3/modules/block_sparse_mlp.py b/exllamav3/modules/block_sparse_mlp.py
+index 105a5ccc..fde53015 100644
+--- a/exllamav3/modules/block_sparse_mlp.py
++++ b/exllamav3/modules/block_sparse_mlp.py
+@@ -9,13 +9,14 @@ from ..util.tensor import to2
+ from . import Module, Linear
+ from .multilinear import MultiLinear
+ from ..ext import exllamav3_ext as ext
+-from ..util.backend import ROCM, MOE_FUSED_ROWS, MOE_BATCH_RECON, MOE_MTILE, DECODE_MAX_BSZ
++from ..util.backend import ROCM, MOE_FUSED_ROWS, MOE_BATCH_RECON, MOE_MTILE, DECODE_MAX_BSZ, moe_fused_groups
+ from dataclasses import dataclass, replace
+ from .mlp import MLP, GatedMLP, capture_out_sensitivity, capture_out_sensitivity_batched, MAX_BSZN
+ from .linear import has_runtime_lora, lora_graphed, lora_epoch
+ from .rmsnorm import RMSNorm
+ from .layernorm import LayerNorm
+ from .block_sparse_mlp_cpu import BlockSparseMLP_CPU
++from . import moe_prefill_ahead
+ from .moe_batch_recon import PAD_MAX, RECON_ROWS, worst_case_bytes
+ from ..model.model_tp_alloc import TPAllocation
+ from ..util import profile_opt
+@@ -903,7 +904,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+                 self.mtile_ok = MTILE and bool(self.multi_up.mul1)
+                 self.fused_rows = FUSED_ROWS_WIDE if self.mtile_ok else TEMP_ROWS_FUSED
+                 R = self.fused_rows
+-                C = ext.exl3_moe_max_concurrency(torch.device(device).index)
++                C = moe_fused_groups(ext.exl3_moe_max_concurrency(torch.device(device).index), H, I)
+                 self.fused_mode_buffers = FusedBuffers(
+                     temp_state_g = g_tensor_cache.get(device, (C, R, H), torch.half, "moe2_temp_state_g"),
+                     temp_state_u = g_tensor_cache.get(device, (C, R, H), torch.half, "moe2_temp_state_u"),
+@@ -1139,8 +1140,13 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+ 
+     def _autosplit_worst_case(self, rows: int) -> int:
+         """Upper bound on this layer's prefill transient for a `rows`-token chunk, in bytes"""
+-        A = rows * self.num_experts_per_tok
+         host = getattr(self, "cpu_host", None)
++        if host is not None and getattr(self, "cpu_layer_idx", None) is not None:
++            # Large chunks upload ahead and plan on the device; what is left of a prompt takes the path below
++            ahead = moe_prefill_ahead.worst_case(self, rows)
++            if ahead is not None:
++                return max(ahead, self._autosplit_worst_case(moe_prefill_ahead.ahead.MIN_ROWS - 1))
++        A = rows * self.num_experts_per_tok
+         if host is not None and getattr(self, "cpu_layer_idx", None) is not None:
+             # Split layers: the assignments divide between GPU-resident and CPU-resident
+             # experts. Both sides' whole-call buffers live at once; the CPU side's group
+@@ -1481,6 +1487,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+             y = x.view(-1, self.hidden_size)
+         bsz = y.shape[0]
+         bc_sh_exp = False
++        stream_ahead = False
+         if params.get("autosplit_measure"):
+             self._measure_rows = bsz
+         # Shape of the routed sum: the experts' width is the latent width in a latent MoE
+@@ -1629,12 +1636,17 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+                         f"{self.key}: runtime LoRA on routed expert projections is not supported "
+                         f"with CPU expert split (tail expert weights are not resident on GPU)"
+                     )
+-                if not params.get("autosplit_measure"):
++                stream_ahead = not sh_fused_lora and moe_prefill_ahead.eligible(self, bsz, params)
++                if not stream_ahead and not params.get("autosplit_measure"):
+                     cpu_partial, cpu_pending = self.cpu_split_submit(y, bsz, selected_experts, routing_weights)
+                     pending_box[0] = cpu_pending
+ 
+         fhs_ext = None
+-        if self.cpu_offload:
++        # Large prefill chunk of a CPU-split layer: every expert on the GPU, no host sync
++        if stream_ahead:
++            final_hidden_states = moe_prefill_ahead.forward(self, y, selected_experts, routing_weights).view(eshape)
++
++        elif self.cpu_offload:
+             if experts_lora:
+                 raise RuntimeError(
+                     f"{self.key}: runtime LoRA on routed expert projections is not supported "
+diff --git a/exllamav3/modules/block_sparse_mlp_cpu.py b/exllamav3/modules/block_sparse_mlp_cpu.py
+index aae3f80d..08167d3e 100644
+--- a/exllamav3/modules/block_sparse_mlp_cpu.py
++++ b/exllamav3/modules/block_sparse_mlp_cpu.py
+@@ -732,6 +732,8 @@ class BlockSparseMLP_CPU:
+     def _cpu_init_state(self):
+         self._split_spares = 0
+         self._split_cached = False     # the GPU slots follow the text, see moe_expert_cache
++        self._ahead_ptrs = None     # moe_prefill_ahead: slot pointer table and layer support, built on first use
++        self._ahead_ok = None
+         self._split_pending = None
+         self._split_submit_rows = 0
+         self.cpu_offload = False
+@@ -873,6 +875,8 @@ class BlockSparseMLP_CPU:
+                 self._split_hist = None
+                 self._split_pending = None
+                 self.config.infer_params.moe_cpu_promote_state = None
++        self._ahead_ptrs = None
++        self._ahead_ok = None
+         if self.cpu_offload:
+             host = getattr(self, "cpu_host", None)
+             if host is not None:
+diff --git a/exllamav3/modules/moe_prefill_ahead.py b/exllamav3/modules/moe_prefill_ahead.py
+new file mode 100644
+index 00000000..6248e0ef
+--- /dev/null
++++ b/exllamav3/modules/moe_prefill_ahead.py
+@@ -0,0 +1,176 @@
++"""
++Prefill of a CPU-split MoE layer with every expert on the GPU and no host sync.
++
++For chunks large enough that uploading a layer's whole set of worker experts pays off, the layer's routed sum
++runs as: the upload queued ahead of time (model/moe_stream_ahead.py), the picks grouped into expert jobs on the
++device (ext.exl3_moe_plan), the fused expert kernel over all jobs, and one gather. Nothing is read back, so
++the host can queue the whole chunk while the GPU works through it, and the worker only copies weights.
++
++EXL3_MOE_PREFILL_AHEAD=0 restores the per-layer planned path (MoeCpuHost.begin_prefill).
++"""
++
++from __future__ import annotations
++import os
++import torch
++from ..ext import exllamav3_ext as ext
++from ..util.backend import ROCM
++from ..model import moe_stream_ahead as ahead
++
++
++# Sum the experts' outputs per token in pick order from a (picks, hidden) slab, as the planned path does; with
++# EXL3_MOE_FUSED_DET=0 the kernel adds them into the output atomically, in arrival order
++DETERMINISTIC = os.environ.get("EXL3_MOE_FUSED_DET", "1") != "0"
++# Bound on that slab in MiB (0 = none): a chunk with more picks runs its expert jobs in several launches over one
++# smaller slab. 4096 rows of 8 picks at hidden size 2048 need 256 MiB in one go. Two launches cost 4.5% on Qwen4 at
++# 4096-token chunks (gfx1201, 6007 -> 5747 tok/s at 16k)
++SLAB_MB = int(os.environ.get("EXL3_MOE_PREFILL_SLAB_MB", 0))
++
++
++def _supported(m) -> bool:
++    """Layer properties that never change after load"""
++    host = m.cpu_host
++    spec, aux = host.specs[m.cpu_layer_idx], host.aux.get(m.cpu_layer_idx)
++    if m.cpu_split_first is None or aux is None or spec.get("expert_bytes") is None:
++        return False
++    # The planner's fixed tables
++    if m.cpu_split_first + spec["num_experts"] > ext.MOE_PLAN_MAX_SLOTS or m.num_experts_per_tok > ext.MOE_PLAN_MAX_TOPK:
++        return False
++    if m.fused_mode_buffers is None or not m.support_fused or m.routing_first != 0 or m.num_local_experts != m.cpu_split_first:
++        return False
++    if any(aux.get(b) is not None for b in ("bias_g", "bias_u", "bias_d")):
++        return False
++    h, pd = m.expert_size, spec["proj_dims"]
++    if h % 4 or spec["hi"] != h or spec["ho"] != h:
++        return False
++    # One bitrate per projection over both halves of the split: the kernel takes a single one
++    for name, multi in (("g", m.multi_gate), ("u", m.multi_up), ("d", m.multi_down)):
++        d = pd.get(name)
++        if (d is None) != (multi is None):
++            return False
++        if d is not None and (d[2] != multi.K or not multi.mul1 or d[0] != multi.in_features or d[1] != multi.out_features):
++            return False
++    return True
++
++
++def eligible(m, rows: int, params: dict) -> bool:
++    if not ahead.ENABLED or rows < ahead.MIN_ROWS or m.cpu_split_first is None:
++        return False
++    if any(params.get(k) for k in ("autosplit_measure", "activate_all_experts", "tp_warmup")) or \
++            any(k in params for k in ("capture", "capture_sens", "ovr", "moe_affinity")):
++        return False
++    if m._ahead_ok is None:
++        m._ahead_ok = _supported(m)
++    if not m._ahead_ok:
++        return False
++    s = m.cpu_host.stream_ahead(m.device, m.cpu_layer_idx)
++    return s is not None and s.takes(m.cpu_layer_idx)
++
++
++def _parts(picks: int, h: int, cap: int) -> int:
++    """Launches the expert jobs are split into so that the slab stays within SLAB_MB"""
++    if not DETERMINISTIC or SLAB_MB <= 0:
++        return 1
++    return max(1, min(16, picks // (4 * cap), -(-picks * h * 4 // (SLAB_MB << 20))))
++
++
++def worst_case(m, rows: int) -> int | None:
++    """Transient bytes of forward() for a chunk of `rows`, None when the layer won't take this path"""
++    if not ahead.ENABLED or rows < ahead.MIN_ROWS or not _supported(m):
++        return None
++    host = m.cpu_host
++    ring, shared = host._ahead_ring(m.device, m.cpu_layer_idx)
++    if ring is None or not ahead.layer_fits(host, m.cpu_layer_idx, ring.numel() * 2, shared):
++        return None
++    h, picks, cap = m.hidden_size, rows * m.num_experts_per_tok, m.fused_rows
++    slots = m.num_local_experts + host.specs[m.cpu_layer_idx]["num_experts"]
++    slab = ext.exl3_moe_plan_stride(picks, _parts(picks, h, cap), cap) * h * 4 if DETERMINISTIC else 0
++    # Input copy, output, slab, planner tables (a job is 11 int64, a pick 8 + 2 + 4 bytes)
++    return rows * h * 6 + slab + ext.exl3_moe_plan_scratch(rows, slots) * 4 + \
++        ext.exl3_moe_plan_jobs(rows, m.num_experts_per_tok, slots, cap) * 8 * 12 + picks * 14 + (1 << 20)
++
++
++def _slot_ptrs(m):
++    """(9, slots) pointer table over the physical expert slots: the GPU slice, then the worker's experts
++    with their trellises relative to the uploaded block. Slot tensors are rewritten in place by expert
++    swaps, so the addresses hold for the life of the module"""
++    if m._ahead_ptrs is not None:
++        return m._ahead_ptrs
++    host = m.cpu_host
++    spec, aux = host.specs[m.cpu_layer_idx], host.aux[m.cpu_layer_idx]
++    gb, ub, _ = spec["proj_bytes"]
++    eb, n = spec["expert_bytes"], spec["num_experts"]
++    rows = []
++    for name, lins, off in (("g", m.gates if m.gated else m.ups, 0 if m.gated else gb), ("u", m.ups, gb), ("d", m.downs, gb + ub)):
++        a = name if m.gated or name != "g" else "u"
++        rows.append([l.inner.trellis.data_ptr() for l in lins] + [e * eb + off for e in range(n)])
++        for v in ("suh", "svh"):
++            rows.append([getattr(l.inner, v).data_ptr() for l in lins] + [t.data_ptr() for t in aux[f"{v}_{a}"]])
++    m._ahead_ptrs = torch.tensor(rows, dtype = torch.long).to(m.device)
++    return m._ahead_ptrs
++
++
++def forward(m, y: torch.Tensor, selected_experts: torch.Tensor, routing_weights: torch.Tensor) -> torch.Tensor:
++    """Routed sum (rows, hidden) fp32 of a prefill chunk"""
++    host, li = m.cpu_host, m.cpu_layer_idx
++    dev = y.device
++    rows, h = y.shape
++    if m._split_map is not None:
++        m._split_submit_rows = rows
++        m._split_swap_tick()
++    ptrs = _slot_ptrs(m)
++    s = host.stream_ahead(m.device, li)
++    base = s.use(li)
++    try:
++        return _launch(m, s, y, selected_experts, routing_weights, ptrs, base)
++    except BaseException:
++        s.drop()
++        raise
++
++
++def _launch(m, s, y, selected_experts, routing_weights, ptrs, base):
++    li, dev = m.cpu_layer_idx, y.device
++    rows, h = y.shape
++    sel = selected_experts
++    if m._split_map is not None:
++        sel = m._split_map.index_select(0, sel.reshape(-1)).view(sel.shape)
++    topk = sel.shape[1]
++    picks = rows * topk
++    cap = m.fused_rows
++    slots = ptrs.shape[1]
++    jobs = ext.exl3_moe_plan_jobs(rows, topk, slots, cap)
++
++    def new(shape, dtype):
++        return torch.empty(shape, dtype = dtype, device = dev)
++    parts = _parts(picks, h, cap)
++    stride = ext.exl3_moe_plan_stride(picks, parts, cap)
++    job_count, job_base, job_ptrs = new((parts, jobs + 1), torch.long), new((jobs,), torch.long), new((9, jobs), torch.long)
++    token_sorted, weight_sorted, pos = new((picks,), torch.long), new((picks,), torch.half), new((picks,), torch.int32)
++    ext.exl3_moe_plan(
++        sel.contiguous(), routing_weights.contiguous(), ptrs, m.cpu_split_first, base, cap,
++        new((ext.exl3_moe_plan_scratch(rows, slots),), torch.int32),
++        job_count, job_base, job_ptrs, token_sorted, weight_sorted, pos,
++    )
++
++    slab = new((stride, h), torch.float) if DETERMINISTIC else None
++    out = new((rows, h), torch.float) if DETERMINISTIC else torch.zeros((rows, h), dtype = torch.float, device = dev)
++    y = y.contiguous()
++    b = m.fused_mode_buffers
++    mg = m.multi_gate if m.gated else m.multi_up
++    # The RDNA kernel picks its row tiles per job; elsewhere each tile is a launch over its count range
++    tiers = ((1, cap, 16),) if ROCM or not m.mtile_ok else ((33, cap, 64), (17, 32, 32), (1, 16, 16))
++    for part in range(parts):
++        for lo, hi, tile in tiers:
++            ext.exl3_moe(
++                y, out, job_count[part], token_sorted, weight_sorted,
++                b.temp_state_g, b.temp_state_u, b.temp_intermediate_g, b.temp_intermediate_u,
++                m.activation_fn_idx, mg.K, m.multi_up.K, m.multi_down.K,
++                *job_ptrs.unbind(0),
++                mg.mcg, mg.mul1, m.multi_up.mcg, m.multi_up.mul1, m.multi_down.mcg, m.multi_down.mul1,
++                m.act_limit, m.act_limit2,
++                -1, slab, job_base if DETERMINISTIC else None, lo, hi, tile, None,
++            )
++        if part == parts - 1:
++            s.done(li)
++        if DETERMINISTIC:
++            ext.exl3_moe_plan_gather(out, slab, pos, part, stride)
++    return out
+diff --git a/exllamav3/util/backend.py b/exllamav3/util/backend.py
+index 742ec44e..8412475e 100644
+--- a/exllamav3/util/backend.py
++++ b/exllamav3/util/backend.py
+@@ -71,6 +71,20 @@ HC_FOLD_MAX_R = 32 if ROCM else 8
+ # backend. ROCm stops at 8, where its own multi-row decode kernels end
+ DECODE_MAX_BSZ = 8 if ROCM else 32
+ 
++# Blocks per expert in the fused prefill kernel on ROCm (EXL3_ROCM_MOE_GROUP, see quant/exl3_moe.cu). Two are the fastest for
++# small experts: Qwen4-35B-A3B, 2048 x 512, reads 16k tokens at 5,460 tok/s against 5,200 with eight. For large ones eight
++# are at least as fast (NemoChonk 95B, 768 x 4096: 1,852 against 1,784), and every group needs scratch for 1024 rows: 570 MB
++# more with two. The launch widens its groups to fill the card when there is scratch for fewer
++_MOE_GROUP = int(os.environ.get("EXL3_ROCM_MOE_GROUP") or 2)
++if _MOE_GROUP < 1: _MOE_GROUP = 2       # as the kernel's launch reads it
++_MOE_WIDE_GROUP_WEIGHTS = 2 << 20
++
++def moe_fused_groups(max_groups: int, hidden: int, intermediate: int) -> int:
++    """Expert groups to keep scratch for, given ext.exl3_moe_max_concurrency() and the shape of an expert's projections"""
++    if not ROCM or _MOE_GROUP >= 8 or hidden * intermediate < _MOE_WIDE_GROUP_WEIGHTS:
++        return max_groups
++    return max(1, max_groups * _MOE_GROUP // 8)
++
+ # Split-decode attention (triton_paged.py, bc_attn.py): AMD's Triton backend runs the split kernel at
+ # 8 warps / 1 stage without spilling to scratch, where 4 / 2 does. gfx1100 is measured separately: at
+ # head_dim <= 128 a 32-key tile at 2 warps / 2 stages beats the 8192 / head_dim tile across context
+diff --git a/tests/cache/test_checkpoint_streams.py b/tests/cache/test_checkpoint_streams.py
+new file mode 100644
+index 00000000..6fc86a03
+--- /dev/null
++++ b/tests/cache/test_checkpoint_streams.py
+@@ -0,0 +1,244 @@
++"""
++Orderings and error containment around prefill's two asynchronous helpers, on simulated streams: the checkpoint staging
++(cache/recurrent.StashWriter) and the upload-ahead ring with the stage slots inside it (model/moe_stream_ahead,
++model/moe_cpu_host). Each case is a dependency that only shows when work sits on several streams, or a failure halfway.
++"""
++
++import collections
++from contextlib import nullcontext
++from types import SimpleNamespace
++
++import pytest
++import torch
++
++from exllamav3.cache.recurrent import StashFailed, StashWriter
++from exllamav3.model import moe_cpu_host as mch
++from exllamav3.model import moe_stream_ahead as ahead
++
++pytestmark = pytest.mark.nogpu
++DeviceError = getattr(torch, "AcceleratorError", None)
++
++
++class Event:
++    def __init__(self, name = "new", fails = None, **kw):
++        self.name, self.fails, self.waited, self.stream = name, fails, 0, None
++
++    def record(self, stream):
++        self.stream = stream
++
++    def query(self):
++        if self.fails: raise self.fails
++        return self.waited > 0
++
++    def synchronize(self):
++        if self.fails: raise self.fails
++        self.waited += 1
++
++
++class Stream:
++    def __init__(self, name, broken = ()):
++        self.name, self.broken, self.waits = name, list(broken), []
++
++    def wait_event(self, ev):
++        if ev in self.broken:
++            raise RuntimeError("wait boom")
++        self.waits.append(ev)
++
++    def wait_stream(self, s):
++        self.waits.append(s)
++
++
++@pytest.fixture
++def compute(monkeypatch):
++    s = Stream("compute")
++    monkeypatch.setattr(torch.cuda, "current_stream", lambda device = None: s)
++    monkeypatch.setattr(torch.cuda, "stream", lambda s: nullcontext())
++    monkeypatch.setattr(torch.cuda, "Event", Event)
++    return s
++
++
++def staged(writer, ev, value = 1.0):
++    batch = writer.begin()
++    batch.events, batch.items = {0: ev}, [(torch.zeros(4), torch.full((4,), value))]
++    return batch
++
++
++def test_cancelled_copies_are_waited_for_before_the_staging_is_reused():
++    w, evs = StashWriter(), [Event(), Event()]
++    first = staged(w, evs[0])
++    staged(w, evs[1])
++    first.cancel()
++    assert not evs[0].waited
++    w.begin()                       # the first one's slot, for copies from any stream
++    assert evs[0].waited == 1
++
++
++def test_switch_to_the_ring_waits_for_every_used_slot(compute):
++    evs = [Event("slot0"), Event("slot1"), Event("unused")]
++    copy = Stream("copy", broken = [evs[1]])
++    h = mch.MoeCpuHost.__new__(mch.MoeCpuHost)
++    h._ahead, h._dev_bufs = {}, {0: dict(ring_shared = True, ring_user = "slots")}
++    h.sstate = {0: dict(copy_stream = copy, wslot_used = [True, True, False], wconsumed_ev = evs)}
++    with pytest.raises(RuntimeError, match = "wait boom"):
++        h._ring_claim("cuda:0", "ring")
++    assert h._dev_bufs[0]["ring_user"] == "slots"       # not handed over
++    copy.broken.clear()
++    h._ring_claim("cuda:0", "ring")
++    assert evs[0] in copy.waits and evs[1] in copy.waits and evs[2] not in copy.waits
++    assert h._dev_bufs[0]["ring_user"] == "ring"
++
++
++def make_ring(host, copy, readers = ()):
++    s = ahead.StreamAhead.__new__(ahead.StreamAhead)
++    s.host, s.device, s.size, s.head, s.live, s.st = host, torch.device("cuda:0"), 64, 0, {}, dict(copy_stream = copy)
++    s.ring, s.base, s.readers, s.regions = torch.zeros(32, dtype = torch.int16), 0, list(readers), collections.deque()
++    s.order, s.next_of, s.raw_of = [0, 1], {0: [], 1: []}, {0: True, 1: True}
++    return s
++
++
++def ring_host(**kw):
++    return SimpleNamespace(**dict(dict(
++        specs = [dict(expert_bytes = 16, num_experts = 4)] * 2, placement_epoch = 0, arena_direct = lambda l: True,
++        _ring_claim = lambda d, u: None, wait_demotions = lambda s, d: None, stream_expert_run = lambda *a: None,
++        wslot_size = 1 << 20, batch_experts = 4), **kw))
++
++
++@pytest.mark.parametrize("where", ["demotions", "reader", "region"])
++def test_interrupted_upload_keeps_every_reader(compute, where):
++    """The upload that takes the place of a failed one waits for the same readers, whichever wait had failed"""
++    old, reader = Event("reader of the range"), Event("reader of a dropped upload")
++    copy = Stream("copy", broken = {"demotions": [], "reader": [reader], "region": [old]}[where])
++    fail = [where == "demotions"]
++
++    def demotions(stream, device):
++        if fail.pop() if fail else False:
++            raise RuntimeError("wait boom")
++
++    s = make_ring(ring_host(wait_demotions = demotions), copy, [reader])
++    r = ahead._Region(0, 0, 64, 0)
++    r.ready, r.consumed = Event("ready"), old
++    s.regions.append(r)
++    with pytest.raises(RuntimeError, match = "wait boom"):
++        s.use(1)
++    copy.broken.clear()
++    copy.waits.clear()
++    s.use(1)
++    assert old in copy.waits and reader in copy.waits
++
++
++def test_failing_poll_costs_one_checkpoint():
++    w = StashWriter()
++    bad, good = staged(w, Event(fails = RuntimeError("query boom"))), staged(w, Event())
++    good.events[0].waited = 1       # has landed
++    w.finish_landed()
++    assert (good.items, bad.items) == ([], []) and good.error is None
++    assert bad.error.__traceback__ is None
++    with pytest.raises(StashFailed):
++        bad.finish()
++    if DeviceError is not None:
++        staged(w, Event(fails = DeviceError("device lost")))
++        with pytest.raises(DeviceError):
++            w.finish_landed()
++
++
++@pytest.mark.parametrize("where", ["record", "staging"])
++def test_fallbacks_are_for_running_out_of_memory(compute, monkeypatch, where):
++    """Without memory for an event or for the staging the copies work all the same. Any other error is not to be hidden"""
++    error, empty = [None], torch.empty
++
++    def boom(*a, **k):
++        raise error[0]
++
++    if where == "record":
++        monkeypatch.setattr(Event, "record", boom)
++    else:
++        monkeypatch.setattr(torch, "empty", lambda *a, pin_memory = False, **k: boom() if pin_memory else empty(*a, **k))
++
++    def run():
++        w = StashWriter()
++        batch = w.begin(1024 if where == "staging" else 0)      # page-locked memory needs a card
++        batch.events = {0: None}
++        batch.close()
++        return w, batch
++
++    for error[0] in (torch.cuda.OutOfMemoryError("VRAM"), RuntimeError("HIP error: out of memory")):
++        w, batch = run()
++        assert batch.events[0] is compute if where == "record" else w.buffers == [None, None]
++    fatal = [RuntimeError("HIP error: device lost"), RuntimeError("boom")]
++    for error[0] in fatal + ([DeviceError("device lost")] if DeviceError is not None else []):
++        with pytest.raises(type(error[0])):
++            run()
++
++
++def test_failing_checkpoint_costs_one_job(monkeypatch):
++    from exllamav3.generator.generator import Generator
++    done = []
++
++    class Job:
++        def __init__(self, n, error = None):
++            self.serial_number, self.error = n, error
++
++        def maybe_stash_recurrent(self, cache):
++            pass
++
++        def update_rolling_checkpoint(self):
++            if self.error: raise self.error
++            done.append(self.serial_number)
++
++    gen = Generator.__new__(Generator)
++    gen.recurrent_cache = None
++    gen.model = SimpleNamespace(loaded_tp = False)
++    for e in (MemoryError("no host memory"), torch.cuda.OutOfMemoryError("VRAM"), RuntimeError("HIP error: out of memory")):
++        done.clear()
++        gen.active_jobs = [Job(1), Job(2, e), Job(3)]
++        gen.recurrent_checkpoint()
++        assert done == [1, 3]
++    # Anything else is not the checkpoint's: a device error, a rank's failed answer to an earlier forward
++    errors = [RuntimeError("rank 1: forward failed"), RuntimeError("HIP error: invalid device ordinal")]
++    for e in errors + ([DeviceError("device lost")] if DeviceError is not None else []):
++        gen.active_jobs = [Job(4, e)]
++        with pytest.raises(type(e)):
++            gen.recurrent_checkpoint()
++    gen.model.loaded_tp = True
++    gen.active_jobs = [Job(5, torch.cuda.OutOfMemoryError("rank 1"))]
++    with pytest.raises(torch.cuda.OutOfMemoryError):
++        gen.recurrent_checkpoint()
++
++
++def lazy_ring_host(monkeypatch):
++    """A host whose copy stream exists before the ring does"""
++    monkeypatch.setattr(ahead, "RING_MB", 1)
++    monkeypatch.setattr(ahead, "PACKED", True)
++    empty = torch.empty
++    monkeypatch.setattr(torch, "empty", lambda *a, device = None, **k: empty(*a, **k))
++    h = mch.MoeCpuHost.__new__(mch.MoeCpuHost)
++    dims, copy = (256, 256, 3.5), Stream("copy")
++    h.specs = [dict(expert_bytes = 1 << 10, num_experts = 4, proj_dims = dict(g = dims, u = dims, d = dims))]
++    h.aux = {0: dict(suh_u = [SimpleNamespace(device = torch.device("cuda:0"))])}
++    h.wslot_size, h.num_wslots, h.batch_experts, h.placement_epoch = 1 << 12, 1, 4, 0
++    h.sstate = {0: dict(copy_stream = copy)}        # the copy stream is there already: the slots stay outside the ring
++    h._ahead, h._dev_bufs, h._promo = {}, {}, {}
++    h._stream_layout = lambda spec: (((8, 0),) * 3, True)
++    h._max_proj_numel = lambda: 0
++    h.arena_direct = lambda l: True
++    h.stream_expert_run = lambda *a: None
++    return h, copy
++
++
++def test_first_upload_waits_for_the_stream_the_ring_was_allocated_on(compute, monkeypatch):
++    """Recycled memory: its last user may still be queued there"""
++    h, copy = lazy_ring_host(monkeypatch)
++    h.stream_ahead("cuda:0", 0).use(0)
++    assert any(isinstance(w, Event) and w.stream is compute for w in copy.waits), "nothing orders the first write"
++
++
++def test_failed_ring_setup_starts_over(compute, monkeypatch):
++    h, copy = lazy_ring_host(monkeypatch)
++    record = Event.record
++    monkeypatch.setattr(Event, "record", lambda *a: (_ for _ in ()).throw(RuntimeError("record boom")))
++    with pytest.raises(RuntimeError, match = "record boom"):
++        h.stream_ahead("cuda:0", 0)
++    assert not any(k in h._dev_bufs[0] for k in ("ahead_ring", "ring_ready", "ring_shared"))
++    monkeypatch.setattr(Event, "record", record)
++    h.stream_ahead("cuda:0", 0).use(0)
++    assert any(isinstance(w, Event) and w.stream is compute for w in copy.waits)
+diff --git a/tests/moe_cpu/test_fused_groups.py b/tests/moe_cpu/test_fused_groups.py
+new file mode 100644
+index 00000000..a240f322
+--- /dev/null
++++ b/tests/moe_cpu/test_fused_groups.py
+@@ -0,0 +1,19 @@
++"""Scratch for the expert groups of the fused prefill kernel: large experts get few wide groups, small ones many narrow ones"""
++
++import pytest
++
++from exllamav3.util import backend
++
++
++@pytest.mark.parametrize("group, hidden, interm, expect", [
++    (2, 2048, 512, 32),     # Qwen4-35B-A3B
++    (2, 768, 4096, 8),      # NemoChonk 95B
++    (4, 768, 4096, 16),     # the variable was set to 4: half as many as fit, eight blocks each
++    (8, 768, 4096, 32),     # already eight blocks an expert
++])
++def test_groups_follow_the_expert_size(monkeypatch, group, hidden, interm, expect):
++    monkeypatch.setattr(backend, "ROCM", True)
++    monkeypatch.setattr(backend, "_MOE_GROUP", group)
++    assert backend.moe_fused_groups(32, hidden, interm) == expect
++    monkeypatch.setattr(backend, "ROCM", False)
++    assert backend.moe_fused_groups(32, hidden, interm) == 32
+diff --git a/tests/moe_cpu/test_stream_ahead.py b/tests/moe_cpu/test_stream_ahead.py
+new file mode 100644
+index 00000000..1e8ac5ef
+--- /dev/null
++++ b/tests/moe_cpu/test_stream_ahead.py
+@@ -0,0 +1,250 @@
++"""
++Upload-ahead ring of the large-chunk prefill (model/moe_stream_ahead.StreamAhead): what a failed pass, a changed expert
++placement and switches flipped at run time leave behind. Real streams and copies over a stand-in host whose "experts"
++are constant blocks, so a range overwritten too early shows up as the wrong value.
++"""
++
++import sys
++from types import SimpleNamespace
++
++import pytest
++import torch
++
++EB, NUM = 1 << 20, 32           # expert bytes, experts per layer: 32 MiB per layer
++LAYERS = 4
++
++
++class Host:
++    """The parts of MoeCpuHost the ring talks to. Layer l's experts hold the value 100 * version + l + 1"""
++
++    def __init__(self, device):
++        self.device = device
++        dims = (256, 256, 3.5)
++        self.specs = [dict(expert_bytes = EB, num_experts = NUM, proj_dims = dict(g = dims, u = dims, d = dims),
++                           proj_bytes = (EB // 2, EB // 4, EB // 4)) for _ in range(LAYERS)]
++        self.aux = {l: dict(suh_u = [torch.zeros(1, device = device)]) for l in range(LAYERS)}
++        self.wslot_size, self.batch_experts = 32 << 20, NUM
++        self.placement_epoch = 0
++        self.version = 0
++        self.uploads, self.ordered = [], 0
++        self.src = torch.empty((EB * NUM // 2,), dtype = torch.int16, pin_memory = True)
++        self.st = dict(copy_stream = torch.cuda.Stream(device = device))
++
++    def value(self, l):
++        return 100 * self.version + l + 1
++
++    def _ensure_stream_state(self, device):
++        return self.st
++
++    def _device_buffers(self, device):
++        return {}
++
++    def _stream_layout(self, spec):
++        return ((8, 0),) * 3, True
++
++    def _ring_claim(self, device, user):
++        pass
++
++    def arena_direct(self, l):
++        return True
++
++    def wait_demotions(self, stream, device):
++        self.ordered += 1
++
++    def stream_expert_run(self, l, e0, e1, st, dst, raw):
++        self.uploads.append(l)
++        with torch.cuda.stream(st["copy_stream"]):
++            dst[: (e1 - e0) * EB // 2].fill_(self.value(l))
++
++
++@pytest.fixture
++def ahead(monkeypatch):
++    from exllamav3.model import moe_stream_ahead
++    monkeypatch.setattr(moe_stream_ahead, "PACKED", True)
++    for k in ("EXL3_ROCM_MOE_PIPE", "EXL3_ROCM_HALF_MOE_PIPE"):
++        monkeypatch.delenv(k, raising = False)
++    return moe_stream_ahead
++
++
++@pytest.fixture
++def ring(ahead, device):
++    host = Host(device)
++    return ahead.StreamAhead(host, device, torch.zeros((2 * EB * NUM // 2,), dtype = torch.int16, device = device))
++
++
++def busy(device):
++    """Keep the compute stream occupied for a few hundred ms, without waiting for it"""
++    a = torch.rand((4096, 4096), device = device)
++    for _ in range(60):
++        a = torch.softmax(a @ a, dim = -1)
++    return a
++
++
++def read(ring, base):
++    start = (base - 1 - ring.base) // 2
++    return ring.ring[start : start + EB * NUM // 2].clone()
++
++
++def test_passes_read_their_own_layers(ring):
++    for _ in range(2):
++        outs = []
++        for l in ring.order:
++            outs.append(read(ring, ring.use(l)))
++            ring.done(l)
++        assert not ring.live
++        for l, o in enumerate(outs):
++            assert (o == ring.host.value(l)).all()
++
++
++@pytest.mark.parametrize("lookahead", [0, 1])
++def test_failure_between_use_and_done(ring, ahead, device, monkeypatch, lookahead):
++    """Kernels queued before the failure still read their layer, and the next pass starts clean"""
++    from exllamav3.modules import moe_prefill_ahead
++    ring.next_of = {l: n[:lookahead] for l, n in ring.next_of.items()}
++    seen = []
++
++    def launch(m, s, y, sel, w, ptrs, base):
++        seen.append(read(s, base))
++        raise RuntimeError("launch boom")
++
++    monkeypatch.setattr(moe_prefill_ahead, "_launch", launch)
++    host = ring.host
++    host.stream_ahead = lambda device, layer_idx: ring
++    m = SimpleNamespace(cpu_host = host, cpu_layer_idx = 0, device = device, _split_map = None,
++                        _ahead_ptrs = torch.zeros((9, 1), dtype = torch.long))
++    keep = busy(device)
++    with pytest.raises(RuntimeError, match = "launch boom"):
++        moe_prefill_ahead.forward(m, torch.zeros((8, 256), device = device), None, None)
++    assert not ring.live and not ring.regions
++    # The next pass uploads over the range that is still being read
++    outs = []
++    for l in (1, 2, 3):
++        outs.append(read(ring, ring.use(l)))
++        ring.done(l)
++    assert (seen[0] == host.value(0)).all(), "the failed pass's kernel read a later upload"
++    for l, o in zip((1, 2, 3), outs):
++        assert (o == host.value(l)).all()
++    del keep
++
++
++def test_failure_on_another_stream(ring, device):
++    """The next pass may run on a different stream than the failed one: its upload still waits for that reader"""
++    other = torch.cuda.Stream(device = device)
++    keep = torch.rand((4096, 4096), device = device)
++    torch.cuda.synchronize(device)
++    with torch.cuda.stream(other):
++        base = ring.use(0)
++        for _ in range(60):
++            keep = torch.softmax(keep @ keep, dim = -1)
++        seen = read(ring, base)
++        ring.drop()
++    for l in (1, 2, 3):
++        out = read(ring, ring.use(l))
++        ring.done(l)
++        assert (out == ring.host.value(l)).all()
++    other.synchronize()
++    assert (seen == ring.host.value(0)).all(), "the failed pass's kernel read a later upload"
++
++
++def test_failed_upload_leaves_nothing_live(ring, monkeypatch):
++    run = ring.host.stream_expert_run
++    ring.next_of = {l: [] for l in ring.next_of}
++    ring.use(0)
++    ring.done(0)
++    monkeypatch.setattr(ring.host, "stream_expert_run", lambda *a: (_ for _ in ()).throw(RuntimeError("dma boom")))
++    with pytest.raises(RuntimeError, match = "dma boom"):
++        ring.use(2)
++    assert not ring.live and ring.readers
++    monkeypatch.setattr(ring.host, "stream_expert_run", run)
++    out = read(ring, ring.use(3))
++    ring.done(3)
++    assert (out == ring.host.value(3)).all() and not ring.readers
++
++
++def test_placement_change_invalidates_uploads(ring):
++    host = ring.host
++    ring.use(0)
++    ring.done(0)
++    assert 1 in ring.live                   # uploaded ahead with the old experts
++    host.version, host.placement_epoch = 1, host.placement_epoch + 1
++    out = read(ring, ring.use(1))
++    ring.done(1)
++    assert (out == host.value(1)).all()
++    assert host.uploads.count(1) == 2
++    assert host.ordered == len(host.uploads)    # every upload was ordered behind demotions
++
++
++def test_streams_are_the_rings_own_device(ring, monkeypatch):
++    calls, real = [], torch.cuda.current_stream
++
++    def current_stream(device = None):
++        if sys._getframe(1).f_globals["__name__"].endswith("moe_stream_ahead"):     # torch's own calls pass None
++            calls.append(device)
++        return real(device)
++
++    monkeypatch.setattr(torch.cuda, "current_stream", current_stream)
++    ring.use(0)
++    ring.done(0)
++    ring.drop()
++    ring.use(1)
++    ring.done(1)
++    assert calls and all(d == ring.device for d in calls)
++
++
++def test_switches_are_read_when_the_kernel_reads_them(ring, monkeypatch):
++    assert all(ring.raw_of.values()) and ring.takes(0)
++    monkeypatch.setenv("EXL3_ROCM_MOE_PIPE", "0")
++    assert not ring.takes(0)
++    monkeypatch.setenv("EXL3_ROCM_MOE_PIPE", "1")
++    assert ring.takes(0)
++
++
++def test_shared_ring_takes_raw_layers_only(ahead, device, monkeypatch):
++    host = Host(device)
++    size = 2 * EB * NUM
++    assert ahead.layer_fits(host, 0, size, True) and not ahead.layer_fits(host, 0, EB * NUM - 1, False)
++    host._stream_layout = lambda spec: (((8, 1),) * 3, True)
++    assert not ahead.layer_fits(host, 0, size, True) and ahead.layer_fits(host, 0, size, False)
++
++
++@pytest.mark.parametrize("slots, topk, ok", [(1024, 8, True), (1025, 8, False), (256, 32, True), (256, 33, False)])
++def test_planner_limits_fall_back(device, slots, topk, ok):
++    from exllamav3.modules import moe_prefill_ahead
++    host = Host(device)
++    host.specs[0].update(num_experts = slots // 2, hi = 256, ho = 256)
++    lin = SimpleNamespace(K = 3.5, mul1 = True, in_features = 256, out_features = 256)
++    m = SimpleNamespace(cpu_host = host, cpu_layer_idx = 0, cpu_split_first = slots - slots // 2,
++                        num_local_experts = slots - slots // 2, num_experts_per_tok = topk, fused_mode_buffers = object(),
++                        support_fused = True, routing_first = 0, expert_size = 256,
++                        multi_gate = lin, multi_up = lin, multi_down = lin)
++    assert moe_prefill_ahead._supported(m) == ok
++
++
++@pytest.mark.parametrize("fits", [False, True])
++def test_no_ring_for_layers_that_cannot_use_it(ahead, device, monkeypatch, fits):
++    """A layer larger than the ring must not cost its VRAM, at load or later. One that fits still gets it"""
++    from exllamav3.model.moe_cpu_host import MoeCpuHost
++    h = MoeCpuHost.__new__(MoeCpuHost)
++    fake = Host(device)
++    h.specs, h.wslot_size, h.num_wslots, h._ahead, h._dev_bufs = fake.specs, 4 << 20, 1, {}, {}
++    h._stream_layout = fake._stream_layout
++    h._max_proj_numel = lambda: 0
++    monkeypatch.setattr(ahead, "RING_MB", 2 * EB * NUM >> 20 if fits else (EB * NUM >> 20) - 1)
++    h._device_buffers(device)
++    before = torch.cuda.memory_allocated(device)
++    ring, shared = h._ahead_ring(device, 0)
++    assert (ring is not None) == fits and shared == fits
++    if not fits:
++        assert torch.cuda.memory_allocated(device) <= before
++        assert h.stream_ahead(device, 0) is None
++
++
++def test_unload_drops_cached_addresses():
++    from exllamav3.modules.block_sparse_mlp_cpu import BlockSparseMLP_CPU
++    m = BlockSparseMLP_CPU.__new__(BlockSparseMLP_CPU)
++    m._cpu_init_state()
++    assert m._ahead_ptrs is None and m._ahead_ok is None
++    m._ahead_ptrs, m._ahead_ok = torch.zeros(1), True
++    m.cpu_split_first, m.cpu_offload = None, False
++    m.cpu_unload()
++    assert m._ahead_ptrs is None and m._ahead_ok is None

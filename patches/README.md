@@ -5,15 +5,15 @@ TabbyAPI needs no patch because it accepts ROCm GPUs natively since `2fd6cc7` (t
 
 | File | Applied by `setup/build_exllamav3.sh` | Contents |
 |---|---|---|
-| `exllamav3-rdna4.patch` | Always | Full combined diff: `git diff a7c9ade2 309c1e4e` (73 files). |
-| `features/*.patch` | No | Same changes split into 33 atomic commits for reading and review. |
+| `exllamav3-rdna4.patch` | Always | Full combined diff: `git diff a7c9ade2 3fc0c21b` (94 files). |
+| `features/*.patch` | No | Same changes split into 38 atomic commits for reading and review. |
 | `previous/exllamav3-rdna4-62258151.patch` | Only if you select the `62258151` base (`setup/versions.sh`) | Unchanged 30-commit patch for the previous `62258151` (`v1.7.5+53`) base. |
 | `previous/exllamav3-rdna4-603c31c4.patch` | Only if you select the `603c31c4` base (`setup/versions.sh`) | Unchanged 28-commit patch for the previous `603c31c4` (`v1.7.5`) base. |
 | `previous/exllamav3-rdna4-7c6c5b1f.patch` | Only if you select the `7c6c5b1f` base (`setup/versions.sh`) | Unchanged 6-commit patch for the older `7c6c5b1f` base. |
 | `previous/exllamav3-rdna4-0662fac.patch` | Only if you select the `0662fac` base (`setup/versions.sh`) | Unchanged patch for the older `0662fac` base. |
 | `previous/pr423-dflash2-rejection-sampling-0662fac.patch` | Only with `WITH_PR423=1` on the `0662fac` base | Open upstream PR #423 by Rafa ([@rafatxf](https://github.com/rafatxf)), including review fixes. |
 
-`pr/2-cache-ckpt-a7c9ade2` (tip `309c1e4e`) extends the 30-commit `a7c9ade2` base (`e77abf88`) with 3 commits for recurrent checkpoint stashing/pre-reservation (`0031`–`0032`) and the moving expert cache (`0033`). The combined patch is the validated artifact that `setup/build_exllamav3.sh` compiles. The 33 files in `features/` are `git format-patch` output from `a7c9ade2..309c1e4e`; applying `exllamav3-rdna4.patch` with `git apply` or all 33 patches in order with `git am` on `a7c9ade2` yields the byte-identical tree (`d8c1a644`).
+`pr/3-moe-prefill-a7c9ade2` (tip `3fc0c21b`) adds 5 commits for RDNA4 MoE prefill, DPP Hadamard shuffles, specialized gateless `clamped_relu2` MoE kernels, and worker `malloc_trim` (`0034`–`0038`) on top of `309c1e4e`. The combined patch is the validated artifact that `setup/build_exllamav3.sh` compiles. The 38 files in `features/` are `git format-patch` output from `a7c9ade2..3fc0c21b`; applying `exllamav3-rdna4.patch` with `git apply` or all 38 patches in order with `git am` on `a7c9ade2` yields the byte-identical tree (`448210c4`).
 
 ## Commit breakdown
 
@@ -72,6 +72,14 @@ All fixes from the independent adversarial reviews are folded into the first 28 
 - `0031` (`88541915`): take last-page recurrent checkpoints inside the prefill pass (`CheckpointTap`, `EXL3_RECURRENT_TAP=0` disables) and stage checkpoint stashes asynchronously via `StashWriter` (`EXL3_RECURRENT_ASYNC_STASH=0` restores synchronous copies), isolating OOM failures per job.
 - `0032` (`9e78a1db`): pre-reserve page-locked recurrent checkpoint staging at `Generator` construction without allocating a recurrent state slot.
 - `0033` (`309c1e4e`): moving expert cache (`EXL3_MOE_EXPERT_CACHE=1`, off by default) via `ext.MoeExpertCache`, letting CPU-split MoE GPU slots track active text routing on low-priority background streams with batched `moe_promote_*` / `moe_writeback_*` layout conversion and 256 MiB pinned arena chunks.
+
+### RDNA4 MoE prefill, DPP Hadamard & `malloc_trim` (`0034`–`0038`, `3fc0c21b`)
+
+- `0034` (`cb139888`): device-planned streamed MoE prefill (`exl3_moe_plan*`), upload-ahead VRAM ring (`moe_stream_ahead`, `moe_prefill_ahead`), direct banded trellis reads (`HAS_MOE_BANDED_ORDER`), row-at-a-time Hadamards (`exl3_moe_rows_rdna.cuh`), shape-aware expert groups (`moe_fused_groups`), and adaptive prefill chunk memory guard (`EXL3_PREFILL_CHUNK_AUTO`).
+- `0035` (`37755ee8`): 128-row 2.5 bpw INT8 WMMA (`h2_n256_cb2_pipe_i8w`), `MoeCpuTuning.mtile` inheritance, `EXL3_MOE_STREAM_FUSED_ALL` / `EXL3_MOE_STREAM_RAW_BANDED` / `EXL3_MOE_RESIDENT_FUSED_ALL` with greedy 256-row M-tile-aligned sub-jobs, `routing_ds3` `ext.hgemm` WMMA, and `int32` split routing counts.
+- `0036` (`f896a57e`): RDNA DPP Hadamard shuffles and warp max reductions (`hadamard_inner.cuh`, bit-identical across linear layers, MoE kernels, and decode).
+- `0037` (`9e34b25f`): specialized 2.5 bpw gateless `clamped_relu2` MoE kernels (`EXL3_ROCM_MOE_ACT=0` disables) and `(7, 6)` Padé `tanh` approximant on ROCm.
+- `0038` (`3fc0c21b`): `malloc_trim()` in the CPU MoE worker after loading weights to return freed buffers to the OS.
 
 ## Porting history
 
@@ -178,8 +186,8 @@ Enable it on the previous base with `WITH_PR423=1 setup/build_exllamav3.sh` (plu
 `setup/regen_patches.sh` generates the combined diff, per-commit files under `features/`, and mail patches from a local checkout carrying the work branch. The current files came from:
 
 ```bash
-setup/regen_patches.sh --repo "$WORK" a7c9ade2940f58281d77a556699ccb3c1bfe8454 pr/2-cache-ckpt-a7c9ade2
-setup/regen_patches.sh --features patches/features --repo "$WORK" a7c9ade2940f58281d77a556699ccb3c1bfe8454 pr/2-cache-ckpt-a7c9ade2
+setup/regen_patches.sh --repo "$WORK" a7c9ade2940f58281d77a556699ccb3c1bfe8454 pr/3-moe-prefill-a7c9ade2
+setup/regen_patches.sh --features patches/features --repo "$WORK" a7c9ade2940f58281d77a556699ccb3c1bfe8454 pr/3-moe-prefill-a7c9ade2
 ```
 
 After porting to a newer upstream commit, regenerate the patches and update `EXLLAMAV3_COMMIT` in `setup/versions.sh`.

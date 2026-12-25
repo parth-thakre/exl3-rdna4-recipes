@@ -1,0 +1,991 @@
+From 37755ee888674fb094f06757678012bee8f64936 Mon Sep 17 00:00:00 2001
+From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 20:28:11 +0530
+Subject: [PATCH 35/38] ROCm MoE prefill: 128-row 2.5 bpw INT8 WMMA, raw banded
+ fused streaming, aligned 256-row sub-jobs, and WMMA DS3 routing
+
+- Instantiate and wire exl3_moe_kernel_h2_n256_cb2_pipe_i8w (128-row INT8 WMMA
+  tile for K=2.5, N=256, mul1) and remove the redundant VRAM reload in PIPE_I8
+  had_guad within the 192-VGPR (2 blocks/WGP) budget.
+- Inherit MOE_MTILE in MoeCpuTuning instead of hardcoding True so ROCm streamed
+  prefill uses RDNA4 INT8 WMMA.
+- Add EXL3_MOE_STREAM_FUSED_ALL, EXL3_MOE_STREAM_RAW_BANDED, and
+  EXL3_MOE_RESIDENT_FUSED_ALL (default on ROCm): split >256-row experts into
+  greedy 256-row (2x128 M-tile) sub-jobs and read banded arena weights directly
+  via ptr|1, freeing native_slots for 4 raw wslots in the same 128 MiB budget.
+- Group streamed batches into heavy/light tiers with single-H2D pre-packed
+  metadata and wait_demotions ordering.
+- Replace FP32 torch.matmul in routing_ds3 with ext.hgemm (FP16->FP32 WMMA)
+  using get_scratch, and use int32 scatter_add_ for CPU/GPU split routing counts.
+---
+ .../quant/comp_units/exl3_moe_inst_h2_cb2.cu  |   1 +
+ exllamav3/exllamav3_ext/quant/exl3_moe.cu     |   2 +-
+ .../exllamav3_ext/quant/exl3_moe_kernel.cuh   |  32 +-
+ .../quant/exl3_moe_pipe_instances_rdna.cuh    |   1 +
+ exllamav3/model/moe_cpu_host.py               | 523 ++++++++++++------
+ exllamav3/modules/block_sparse_mlp.py         | 105 +++-
+ exllamav3/modules/block_sparse_mlp_cpu.py     |   4 +-
+ exllamav3/modules/block_sparse_mlp_routing.py |  11 +-
+ 8 files changed, 473 insertions(+), 206 deletions(-)
+
+diff --git a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_h2_cb2.cu b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_h2_cb2.cu
+index 3d8748d6..e9f07061 100644
+--- a/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_h2_cb2.cu
++++ b/exllamav3/exllamav3_ext/quant/comp_units/exl3_moe_inst_h2_cb2.cu
+@@ -5,6 +5,7 @@ fp_exl3_moe_kernel exl3_moe_kernel_h2_n128_cb2_pipe() { return exl3_moe_kernel<2
+ fp_exl3_moe_kernel exl3_moe_kernel_h2_n256_cb2_pipe() { return exl3_moe_kernel<2, 256, 2, MOE_TILESIZE_M, true, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_h2_n128_cb2_pipe_i8() { return exl3_moe_kernel<2, 128, 2, MOE_TILESIZE_M, true, false, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_h2_n256_cb2_pipe_i8() { return exl3_moe_kernel<2, 256, 2, MOE_TILESIZE_M, true, false, true>; }
++fp_exl3_moe_kernel exl3_moe_kernel_h2_n256_cb2_pipe_i8w() { return exl3_moe_kernel<2, 256, 2, MOE_TILESIZE_M, true, false, true, true>; }
+ #else
+ fp_exl3_moe_kernel exl3_moe_kernel_h2_n128_cb2() { return exl3_moe_kernel<2, 128, 2, MOE_TILESIZE_M, true>; }
+ fp_exl3_moe_kernel exl3_moe_kernel_h2_n256_cb2() { return exl3_moe_kernel<2, 256, 2, MOE_TILESIZE_M, true>; }
+diff --git a/exllamav3/exllamav3_ext/quant/exl3_moe.cu b/exllamav3/exllamav3_ext/quant/exl3_moe.cu
+index 9a397fe0..f6068c07 100644
+--- a/exllamav3/exllamav3_ext/quant/exl3_moe.cu
++++ b/exllamav3/exllamav3_ext/quant/exl3_moe.cu
+@@ -97,7 +97,7 @@ fp_exl3_moe_kernel exl3_moe_kernel_instances_pipe_i8w[] =
+ };
+ fp_exl3_moe_kernel exl3_moe_kernel_instances_pipe_half_i8w[] =
+ {
+-    nullptr, nullptr, exl3_moe_kernel_h3_n256_cb2_pipe_i8w()
++    nullptr, exl3_moe_kernel_h2_n256_cb2_pipe_i8w(), exl3_moe_kernel_h3_n256_cb2_pipe_i8w()
+ };
+ 
+ static bool rocm_is_gfx12(int device)
+diff --git a/exllamav3/exllamav3_ext/quant/exl3_moe_kernel.cuh b/exllamav3/exllamav3_ext/quant/exl3_moe_kernel.cuh
+index ad9b5146..edf538a5 100644
+--- a/exllamav3/exllamav3_ext/quant/exl3_moe_kernel.cuh
++++ b/exllamav3/exllamav3_ext/quant/exl3_moe_kernel.cuh
+@@ -466,24 +466,20 @@ void exl3_moe_kernel(EXL3_MOE_KERNEL_ARGS)
+                     float local_amax = 0.0f;
+                     for (int ch = 0; ch < warps_per_token; ++ch)
+                     {
+-                        had_hf_r_128_guad_inner
+-                        (
+-                            row_g + ch * 128,
+-                            row_u + ch * 128,
+-                            row_g + ch * 128,
+-                            exp_gate_svh + ch * 128,
+-                            exp_up_svh + ch * 128,
+-                            exp_down_suh + ch * 128,
+-                            0.088388347648f,
+-                            act_limit,
+-                            act_limit2,
+-                            act_function
+-                        );
+-                        half4 v = ((const half4*) (row_g + ch * 128))[lane];
+-                        local_amax = fmaxf(local_amax, fmaxf(
+-                            fmaxf(fabsf(__half2float(__low2half(v.x))), fabsf(__half2float(__high2half(v.x)))),
+-                            fmaxf(fabsf(__half2float(__low2half(v.y))), fabsf(__half2float(__high2half(v.y))))
+-                        ));
++                        const int off = ch * 128;
++                        half4 vg = {};
++                        half4 sg = {};
++                        half4 vu = ((const half4*) (row_u + off))[lane];
++                        half4 su = ((const half4*) (exp_up_svh + off))[lane];
++                        if (gated)
++                        {
++                            vg = ((const half4*) (row_g + off))[lane];
++                            sg = ((const half4*) (exp_gate_svh + off))[lane];
++                        }
++                        half4 sd = ((const half4*) (exp_down_suh + off))[lane];
++                        half4 v = had_h_r_128_guad_vals(vg, vu, sg, su, sd, 0.088388347648f, act_limit, act_limit2, act_function);
++                        ((half4*) (row_g + off))[lane] = v;
++                        local_amax = fmaxf(local_amax, moe_rows::amax4(v));
+                     }
+                     moe_pipe_i8::quantize_row_inplace_wave(row_g, intermediate_dim, local_amax, lane);
+                 }
+diff --git a/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_pipe_instances_rdna.cuh b/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_pipe_instances_rdna.cuh
+index 9b1553dd..6ae2c453 100644
+--- a/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_pipe_instances_rdna.cuh
++++ b/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_pipe_instances_rdna.cuh
+@@ -46,6 +46,7 @@ EXL3_MOE_DECLARE_PIPE_I8_GETTERS(5);
+ // INT8 instances with 128-row tiles for jobs past 96 rows (exl3_moe_kernel WIDE), at the rates MoE experts use most
+ fp_exl3_moe_kernel exl3_moe_kernel_k3_n256_cb2_pipe_i8w();
+ fp_exl3_moe_kernel exl3_moe_kernel_k4_n256_cb2_pipe_i8w();
++fp_exl3_moe_kernel exl3_moe_kernel_h2_n256_cb2_pipe_i8w();
+ fp_exl3_moe_kernel exl3_moe_kernel_h3_n256_cb2_pipe_i8w();
+ 
+ #undef EXL3_MOE_DECLARE_PIPE_I8_GETTERS
+diff --git a/exllamav3/model/moe_cpu_host.py b/exllamav3/model/moe_cpu_host.py
+index f6cdf002..bf0e79f0 100644
+--- a/exllamav3/model/moe_cpu_host.py
++++ b/exllamav3/model/moe_cpu_host.py
+@@ -7,7 +7,7 @@ import numpy as np
+ import torch
+ 
+ from ..ext import exllamav3_ext as ext
+-from ..util.backend import MOE_MEMOPS, moe_fused_groups
++from ..util.backend import MOE_MEMOPS, MOE_MTILE, ROCM, moe_fused_groups
+ from ..util.device_copy import host_to_device
+ from ..util.misc import Cleanupper, install_parent_death_signal
+ from ..util.shm import check_shm_capacity
+@@ -119,7 +119,6 @@ class MoeCpuTuning:
+             "EXL3_MOE_CPU_THREADS",
+             default_worker_threads(n_phys, self.host_cores) if n_phys and self.host_cores > 0
+             else max(1, (os.cpu_count() or 2) // 2)))
+-        self.num_wslots = min(int(os.environ.get("EXL3_MOE_CPU_WSLOTS", 2)), MOE_MAX_WSLOTS)
+         self.wslot_size = int(os.environ.get("EXL3_MOE_CPU_WSLOT_MB", 32)) * 1024 * 1024
+         self.stage_threads = int(os.environ.get("EXL3_MOE_CPU_STAGE_THREADS", 4))
+         # madvise(MADV_HUGEPAGE) on the expert-weight arena chunks: with defrag=madvise (the
+@@ -148,6 +147,15 @@ class MoeCpuTuning:
+         self.stream_min_rows = int(os.environ.get("EXL3_MOE_STREAM_MIN_ROWS", 32))
+         self.batch_experts = max(1, min(
+             int(os.environ.get("EXL3_MOE_STREAM_BATCH_EXPERTS", 24)), MOE_JOB_MAX_EXPERTS))
++        # On ROCm, split heavy streamed experts (> stream_fused_t rows) into balanced fused jobs so all
++        # streamed experts run on the RDNA pipelined INT8/FP16 WMMA kernel instead of falling back to
++        # reconstruct + hgemm_batched. Combined with stream_raw_banded (tagged ptr|1 reads), this skips
++        # moe_unswizzle_trellis and native_slots completely.
++        self.stream_fused_all = os.environ.get("EXL3_MOE_STREAM_FUSED_ALL", "1" if ROCM else "0") != "0"
++        self.stream_raw_banded = os.environ.get("EXL3_MOE_STREAM_RAW_BANDED", "1" if ROCM else "0") != "0" and \
++            getattr(ext, "HAS_MOE_BANDED_ORDER", False)
++        default_wslots = 4 if (ROCM and self.stream_fused_all and self.stream_raw_banded) else 2
++        self.num_wslots = min(int(os.environ.get("EXL3_MOE_CPU_WSLOTS", default_wslots)), MOE_MAX_WSLOTS)
+ 
+         # --- pinned expert arena (experimental, opt-in) ---
+         # EXL3_MOE_PINNED_ARENA=1: the worker's expert arena is memfd-backed and shared with the
+@@ -172,8 +180,8 @@ class MoeCpuTuning:
+         # per-expert loop
+         self.stream_batch_recon = os.environ.get("EXL3_MOE_STREAM_BATCH_RECON", "1") != "0"
+         # Fused-tier row tiles (32 / 64-row kernel instances per expert range), as EXL3_MOE_MTILE
+-        # on the GPU side
+-        self.mtile = os.environ.get("EXL3_MOE_MTILE", "1") != "0"
++        # on the GPU side (default off on ROCm where the RDNA kernel picks row tiles per expert)
++        self.mtile = MOE_MTILE
+ 
+         # CPU kernel tier selection policy (EXL3_MOE_CPU_TIER):
+         #   auto (default): sub-1s mini-benchmark of all hardware-supported SIMD tiers on worker
+@@ -2038,7 +2046,7 @@ class MoeCpuHost:
+             lay = spec["stream_layout"] = (tuple(lay), any(g or p for g, p in lay))
+         return lay
+ 
+-    def _device_buffers(self, device, spec = None):
++    def _device_buffers(self, device, spec = None, need_native = True):
+         """The persistent device-side buffers of the streamed-prefill path (VRAM weight ring,
+         native-order ring for restored experts, reconstruct scratch, fused-tier buffers, batched
+         tier statics), created on first request per device. The autosplit loader requests them
+@@ -2060,12 +2068,12 @@ class MoeCpuHost:
+                 recon = {},
+             )
+             self._dev_bufs[key] = d
+-        if spec is not None and d["native_slots"] is None and self._stream_layout(spec)[1]:
++        if need_native and spec is not None and d["native_slots"] is None and self._stream_layout(spec)[1]:
+             d["native_slots"] = self._ring_slots(d, self.num_wslots) or \
+                 [torch.empty(self.wslot_size // 2, dtype = torch.int16, device = device) for _ in range(self.num_wslots)]
+         # Reconstruct scratch sized for the largest projection registered so far; grows if a
+         # later layer is larger
+-        if mx and (d["w_scratch"] is None or d["w_scratch"].numel() < mx):
++        if need_native and mx and (d["w_scratch"] is None or d["w_scratch"].numel() < mx):
+             d["w_scratch"] = torch.empty(mx, dtype = torch.half, device = device)
+         return d
+ 
+@@ -2231,7 +2239,8 @@ class MoeCpuHost:
+ 
+     def wait_demotions(self, stream, device):
+         """Order `stream` behind the demotions still writing worker slots"""
+-        P = self._promo.get(torch.device(device).index or 0)
++        promo = getattr(self, "_promo", None)
++        P = promo.get(torch.device(device).index or 0) if promo else None
+         ev = P.get("demoted") if P is not None else None
+         if ev is not None:
+             if ev.query():
+@@ -2385,12 +2394,21 @@ class MoeCpuHost:
+             ext.cuda_memcpy_async(dst_ptr, src_ptr, run_len * exp_b, 1)
+             bi += run_len
+ 
+-    def _order_streamed_experts(self, streamed, counts_h, fused_t):
+-        """Group streamed experts by execution tier (heavy recon, mid m_tile=64, small)
+-        while preserving ascending worker-slot order inside each tier so physically
+-        adjacent experts in the arena still coalesce into larger H2D DMAs."""
++    def _order_streamed_experts(self, streamed, counts_h, fused_t, fused_all = False):
++        """Group streamed experts by execution tier while preserving ascending worker-slot order
++        inside each tier so physically adjacent experts in the arena still coalesce into larger
++        H2D DMAs."""
+         if not fused_t:
+             return sorted(streamed)
++        if ROCM and fused_all:
++            # Separate INT8-eligible experts from FP16-small experts so each batch hits one kernel
++            # launch, with heavy batches first so copy_stream stays ahead before light batches run
++            i8_min = int(os.environ.get("EXL3_ROCM_MOE_INT8_MIN_ROWS", "49"))
++            heavy = [e for e in streamed if counts_h[e] >= i8_min]
++            light = [e for e in streamed if counts_h[e] < i8_min]
++            heavy.sort()
++            light.sort()
++            return heavy + light
+         heavy = []
+         mid64 = []
+         small = []
+@@ -2657,6 +2675,15 @@ class MoeCpuHost:
+             and not any(aux.get(b) is not None for b in ("bias_g", "bias_u", "bias_d"))
+         ) else 0
+ 
++    def _stream_fused_all_raw(self, layer_idx, spec, aux, h):
++        """Return (fused_all, raw_banded): fused_all splits >fused_t experts into balanced fused jobs;
++        raw_banded skips moe_unswizzle_trellis and passes ptr|1 directly to the RDNA pipelined kernel."""
++        fused_t = self._stream_fused_t(spec, aux, h)
++        if not fused_t or not getattr(TUNING, "stream_fused_all", False):
++            return False, False
++        raw_banded = bool(getattr(TUNING, "stream_raw_banded", False) and moe_stream_ahead.raw_order(self, layer_idx))
++        return True, raw_banded
++
+     def _stream_recon_layer(self, st, layer_idx, spec, aux, device):
+         """Batched reconstruct tier state for a streamed layer, built once per (device,
+         layer); None when disabled or the experts carry biases (a batched add would be needed)"""
+@@ -2711,13 +2738,16 @@ class MoeCpuHost:
+         # Streamed path: padded fp32 output, the tail's compressed output, the input copy with
+         # its zero row, and the sorted assignment lists
+         fixed += (rows + 1) * h * 4 + rows * h * 4 + (rows + 1) * hi * 2 + A * 32
++        fused_all, raw_banded = self._stream_fused_all_raw(layer_idx, spec, aux, h)
+         with torch.cuda.device(device):
+-            bufs = self._device_buffers(device, spec)
++            bufs = self._device_buffers(device, spec, need_native = not raw_banded)
+             if self._stream_fused_t(spec, aux, h):
+                 self._stream_fused_bufs(bufs, spec, device)
+-            recon = self._stream_recon_layer(bufs, layer_idx, spec, aux, device)
++            recon = None if fused_all else self._stream_recon_layer(bufs, layer_idx, spec, aux, device)
+             if moe_stream_ahead.ENABLED and rows >= moe_stream_ahead.MIN_ROWS:
+                 self._ahead_ring(device, layer_idx)
++        if fused_all:
++            return fixed, 0
+         dq_sub = int(os.environ.get("EXL3_PREFILL_SUB_CHUNK", "4096"))
+         r = min(rows, A)
+         if dq_sub > 0:
+@@ -2734,13 +2764,54 @@ class MoeCpuHost:
+         E = spec["num_experts"]
+         topk = selected_experts.shape[1]
+ 
+-        # Group assignments by expert once on compute stream (sync-free)
+-        order = torch.argsort(flat)
+-        token_sorted = torch.div(order, topk, rounding_mode = "floor")
+-        weight_sorted = routing_weights.reshape(-1).index_select(0, order)
+-        offs = [neg]
+-        for c in counts_h:
+-            offs.append(offs[-1] + c)
++        aux = self.aux[layer_idx]
++        pd = spec["proj_dims"]
++        gb, ub, db = spec["proj_bytes"]
++        exp_b = spec["expert_bytes"]
++        per_slot = min(self.wslot_size // exp_b, self.batch_experts)
++        gated = pd.get("g") is not None
++        abort = self.gpu_base_ptr + 128
++        blocks = self.layer_blocks[layer_idx] if self.pinned else None
++        pinned_chunks = self.arena_registered
++        layout, restore = self._stream_layout(spec)
++
++        fused_t = self._stream_fused_t(spec, aux, h)
++        fused_all, raw_banded = self._stream_fused_all_raw(layer_idx, spec, aux, h)
++        if raw_banded:
++            restore = False
++        ordered_streamed = self._order_streamed_experts(streamed, counts_h, fused_t, fused_all = fused_all)
++        batches = [ordered_streamed[i0 : i0 + per_slot]
++                   for i0 in range(0, len(ordered_streamed), per_slot)]
++
++        # Group assignments by expert once on compute stream (sync-free). When using the ROCm
++        # fused-all path, sort directly into `ordered_streamed` batch order via a tiny (E+1) rank
++        # table so every batch's (token_sorted, weight_sorted) span is already contiguous and
++        # finish_prefill needs zero torch.cat launches.
++        batch_row_spans = None
++        if fused_t and fused_all and ROCM and not TUNING.mtile:
++            if shifted is None:
++                shifted = flat + 1
++            rank_h = np.full(E + 1, len(ordered_streamed), dtype = np.int32)
++            for idx_r, e in enumerate(ordered_streamed):
++                rank_h[e + 1] = idx_r
++            rank_d = host_to_device(torch.from_numpy(rank_h), y.device)
++            order = torch.argsort(rank_d.index_select(0, shifted))
++            token_sorted = torch.div(order, topk, rounding_mode = "floor")
++            weight_sorted = routing_weights.reshape(-1).index_select(0, order)
++            offs = None
++            batch_row_spans = []
++            cur_r = 0
++            for b in batches:
++                n_r = sum(counts_h[e] for e in b)
++                batch_row_spans.append((cur_r, cur_r + n_r))
++                cur_r += n_r
++        else:
++            order = torch.argsort(flat)
++            token_sorted = torch.div(order, topk, rounding_mode = "floor")
++            weight_sorted = routing_weights.reshape(-1).index_select(0, order)
++            offs = [neg]
++            for c in counts_h:
++                offs.append(offs[-1] + c)
+ 
+         # CPU tail: skip the entire mask + nonzero() stream sync when host already knows
+         # every CPU assignment was promoted to the streamed GPU path (common at chunk=4096)
+@@ -2766,21 +2837,9 @@ class MoeCpuHost:
+                     routing_weights.index_select(0, tidx), spec, out_t, h)
+ 
+         try:
+-            aux = self.aux[layer_idx]
+-            pd = spec["proj_dims"]
+-            gb, ub, db = spec["proj_bytes"]
+-            exp_b = spec["expert_bytes"]
+-            per_slot = min(self.wslot_size // exp_b, self.batch_experts)
+-            gated = pd.get("g") is not None
+-            abort = self.gpu_base_ptr + 128
+-            blocks = self.layer_blocks[layer_idx] if self.pinned else None
+-            pinned_chunks = self.arena_registered
+-            layout, restore = self._stream_layout(spec)
+-
+-            fused_t = self._stream_fused_t(spec, aux, h)
+-            ordered_streamed = self._order_streamed_experts(streamed, counts_h, fused_t)
+-            batches = [ordered_streamed[i0 : i0 + per_slot]
+-                       for i0 in range(0, len(ordered_streamed), per_slot)]
++            # Wait for any in-flight demotions into the arena before reading from it on copy_stream
++            if blocks is not None:
++                self.wait_demotions(st["copy_stream"], y.device)
+ 
+             # Prefetch up to `num_wslots` initial batches onto copy_stream immediately so H2D DMA
+             # overlaps the caller's GPU-resident expert compute
+@@ -2795,10 +2854,12 @@ class MoeCpuHost:
+             return dict(
+                 layer_idx = layer_idx, y = y, spec = spec, st = st, counts_h = counts_h,
+                 token_sorted = token_sorted, weight_sorted = weight_sorted, offs = offs,
++                batch_row_spans = batch_row_spans,
+                 tail_jobs = tail_jobs, tidx = tidx, out_t = out_t, tail_ho = tail_ho,
+                 aux = aux, pd = pd, gb = gb, ub = ub, db = db, exp_b = exp_b,
+                 gated = gated, abort = abort, blocks = blocks, pinned_chunks = pinned_chunks,
+                 layout = layout, restore = restore, fused_t = fused_t,
++                fused_all = fused_all, raw_banded = raw_banded,
+                 batches = batches, prefetched_ws = prefetched_ws, next_enqueue = n_prefetch,
+             )
+         except Exception:
+@@ -2822,6 +2883,7 @@ class MoeCpuHost:
+         token_sorted = state["token_sorted"]
+         weight_sorted = state["weight_sorted"]
+         offs = state["offs"]
++        batch_row_spans = state.get("batch_row_spans")
+         tail_jobs = state["tail_jobs"]
+         tidx = state["tidx"]
+         out_t = state["out_t"]
+@@ -2837,6 +2899,8 @@ class MoeCpuHost:
+         layout = state["layout"]
+         restore = state["restore"]
+         fused_t = state["fused_t"]
++        fused_all = state.get("fused_all", False)
++        raw_banded = state.get("raw_banded", False)
+         batches = state["batches"]
+         ws_queue = state["prefetched_ws"]
+         next_enq = state["next_enqueue"]
+@@ -2854,64 +2918,115 @@ class MoeCpuHost:
+                 ):
+                     out_ext = torch.zeros((rows + 1, h), dtype = torch.float, device = y.device)
+                 out = out_ext[:rows]
+-                recon = self._stream_recon_layer(st, layer_idx, spec, aux, y.device)
++                recon = None if fused_all else self._stream_recon_layer(st, layer_idx, spec, aux, y.device)
+                 recon_ctx = None
+                 fbufs = None
+-                if fused_t and any(counts_h[e] <= fused_t for b in batches for e in b):
++                if fused_t and (fused_all or any(counts_h[e] <= fused_t for b in batches for e in b)):
+                     fbufs = self._stream_fused_bufs(st, spec, y.device)
++                i8_en = ROCM and os.environ.get("EXL3_ROCM_MOE_INT8", "1")[:1] != "0"
++                i8_min = int(os.environ.get("EXL3_ROCM_MOE_INT8_MIN_ROWS", "49")) if i8_en else (fused_t + 1)
++                tag = 1 if raw_banded else 0
++                Ku, Kd = pd["u"][2], pd["d"][2]
++                Kg = pd["g"][2] if gated else Ku
++                weight_sorted_h = weight_sorted.half() if weight_sorted.dtype != torch.half else weight_sorted
++
++                # Pre-pack pointer tables, job counts and largest-first order across ALL batches in
++                # one host->device transfer per layer (eliminates ~30 pinned allocs + H2D copies/layer)
++                batch_plans = None
++                if fused_t and fused_all and ROCM and not TUNING.mtile and batches:
++                    all_tbl_cols = []
++                    all_ec = []
++                    all_ord = []
++                    batch_meta = []
++                    vslot_ptrs = [(st["native_slots"][ws] if restore else st["vram_slots"][ws]).data_ptr()
++                                  for ws in range(self.num_wslots)]
++                    # Pre-extract aux data_ptrs once for streamed experts in this layer
++                    su_g_l = aux["suh_g"] if gated else aux["suh_u"]
++                    sv_g_l = aux["svh_g"] if gated else aux["svh_u"]
++                    su_u_l, sv_u_l = aux["suh_u"], aux["svh_u"]
++                    su_d_l, sv_d_l = aux["suh_d"], aux["svh_d"]
++                    ws0 = ws_queue[0]
++                    for bidx, batch in enumerate(batches):
++                        ws_b = ws_queue[bidx] if bidx < len(ws_queue) else ((ws0 + bidx) % self.num_wslots)
++                        base = vslot_ptrs[ws_b]
++                        tbl_off = len(all_ec)
++                        j_cnts = []
++                        t0, t1, t2, t3, t4, t5, t6, t7, t8 = [], [], [], [], [], [], [], [], []
++                        for bi, e in enumerate(batch):
++                            c = counts_h[e]
++                            bb = bi * exp_b
++                            if c > fused_t:
++                                # Fill full fused_t (256 = 2x128) sub-jobs first so 128-row INT8 M-tiles
++                                # stay full and only the tail job carries the remainder
++                                rem = c
++                                sub_counts = []
++                                while rem > fused_t:
++                                    sub_counts.append(fused_t)
++                                    rem -= fused_t
++                                sub_counts.append(rem)
++                            else:
++                                sub_counts = [c]
++                            pu = (base + bb + gb) | tag
++                            pd_ptr = (base + bb + gb + ub) | tag
++                            pg = ((base + bb) | tag) if gated else pu
++                            sug, svg = su_g_l[e].data_ptr(), sv_g_l[e].data_ptr()
++                            suu, svu = su_u_l[e].data_ptr(), sv_u_l[e].data_ptr()
++                            sud, svd = su_d_l[e].data_ptr(), sv_d_l[e].data_ptr()
++                            for sc in sub_counts:
++                                t0.append(pg); t1.append(sug); t2.append(svg)
++                                t3.append(pu); t4.append(suu); t5.append(svu)
++                                t6.append(pd_ptr); t7.append(sud); t8.append(svd)
++                                j_cnts.append(sc)
++                        J = len(j_cnts)
++                        all_tbl_cols.append((t0, t1, t2, t3, t4, t5, t6, t7, t8, j_cnts))
++                        all_ec.extend(j_cnts)
++                        all_ec.append(0)
++                        hi_idx = [j for j, c in enumerate(j_cnts) if i8_min <= c <= fused_t]
++                        lo_cnt = J - len(hi_idx)
++                        ord_off = len(all_ord)
++                        if len(hi_idx) > 1:
++                            hi_idx.sort(key = lambda j: -j_cnts[j])
++                            all_ord.extend(hi_idx)
++                        batch_meta.append((tbl_off, J, len(hi_idx), lo_cnt, ord_off, len(all_ord) - ord_off))
++                    total_cols = len(all_ec)
++                    packed_h = np.empty((10, total_cols), dtype = np.int64)
++                    col = 0
++                    for t0, t1, t2, t3, t4, t5, t6, t7, t8, j_cnts in all_tbl_cols:
++                        J = len(j_cnts)
++                        packed_h[0, col : col + J] = t0
++                        packed_h[1, col : col + J] = t1
++                        packed_h[2, col : col + J] = t2
++                        packed_h[3, col : col + J] = t3
++                        packed_h[4, col : col + J] = t4
++                        packed_h[5, col : col + J] = t5
++                        packed_h[6, col : col + J] = t6
++                        packed_h[7, col : col + J] = t7
++                        packed_h[8, col : col + J] = t8
++                        packed_h[9, col : col + J] = j_cnts
++                        packed_h[9, col + J] = 0
++                        col += J + 1
++                    packed_all_d = host_to_device(torch.from_numpy(packed_h), y.device)
++                    ord_all_d = host_to_device(torch.tensor(all_ord, dtype = torch.int32), y.device) if all_ord else None
++                    batch_plans = (packed_all_d, ord_all_d, batch_meta)
+ 
+                 for bidx, batch in enumerate(batches):
+                     ws = ws_queue[bidx]
+                     torch.cuda.current_stream().wait_event(st["wready_ev"][ws])
+                     try:
+-                        vslot = st["native_slots"][ws] if restore else st["vram_slots"][ws]
+-                        per_e = [(bi, e, token_sorted[offs[e] : offs[e] + counts_h[e]],
+-                                  weight_sorted[offs[e] : offs[e] + counts_h[e]])
+-                                 for bi, e in enumerate(batch)]
+-
+-                        n_fused = sum(1 for _, e, _, _ in per_e if counts_h[e] <= fused_t) if fused_t else 0
+-                        if TUNING.stream_debug:
+-                            print(f" --   batch L{layer_idx} ws{ws}: {len(batch)} experts, fused_t {fused_t}, "
+-                                  f"n_fused {n_fused}, counts {[counts_h[e] for e in batch]}")
+-                        if n_fused:
+-                            base = vslot.data_ptr()
+-                            tbl = [[] for _ in range(9)]
+-                            for bi, e, _, _ in per_e:
+-                                bb = bi * exp_b
+-                                if gated:
+-                                    tbl[0].append(base + bb)
+-                                    tbl[1].append(aux["suh_g"][e].data_ptr())
+-                                    tbl[2].append(aux["svh_g"][e].data_ptr())
+-                                tbl[3].append(base + bb + gb)
+-                                tbl[4].append(aux["suh_u"][e].data_ptr())
+-                                tbl[5].append(aux["svh_u"][e].data_ptr())
+-                                tbl[6].append(base + bb + gb + ub)
+-                                tbl[7].append(aux["suh_d"][e].data_ptr())
+-                                tbl[8].append(aux["svh_d"][e].data_ptr())
+-                            if not gated:
+-                                for i in (0, 1, 2):
+-                                    tbl[i] = tbl[i + 3]
+-                            tblt = host_to_device(torch.tensor(tbl, dtype = torch.int64), y.device)
+-                            batch_counts = [counts_h[e] for _, e, _, _ in per_e]
+-                            ec = host_to_device(torch.tensor(batch_counts + [0], dtype = torch.long), y.device)
+-                            tok = torch.cat([seg for _, _, seg, _ in per_e])
+-                            wts = torch.cat([wseg for _, _, _, wseg in per_e]).half()
+-                            Ku, Kd = pd["u"][2], pd["d"][2]
+-                            Kg = pd["g"][2] if gated else Ku
+-                            fc = [c for c in batch_counts if c <= fused_t]
+-                            t1 = sum(1 for c in fc if 16 < c <= 32)
+-                            t2 = sum(1 for c in fc if c > 32)
+-                            tiers = [(t2, 33, fused_t, 64), (t1, 17, 32, 32), (len(fc) - t1 - t2, 1, 16, 16)] \
+-                                if TUNING.mtile and (t1 or t2) else [(n_fused, 1, fused_t, 16)]
+-                            for n_act, lo, hi, mt in tiers:
+-                                if not n_act:
+-                                    continue
+-                                ord_t = None
+-                                if mt == 64 and n_act > 1:
+-                                    # Schedule heaviest experts first across SMs to avoid tail wave imbalance
+-                                    ord_idx = [bi for bi, c in enumerate(batch_counts) if lo <= c <= hi]
+-                                    ord_idx.sort(key = lambda bi: -batch_counts[bi])
+-                                    ord_t = host_to_device(torch.tensor(ord_idx, dtype = torch.int32), y.device)
++                        if batch_plans is not None:
++                            packed_all_d, ord_all_d, batch_meta = batch_plans
++                            tbl_off, J, n_hi, lo_cnt, ord_off, ord_len = batch_meta[bidx]
++                            tblt = packed_all_d[:9, tbl_off : tbl_off + J]
++                            ec = packed_all_d[9, tbl_off : tbl_off + J + 1]
++                            if batch_row_spans is not None:
++                                r0, r1 = batch_row_spans[bidx]
++                                tok = token_sorted[r0:r1]
++                                wts = weight_sorted_h[r0:r1]
++                            else:
++                                tok = torch.cat([token_sorted[offs[e] : offs[e] + counts_h[e]] for e in batch])
++                                wts = torch.cat([weight_sorted_h[offs[e] : offs[e] + counts_h[e]] for e in batch])
++                            if n_hi:
++                                ord_t = ord_all_d[ord_off : ord_off + ord_len] if ord_len else None
+                                 ext.exl3_moe(
+                                     y, out, ec, tok, wts,
+                                     fbufs[0], fbufs[1], fbufs[2], fbufs[3],
+@@ -2920,87 +3035,169 @@ class MoeCpuHost:
+                                     tblt[6], tblt[7], tblt[8],
+                                     False, True, False, True, False, True,
+                                     float(spec["act_limit"] or 0.0), float(spec["act_limit2"] or 0.0),
+-                                    n_act, None, None, lo, hi, mt, ord_t
++                                    n_hi, None, None, i8_min, fused_t, 16, ord_t
++                                )
++                            if lo_cnt:
++                                ext.exl3_moe(
++                                    y, out, ec, tok, wts,
++                                    fbufs[0], fbufs[1], fbufs[2], fbufs[3],
++                                    spec["activation"], Kg, Ku, Kd,
++                                    tblt[0], tblt[1], tblt[2], tblt[3], tblt[4], tblt[5],
++                                    tblt[6], tblt[7], tblt[8],
++                                    False, True, False, True, False, True,
++                                    float(spec["act_limit"] or 0.0), float(spec["act_limit2"] or 0.0),
++                                    lo_cnt, None, None, 1, min(i8_min - 1, fused_t), 16, None
+                                 )
+-
+-                        heavy = [(bi, e) for bi, e, _, _ in per_e if not (fused_t and counts_h[e] <= fused_t)]
+-                        if recon is not None:
+-                            row_cap = min(recon.max_rows, RECON_ROWS)
+-                            single = [(bi, e) for bi, e in heavy if counts_h[e] > row_cap]
+-                            heavy = [(bi, e) for bi, e in heavy if counts_h[e] <= row_cap]
+                         else:
+-                            single = heavy
+-                            heavy = []
+-                        if heavy:
+-                            if recon_ctx is None:
++                            vslot = st["native_slots"][ws] if restore else st["vram_slots"][ws]
++                            per_e = [(bi, e, token_sorted[offs[e] : offs[e] + counts_h[e]],
++                                      weight_sorted_h[offs[e] : offs[e] + counts_h[e]])
++                                     for bi, e in enumerate(batch)]
++
++                            n_fused = len(per_e) if (fused_t and fused_all) else \
++                                (sum(1 for _, e, _, _ in per_e if counts_h[e] <= fused_t) if fused_t else 0)
++                            if TUNING.stream_debug:
++                                print(f" --   batch L{layer_idx} ws{ws}: {len(batch)} experts, fused_t {fused_t}, "
++                                      f"n_fused {n_fused}, raw_banded {raw_banded}, counts {[counts_h[e] for e in batch]}")
++                            if n_fused:
++                                base = vslot.data_ptr()
++                                tbl = [[] for _ in range(9)]
++                                job_counts = []
++                                for bi, e, _, _ in per_e:
++                                    c = counts_h[e]
++                                    bb = bi * exp_b
++                                    if fused_all and c > fused_t:
++                                        k = (c + fused_t - 1) // fused_t
++                                        q, r = divmod(c, k)
++                                        sub_counts = [q + (1 if si < r else 0) for si in range(k)]
++                                    else:
++                                        sub_counts = [c]
++                                    pu = (base + bb + gb) | tag
++                                    pd_ptr = (base + bb + gb + ub) | tag
++                                    pg = ((base + bb) | tag) if gated else pu
++                                    su_g = aux["suh_g"][e].data_ptr() if gated else aux["suh_u"][e].data_ptr()
++                                    sv_g = aux["svh_g"][e].data_ptr() if gated else aux["svh_u"][e].data_ptr()
++                                    su_u = aux["suh_u"][e].data_ptr()
++                                    sv_u = aux["svh_u"][e].data_ptr()
++                                    su_d = aux["suh_d"][e].data_ptr()
++                                    sv_d = aux["svh_d"][e].data_ptr()
++                                    for sc in sub_counts:
++                                        tbl[0].append(pg); tbl[1].append(su_g); tbl[2].append(sv_g)
++                                        tbl[3].append(pu); tbl[4].append(su_u); tbl[5].append(sv_u)
++                                        tbl[6].append(pd_ptr); tbl[7].append(su_d); tbl[8].append(sv_d)
++                                        job_counts.append(sc)
++                                J = len(job_counts)
++                                packed_h = np.empty((10, J + 1), dtype = np.int64)
++                                for ri in range(9):
++                                    packed_h[ri, :J] = tbl[ri]
++                                packed_h[9, :J] = job_counts
++                                packed_h[9, J] = 0
++                                packed_d = host_to_device(torch.from_numpy(packed_h), y.device)
++                                tblt = packed_d[:9, :J]
++                                ec = packed_d[9]
++                                tok = torch.cat([seg for _, _, seg, _ in per_e])
++                                wts = torch.cat([wseg for _, _, _, wseg in per_e])
++                                fc = [c for c in job_counts if c <= fused_t]
++                                t1 = sum(1 for c in fc if 16 < c <= 32)
++                                t2 = sum(1 for c in fc if c > 32)
++                                tiers = [(t2, 33, fused_t, 64), (t1, 17, 32, 32), (len(fc) - t1 - t2, 1, 16, 16)] \
++                                    if TUNING.mtile and (t1 or t2) else [(len(fc), 1, fused_t, 16)]
++                                for n_act, lo, hi, mt in tiers:
++                                    if not n_act:
++                                        continue
++                                    ord_t = None
++                                    if mt == 64 and n_act > 1:
++                                        ord_idx = [bi for bi, c in enumerate(job_counts) if lo <= c <= hi]
++                                        ord_idx.sort(key = lambda bi: -job_counts[bi])
++                                        ord_t = host_to_device(torch.tensor(ord_idx, dtype = torch.int32), y.device)
++                                    ext.exl3_moe(
++                                        y, out, ec, tok, wts,
++                                        fbufs[0], fbufs[1], fbufs[2], fbufs[3],
++                                        spec["activation"], Kg, Ku, Kd,
++                                        tblt[0], tblt[1], tblt[2], tblt[3], tblt[4], tblt[5],
++                                        tblt[6], tblt[7], tblt[8],
++                                        False, True, False, True, False, True,
++                                        float(spec["act_limit"] or 0.0), float(spec["act_limit2"] or 0.0),
++                                        n_act, None, None, lo, hi, mt, ord_t
++                                    )
++
++                            heavy = [] if (fused_t and fused_all) else \
++                                [(bi, e) for bi, e, _, _ in per_e if not (fused_t and counts_h[e] <= fused_t)]
++                            if recon is not None:
++                                row_cap = min(recon.max_rows, RECON_ROWS)
++                                single = [(bi, e) for bi, e in heavy if counts_h[e] > row_cap]
++                                heavy = [(bi, e) for bi, e in heavy if counts_h[e] <= row_cap]
++                            else:
++                                single = heavy
++                                heavy = []
++                            if heavy:
++                                if recon_ctx is None:
++                                    hi = spec["hi"]
++                                    y_in = y if y.shape[1] == hi else torch.nn.functional.pad(y, (0, hi - y.shape[1]))
++                                    recon_ctx = (
++                                        y_in if y_in.is_contiguous() else y_in.contiguous(),
++                                        torch.cat([token_sorted, torch.full((1,), rows, dtype = token_sorted.dtype,
++                                                                            device = y.device)]),
++                                        torch.cat([weight_sorted_h, torch.zeros((1,), dtype = torch.half,
++                                                                                device = y.device)]),
++                                    )
++                                y_ext, tok_ext, w_ext = recon_ctx
++                                base = vslot.data_ptr()
++                                slot_of = {e: bi for bi, e in heavy}
++                                for grp in recon.plan([e for _, e in heavy], lambda e: counts_h[e]):
++                                    bb = [base + slot_of[e] * exp_b for e in grp]
++                                    recon.run_group(
++                                        y_ext, out_ext, tok_ext, w_ext,
++                                        grp, [offs[e] for e in grp], [counts_h[e] for e in grp],
++                                        ptrs = (bb if gated else None, [b + gb for b in bb], [b + gb + ub for b in bb]))
++                                heavy = []
++                            single_ids = {e for _, e in single} if recon is not None else None
++                            dq_sub = int(os.environ.get("EXL3_PREFILL_SUB_CHUNK", "4096"))
++                            for bi, e, idx, wseg in ([] if (fused_t and fused_all) else per_e):
++                                if fused_t and counts_h[e] <= fused_t:
++                                    continue
++                                if single_ids is not None and e not in single_ids:
++                                    continue
++                                boff = (bi * exp_b) // 2
+                                 hi = spec["hi"]
+-                                y_in = y if y.shape[1] == hi else torch.nn.functional.pad(y, (0, hi - y.shape[1]))
+-                                # exl3_moe_rows only indexes valid [0, rows) rows (zeros padded rows itself),
+-                                # so y_in needs no sentinel row copy
+-                                recon_ctx = (
+-                                    y_in if y_in.is_contiguous() else y_in.contiguous(),
+-                                    torch.cat([token_sorted, torch.full((1,), rows, dtype = token_sorted.dtype,
+-                                                                        device = y.device)]),
+-                                    torch.cat([weight_sorted.half(), torch.zeros((1,), dtype = torch.half,
+-                                                                                 device = y.device)]),
+-                                )
+-                            y_ext, tok_ext, w_ext = recon_ctx
+-                            base = vslot.data_ptr()
+-                            slot_of = {e: bi for bi, e in heavy}
+-                            for grp in recon.plan([e for _, e in heavy], lambda e: counts_h[e]):
+-                                bb = [base + slot_of[e] * exp_b for e in grp]
+-                                recon.run_group(
+-                                    y_ext, out_ext, tok_ext, w_ext,
+-                                    grp, [offs[e] for e in grp], [counts_h[e] for e in grp],
+-                                    ptrs = (bb if gated else None, [b + gb for b in bb], [b + gb + ub for b in bb]))
+-                            heavy = []
+-                        single_ids = {e for _, e in single} if recon is not None else None
+-                        dq_sub = int(os.environ.get("EXL3_PREFILL_SUB_CHUNK", "4096"))
+-                        for bi, e, idx, wseg in per_e:
+-                            if fused_t and counts_h[e] <= fused_t:
+-                                continue
+-                            if single_ids is not None and e not in single_ids:
+-                                continue
+-                            boff = (bi * exp_b) // 2
+-                            hi = spec["hi"]
+-                            def tview(off_b, dims):
+-                                k, n, K = dims
+-                                numel = (k // 16) * (n // 16) * int(16 * K)
+-                                return vslot[boff + off_b // 2 : boff + off_b // 2 + numel] \
+-                                    .view(k // 16, n // 16, int(16 * K))
+-                            idt = torch.float if spec.get("interm_fp32") else torch.half
+-                            n_e = idx.shape[0]
+-                            step = dq_sub if (dq_sub > 0 and n_e > dq_sub) else n_e
+-                            for r0 in range(0, n_e, step):
+-                                r1 = min(r0 + step, n_e)
+-                                idx_s = idx[r0:r1]
+-                                xg = y.index_select(0, idx_s)
+-                                if xg.shape[1] != hi:
+-                                    xg = torch.nn.functional.pad(xg, (0, hi - xg.shape[1]))
+-                                we = wseg[r0:r1].float().unsqueeze(1)
+-                                if gated:
+-                                    gy = self._dq_linear(xg, tview(0, pd["g"]), pd["g"],
+-                                                         aux["suh_g"][e], aux["svh_g"][e],
+-                                                         aux["bias_g"][e] if aux.get("bias_g") else None,
++                                def tview(off_b, dims):
++                                    k, n, K = dims
++                                    numel = (k // 16) * (n // 16) * int(16 * K)
++                                    return vslot[boff + off_b // 2 : boff + off_b // 2 + numel] \
++                                        .view(k // 16, n // 16, int(16 * K))
++                                idt = torch.float if spec.get("interm_fp32") else torch.half
++                                n_e = idx.shape[0]
++                                step = dq_sub if (dq_sub > 0 and n_e > dq_sub) else n_e
++                                for r0 in range(0, n_e, step):
++                                    r1 = min(r0 + step, n_e)
++                                    idx_s = idx[r0:r1]
++                                    xg = y.index_select(0, idx_s)
++                                    if xg.shape[1] != hi:
++                                        xg = torch.nn.functional.pad(xg, (0, hi - xg.shape[1]))
++                                    we = wseg[r0:r1].float().unsqueeze(1)
++                                    if gated:
++                                        gy = self._dq_linear(xg, tview(0, pd["g"]), pd["g"],
++                                                             aux["suh_g"][e], aux["svh_g"][e],
++                                                             aux["bias_g"][e] if aux.get("bias_g") else None,
++                                                             st["w_scratch"], out_dtype = idt)
++                                    uy = self._dq_linear(xg, tview(gb, pd["u"]), pd["u"],
++                                                         aux["suh_u"][e], aux["svh_u"][e],
++                                                         aux["bias_u"][e] if aux.get("bias_u") else None,
+                                                          st["w_scratch"], out_dtype = idt)
+-                                uy = self._dq_linear(xg, tview(gb, pd["u"]), pd["u"],
+-                                                     aux["suh_u"][e], aux["svh_u"][e],
+-                                                     aux["bias_u"][e] if aux.get("bias_u") else None,
+-                                                     st["w_scratch"], out_dtype = idt)
+-                                del xg
+-                                a = self._act(spec, gy if gated else None, uy) if gated else self._act(spec, None, uy)
+-                                if gated:
+-                                    del gy
+-                                del uy
+-                                dy = self._dq_linear(a, tview(gb + ub, pd["d"]), pd["d"],
+-                                                     aux["suh_d"][e], aux["svh_d"][e],
+-                                                     aux["bias_d"][e] if aux.get("bias_d") else None,
+-                                                     st["w_scratch"], out_dtype = torch.float)
+-                                del a
+-                                dy_h = dy[:, :h]
+-                                dy_h.mul_(we)
+-                                out.index_add_(0, idx_s, dy_h)
+-                                del dy, dy_h
++                                    del xg
++                                    a = self._act(spec, gy if gated else None, uy) if gated else self._act(spec, None, uy)
++                                    if gated:
++                                        del gy
++                                    del uy
++                                    dy = self._dq_linear(a, tview(gb + ub, pd["d"]), pd["d"],
++                                                         aux["suh_d"][e], aux["svh_d"][e],
++                                                         aux["bias_d"][e] if aux.get("bias_d") else None,
++                                                         st["w_scratch"], out_dtype = torch.float)
++                                    del a
++                                    dy_h = dy[:, :h]
++                                    dy_h.mul_(we)
++                                    out.index_add_(0, idx_s, dy_h)
++                                    del dy, dy_h
+                     finally:
+                         try:
+                             st["wconsumed_ev"][ws].record(torch.cuda.current_stream())
+diff --git a/exllamav3/modules/block_sparse_mlp.py b/exllamav3/modules/block_sparse_mlp.py
+index fde53015..852b6b47 100644
+--- a/exllamav3/modules/block_sparse_mlp.py
++++ b/exllamav3/modules/block_sparse_mlp.py
+@@ -68,8 +68,12 @@ def _index_accum(dst: torch.Tensor, idx: torch.Tensor, src: torch.Tensor):
+         dst.index_add_(0, idx, src)
+ 
+ # Shortcut-MoE early CPU issue (see BlockSparseMLP.can_issue_early); EXL3_MOE_EARLY_ISSUE=0 restores
+-# issuing the CPU split job from inside forward(), after the block's mixer, for A/B testing
++# issuing the CPU split job from inside forward(), after the block's mixer, for A/B testing.
++# EXL3_MOE_EARLY_PREFILL=1 (off by default) also issues streamed-prefill DMA before the mixer so H2D
++# transfers overlap GDN / Attention on Shortcut-MoE architectures (NemoChonk).
+ _early_issue = os.environ.get("EXL3_MOE_EARLY_ISSUE", "1") != "0"
++_early_prefill = os.environ.get("EXL3_MOE_EARLY_PREFILL", "0") != "0"
++_resident_fused_all = ROCM and os.environ.get("EXL3_MOE_RESIDENT_FUSED_ALL", "1") != "0"
+ 
+ @dataclass
+ class FusedBuffers:
+@@ -1419,7 +1423,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+             _early_issue and self.alt_residual_channel and self.cpu_split_first is not None and
+             not self.cpu_offload and self.routing_gate is not None and self.routing_device is None and
+             self.routed_pre_norm is None and getattr(self, "cpu_host", None) is not None and
+-            rows < self.cpu_host.stream_min_rows
++            (rows < self.cpu_host.stream_min_rows or (_early_prefill and not moe_prefill_ahead.eligible(self, rows, params)))
+         ):
+             return False
+         if (
+@@ -1750,6 +1754,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+                 groups = []
+                 min_rows = 0
+                 fmask = None
++                split_res_jobs = False
+                 if expert_count_list is None:
+                     fused_total = num_tokens * top_k
+                 else:
+@@ -1757,10 +1762,15 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+                     cf = cnt[:num_ex]
+                     fused_total = 0
+                     if fused_ok:
+-                        min_rows = self.fused_rows
+-                        fmask = (cf > 0) & (cf <= self.fused_rows)
++                        if _resident_fused_all and not experts_lora and cf.size and int(cf.max()) > self.fused_rows:
++                            split_res_jobs = True
++                            min_rows = 1 << 30
++                            fmask = cf > 0
++                        else:
++                            min_rows = self.fused_rows
++                            fmask = (cf > 0) & (cf <= self.fused_rows)
+                         fused_total = int(cf[fmask].sum())
+-                    if not experts_lora:
++                    if not experts_lora and not split_res_jobs:
+                         recon = self._batch_recon_layer(y)
+                     if recon is not None:
+                         lim = max(min_rows, TEMP_ROWS_GRAPH)
+@@ -1856,14 +1866,64 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+ 
+                 fused_scratch = (scratch[:fused_total] if wave_mode else scratch) if scratch is not None else None
+                 fused_base = fused_tbl[0] if wave_mode and fused_tbl is not None else (tables[0] if tables is not None else None)
++                multi_gate = self.multi_gate if self.gated else self.multi_up
++                if split_res_jobs and fused_total > 0:
++                    # Split resident experts exceeding self.fused_rows into balanced fused sub-jobs in
++                    # ascending expert order so token_sorted / weight_sorted / exl3_moe_gather stay unchanged
++                    cap = self.fused_rows
++                    job_eidx = []
++                    job_cnts = []
++                    job_bases = [] if fused_base is not None else None
++                    slot_off = 0
++                    for e_i in range(num_ex):
++                        c = int(cf[e_i])
++                        if c <= 0:
++                            continue
++                        if c > cap:
++                            rem = c
++                            sub_off = 0
++                            while rem > cap:
++                                job_eidx.append(e_i)
++                                job_cnts.append(cap)
++                                if job_bases is not None:
++                                    job_bases.append(slot_off + sub_off)
++                                sub_off += cap
++                                rem -= cap
++                            job_eidx.append(e_i)
++                            job_cnts.append(rem)
++                            if job_bases is not None:
++                                job_bases.append(slot_off + sub_off)
++                        else:
++                            job_eidx.append(e_i)
++                            job_cnts.append(c)
++                            if job_bases is not None:
++                                job_bases.append(slot_off)
++                        slot_off += c
++                    ec_run = host_to_device(torch.tensor(job_cnts + [0], dtype = torch.long), y.device)
++                    eidx_d = host_to_device(torch.tensor(job_eidx, dtype = torch.long), y.device)
++                    fb_run = host_to_device(torch.tensor(job_bases, dtype = torch.long), y.device) if job_bases is not None else None
++                    pg_t = multi_gate.ptrs_trellis.index_select(0, eidx_d)
++                    pg_su = multi_gate.ptrs_suh.index_select(0, eidx_d)
++                    pg_sv = multi_gate.ptrs_svh.index_select(0, eidx_d)
++                    pu_t = self.multi_up.ptrs_trellis.index_select(0, eidx_d) if self.gated else pg_t
++                    pu_su = self.multi_up.ptrs_suh.index_select(0, eidx_d) if self.gated else pg_su
++                    pu_sv = self.multi_up.ptrs_svh.index_select(0, eidx_d) if self.gated else pg_sv
++                    pd_t = self.multi_down.ptrs_trellis.index_select(0, eidx_d)
++                    pd_su = self.multi_down.ptrs_suh.index_select(0, eidx_d)
++                    pd_sv = self.multi_down.ptrs_svh.index_select(0, eidx_d)
++                    cf_run = np.asarray(job_cnts, dtype = np.int64)
++                else:
++                    ec_run = expert_count
++                    fb_run = fused_base
++                    pg_t, pg_su, pg_sv = multi_gate.ptrs_trellis, multi_gate.ptrs_suh, multi_gate.ptrs_svh
++                    pu_t, pu_su, pu_sv = self.multi_up.ptrs_trellis, self.multi_up.ptrs_suh, self.multi_up.ptrs_svh
++                    pd_t, pd_su, pd_sv = self.multi_down.ptrs_trellis, self.multi_down.ptrs_suh, self.multi_down.ptrs_svh
++                    cf_run = cf if expert_count_list is not None else None
+                 def run_fused(num_active, count_lo = 1, count_hi = self.fused_rows, m_tile = 16, order = None):
+-                    # Gateless: the up module stands in for the gate pointer tables (the kernel
+-                    # skips the gate GEMM when activation_fn_idx is MOE_ACT_RELU2_NOGATE)
+-                    multi_gate = self.multi_gate if self.gated else self.multi_up
+                     ext.exl3_moe(
+                         y,
+                         final_hidden_states,
+-                        expert_count,
++                        ec_run,
+                         token_sorted,
+                         weight_sorted,
+                         self.fused_mode_buffers.temp_state_g,
+@@ -1874,15 +1934,9 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+                         multi_gate.K,
+                         self.multi_up.K,
+                         self.multi_down.K,
+-                        multi_gate.ptrs_trellis,
+-                        multi_gate.ptrs_suh,
+-                        multi_gate.ptrs_svh,
+-                        self.multi_up.ptrs_trellis,
+-                        self.multi_up.ptrs_suh,
+-                        self.multi_up.ptrs_svh,
+-                        self.multi_down.ptrs_trellis,
+-                        self.multi_down.ptrs_suh,
+-                        self.multi_down.ptrs_svh,
++                        pg_t, pg_su, pg_sv,
++                        pu_t, pu_su, pu_sv,
++                        pd_t, pd_su, pd_sv,
+                         multi_gate.mcg,
+                         multi_gate.mul1,
+                         self.multi_up.mcg,
+@@ -1892,13 +1946,26 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+                         self.act_limit,
+                         self.act_limit2,
+                         num_active,
+-                        fused_scratch, fused_base,
++                        fused_scratch, fb_run,
+                         count_lo, count_hi, m_tile, order
+                     )
+                 # num_active -1 = unknown (all fused), kernel launches at max concurrency
+                 if fused_ok and (expert_count_list is None or fused_total > 0):
+                     if expert_count_list is None:
+                         run_fused(-1)
++                    elif ROCM and not self.mtile_ok:
++                        i8_en = os.environ.get("EXL3_ROCM_MOE_INT8", "1")[:1] != "0"
++                        i8_min = int(os.environ.get("EXL3_ROCM_MOE_INT8_MIN_ROWS", "49")) if i8_en else (self.fused_rows + 1)
++                        hi_sel = np.nonzero((cf_run >= i8_min) & (cf_run <= self.fused_rows))[0]
++                        lo_cnt = int(((cf_run >= 1) & (cf_run < i8_min) & (cf_run <= self.fused_rows)).sum())
++                        if hi_sel.size:
++                            ord_hi = None
++                            if hi_sel.size > 1:
++                                ord_arr = hi_sel[np.argsort(-cf_run[hi_sel], kind = "stable")].astype(np.int32)
++                                ord_hi = host_to_device(torch.from_numpy(ord_arr), y.device)
++                            run_fused(int(hi_sel.size), i8_min, self.fused_rows, 16, ord_hi)
++                        if lo_cnt:
++                            run_fused(lo_cnt, 1, min(i8_min - 1, self.fused_rows), 16, None)
+                     else:
+                         cfm = cf[fmask]
+                         t1 = int(((cfm > MTILE_T1) & (cfm <= MTILE_T2)).sum())
+diff --git a/exllamav3/modules/block_sparse_mlp_cpu.py b/exllamav3/modules/block_sparse_mlp_cpu.py
+index 08167d3e..2cfc382b 100644
+--- a/exllamav3/modules/block_sparse_mlp_cpu.py
++++ b/exllamav3/modules/block_sparse_mlp_cpu.py
+@@ -944,8 +944,8 @@ class BlockSparseMLP_CPU:
+             total_bins = self.cpu_split_first + E_cpu
+             if total_bins == self.num_experts + self._split_spares:
+                 all_flat = selected_experts.reshape(-1)
+-                all_counts1 = torch.zeros(total_bins + 1, dtype = torch.long, device = all_flat.device)
+-                all_counts1.scatter_add_(0, all_flat + 1, torch.ones_like(all_flat))
++                all_counts1 = torch.zeros(total_bins + 1, dtype = torch.int32, device = all_flat.device)
++                all_counts1.scatter_add_(0, all_flat + 1, torch.ones(all_flat.shape, dtype = torch.int32, device = all_flat.device))
+                 all_h = all_counts1.tolist()
+                 gpu_list = all_h[1 : 1 + self.cpu_split_first]
+                 cpu_list = all_h[1 + self.cpu_split_first : 1 + total_bins]
+diff --git a/exllamav3/modules/block_sparse_mlp_routing.py b/exllamav3/modules/block_sparse_mlp_routing.py
+index bb198af4..983f7234 100644
+--- a/exllamav3/modules/block_sparse_mlp_routing.py
++++ b/exllamav3/modules/block_sparse_mlp_routing.py
+@@ -292,10 +292,15 @@ def routing_ds3(bsz, cfg, y, params):
+             return selected_experts, routing_weights
+         ext.routing_gemv_f32(y2, cfg.gate_tensor_t, logits)
+     else:
+-        if cfg.gate_tensor_f32 is None:
+-            cfg.gate_tensor_f32 = cfg.gate_tensor.float().contiguous()
+-        logits = torch.matmul(y.view(-1, y.shape[-1]).float(), cfg.gate_tensor_f32)
+         _, selected_experts, routing_weights = _routing_buffers(cfg, bsz, y.device)
++        y2 = y.view(-1, y.shape[-1])
++        if y2.dtype == torch.half and cfg.gate_tensor.dtype == torch.half and y2.is_cuda:
++            logits = g_tensor_cache.get_scratch(y.device, bsz * E, torch.float, "moe_route_logits_f32", bsz).view(bsz, E)
++            ext.hgemm(y2 if y2.is_contiguous() else y2.contiguous(), cfg.gate_tensor, logits)
++        else:
++            if cfg.gate_tensor_f32 is None:
++                cfg.gate_tensor_f32 = cfg.gate_tensor.float().contiguous()
++            logits = torch.matmul(y2.float(), cfg.gate_tensor_f32)
+     ext.routing_ds3_group(
+         logits, cfg.e_score_bias_f32, selected_experts, routing_weights,
+         cfg.routed_scaling_factor, ROUTING_ACT_SIGMOID, cfg.n_group, cfg.topk_group,
