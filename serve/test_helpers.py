@@ -118,7 +118,7 @@ def serve_http(
     srv = cls(("127.0.0.1", 0), handler_cls)
     if threaded:
         srv.daemon_threads = True  # type: ignore[attr-defined]
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     try:
         yield srv.server_address[1]
     finally:

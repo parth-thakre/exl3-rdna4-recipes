@@ -54,7 +54,6 @@ Harnesses that read their own config can use the base URL `http://127.0.0.1:8097
 
 ```bash
 python3 dashboard/scripts/validate_data.py      # schema, sources, commit pins, served ids/drafters/templates vs serve/config*.yml
-python3 dashboard/scripts/contract_test.py      # the TabbyAPI test double against the e0a192d8 contract
 python3 serve/test_tabby_telemetry.py           # the collector: passthrough, logging, summary, series, probe, CLI
 ```
 
