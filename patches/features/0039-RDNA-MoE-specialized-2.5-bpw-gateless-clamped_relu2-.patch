@@ -1,4 +1,4 @@
-From b13fb7b7ba77e262695a23eb25a09af82f5473a2 Mon Sep 17 00:00:00 2001
+From 1a6845841009dd4b7752427925768633b04a357b Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 20:28:33 +0530
 Subject: [PATCH 39/45] RDNA MoE: specialized 2.5 bpw gateless clamped_relu2

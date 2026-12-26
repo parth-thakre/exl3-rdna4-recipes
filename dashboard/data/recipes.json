@@ -327,7 +327,7 @@
         "prefill_252k_tps": null,
         "alloc_retries": "0 on single-stream 8k–250k; 1 recovered during 2-slot 20k+30k (3cc0ca4e, TabbyAPI e0a192d8)"
       },
-      "summary": "Scored highest of the 15 model and effort combinations in this repo's evaluation (8.87/10 at low effort). On the shipped ExLlamaV3 2ebd5193 45-commit stack (3cc0ca4e) + pinned TabbyAPI e0a192d8 with moving expert cache and layer-streamed Pixtral vision (0 MiB idle RAM/VRAM), cold prefill reaches 4,182–4,471 tok/s across 8k–250k (4/4 needles) with 115.1 tok/s coding and 122.2 tok/s explanation solo decode.",
+      "summary": "Scored highest of the 15 model and effort combinations in this repo's evaluation (8.87/10 at low effort). On the ExLlamaV3 2ebd5193 45-commit stack (benchmarked 3cc0ca4e) + pinned TabbyAPI e0a192d8 with moving expert cache and layer-streamed Pixtral vision (0 MiB idle RAM/VRAM), cold prefill reaches 4,182–4,471 tok/s across 8k–250k (4/4 needles) with 115.1 tok/s coding and 122.2 tok/s explanation solo decode.",
       "caveats": [
         "Keeps 380 of 512 experts per layer in host RAM with NOSWAP=1 on host (close browsers/IDEs on 32 GB machines; CHUNK=8192 SPLIT=368 saves ~660 MB; pair CTX=128k SPLIT=352 CHUNK=8192 at 128k — smoke-checked to 64k only on a7c9ade2).",
         "Needs a free card (14,095 MiB after load, 16,214 MiB 50 ms single-stream peak across 8k–250k, 16,237 MiB 50 ms peak during 2-slot 20k+30k with 1 recovered retry). Raise SPLIT to 384–400 with CHUNK=8192 or lower CTX next to a desktop.",

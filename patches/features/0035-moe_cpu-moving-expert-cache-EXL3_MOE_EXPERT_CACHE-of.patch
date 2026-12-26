@@ -1,4 +1,4 @@
-From 0d490f466a2895c1b37f4891d018d4a40bdd5a73 Mon Sep 17 00:00:00 2001
+From 912755cceaa83e8fa3d27f69d3200cc0abaa9030 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 20:25:36 +0530
 Subject: [PATCH 35/45] moe_cpu: moving expert cache (EXL3_MOE_EXPERT_CACHE,
@@ -1059,7 +1059,7 @@ index edec8ad3..81859fbe 100644
 +    uint8_t* staging, int64_t* table, int64_t* table_dev
 +);
 diff --git a/exllamav3/generator/generator.py b/exllamav3/generator/generator.py
-index adf23989..4ec044ec 100644
+index 8c618c44..2c6f47a7 100644
 --- a/exllamav3/generator/generator.py
 +++ b/exllamav3/generator/generator.py
 @@ -20,6 +20,7 @@ from .draft_confidence import DraftConfidenceCalibrator

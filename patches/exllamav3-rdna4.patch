@@ -11965,7 +11965,7 @@ index fee98be4..26beed68 100644
 +    at::Tensor counter
 +);
 diff --git a/exllamav3/generator/generator.py b/exllamav3/generator/generator.py
-index 3006cff7..e0c34b2a 100644
+index 3006cff7..9dc62089 100644
 --- a/exllamav3/generator/generator.py
 +++ b/exllamav3/generator/generator.py
 @@ -5,14 +5,14 @@ import os
@@ -12659,7 +12659,7 @@ index 3006cff7..e0c34b2a 100644
          if self.prev_ids:
              params["prev_ids"] = prev_ids([seq for job in batch_jobs for seq in job.sequences], seq_kvp, self.prev_ids)
          if self.draft_model:
-@@ -2126,13 +2358,288 @@ class Generator:
+@@ -2126,13 +2358,299 @@ class Generator:
                      r -= rp
              return num_rejected
  
@@ -12769,7 +12769,7 @@ index 3006cff7..e0c34b2a 100644
 +                del results[pre_results_len:]
 +                # Always cap/restore page positions FIRST so neither a surviving job nor a
 +                # cancelled job's freed partial pages can ever expose uncompacted KV rows.
-+                if hit_rewind:
++                if hit_rewind or job.checkpoint_rewound:
 +                    for pg_i, prev_kvp in pre_page_kvp:
 +                        if pg_i < len(seq.allocated_pages):
 +                            pg_ = seq.allocated_pages[pg_i]
@@ -12793,23 +12793,31 @@ index 3006cff7..e0c34b2a 100644
 +                rs_d = job.recurrent_state.draft if job.recurrent_state is not None else None
 +                for rs_ in (rs_t, rs_d):
 +                    if rs_ is not None and rs_.position > tree_kv0:
-+                        if hasattr(rs_, "can_rewind_to") and not rs_.can_rewind_to(tree_kv0):
++                        if hasattr(rs_, "rollback_capacity") and (rs_.position - tree_kv0) > rs_.rollback_capacity():
 +                            job.deferred_pages.clear()
 +                            self.cancel(job)
 +                            return
 +                        rs_.rewind(rs_.position - tree_kv0)
-+                can_rewind_filters = all(
-+                    prev_jlen is not None and hasattr(f_, "_journal") and len(f_._journal) >= prev_jlen
-+                    for f_, prev_jlen in zip(job.filters, pre_filter_jlen)
++                can_rewind_filters = (
++                    not in_filter_step
++                    and all(
++                        prev_jlen is not None and hasattr(f_, "_journal") and len(f_._journal) >= prev_jlen
++                        for f_, prev_jlen in zip(job.filters, pre_filter_jlen)
++                    )
 +                )
 +                if job.loop_detector is not None or not can_rewind_filters:
 +                    job.deferred_pages.clear()
 +                    self.cancel(job)
 +                    return
-+                for f_, prev_jlen in zip(job.filters, pre_filter_jlen):
-+                    delta_j = len(f_._journal) - prev_jlen
-+                    if delta_j > 0:
-+                        f_.rewind(delta_j)
++                try:
++                    for f_, prev_jlen in zip(job.filters, pre_filter_jlen):
++                        delta_j = len(f_._journal) - prev_jlen
++                        if delta_j > 0:
++                            f_.rewind(delta_j)
++                except BaseException:
++                    job.deferred_pages.clear()
++                    self.cancel(job)
++                    return
 +                job.new_tokens = pre_new_tokens
 +                job.accepted_draft_tokens = pre_accepted_draft
 +                job.rejected_draft_tokens = pre_rejected_draft
@@ -12833,6 +12841,7 @@ index 3006cff7..e0c34b2a 100644
 +                job.sam_match = None
 +
 +            tree_rollback_fn = _rollback_tree_round
++            in_filter_step = False
 +            job._defer_completed_pages = []
 +            try:
 +                while True:
@@ -12845,9 +12854,11 @@ index 3006cff7..e0c34b2a 100644
 +                        next_k_tokens = next_k_probs = next_prob = None
 +                    else:
 +                        next_token, next_k_tokens, next_k_probs, next_prob = job.receive_logits(token_logits)
++                    in_filter_step = bool(job.filters)
 +                    eos, sampled_token, rq = job.receive_sample(
 +                        token_logits, next_token, next_k_tokens, next_k_probs, next_prob, results
 +                    )
++                    in_filter_step = False
 +
 +                    if rq:
 +                        hit_rq = True
@@ -12949,7 +12960,7 @@ index 3006cff7..e0c34b2a 100644
              # Single-token results stage through one pinned buffer and one synchronize, so the
              # batch pays one launch-to-readback round trip instead of one per job
              pinned = self.sample_pinned
-@@ -2470,24 +2977,47 @@ class Generator:
+@@ -2470,24 +2988,47 @@ class Generator:
          # Accept new target_hidden if DFlash. DFlash draft models can update their cache from target-model hidden
          # states for the tokens accepted above, keeping draft and target cache layouts aligned.
          if self.dflash_draft:
@@ -13015,7 +13026,7 @@ index 3006cff7..e0c34b2a 100644
  
          # Accept new target_hidden if MTP. MTP draft models can update their cache from target-model hidden
          # states for the tokens accepted above, keeping draft and target cache layouts aligned.
-@@ -2575,6 +3105,25 @@ class Generator:
+@@ -2575,6 +3116,25 @@ class Generator:
              self.on_queue_drained()
  
  
@@ -13041,7 +13052,7 @@ index 3006cff7..e0c34b2a 100644
      def reap_pipeline_failures(self, results: list):
          """Fail the jobs whose work in the prefill pipeline raised, which only comes out once it has moved on"""
          for job, error in self.pipeline.take_failures():
-@@ -2604,6 +3153,8 @@ class Generator:
+@@ -2604,6 +3164,8 @@ class Generator:
              )
          if job in self.active_jobs:
              self.active_jobs.remove(job)
@@ -25985,10 +25996,10 @@ index 657b295f..89f0bcad 100644
  
 diff --git a/tests/test_dflash2_tree16.py b/tests/test_dflash2_tree16.py
 new file mode 100644
-index 00000000..d77fd279
+index 00000000..054378ca
 --- /dev/null
 +++ b/tests/test_dflash2_tree16.py
-@@ -0,0 +1,1133 @@
+@@ -0,0 +1,1136 @@
 +"""
 +Clean-room DFlash-2 Tree-16 speculative decoding correctness tests:
 +  1. GPU dflash2_selector_tree bit-exact parity vs PyTorch reference & multi-seed LDS race stress
@@ -27055,9 +27066,12 @@ index 00000000..d77fd279
 +    j_probe = Job(input_ids=prompt_256, max_new_tokens=10, seed=4)
 +    gen_probe.enqueue(j_probe)
 +    emitted = ""
-+    while not emitted:
++    for _ in range(10):
 +        for r in gen_probe.iterate():
 +            emitted += r.get("text", "")
++        if emitted:
++            break
++    assert emitted, "probe round emitted no text"
 +    gen, _ = _make_gen()
 +    job = Job(input_ids=prompt_256, max_new_tokens=10, banned_strings=[emitted + "ZZZZ"], seed=4)
 +    gen.enqueue(job)

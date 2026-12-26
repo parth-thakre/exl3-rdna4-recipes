@@ -1,4 +1,4 @@
-From b307ceb8e5a835f00063564e5003605168a7f3a0 Mon Sep 17 00:00:00 2001
+From 946e8a2a5ca65d50032a627055827f33747f1595 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 20:28:33 +0530
 Subject: [PATCH 40/45] CPU MoE worker: return load-time freed buffers via

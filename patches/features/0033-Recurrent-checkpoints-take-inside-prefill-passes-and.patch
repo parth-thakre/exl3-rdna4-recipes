@@ -1,4 +1,4 @@
-From 32d4cd7fb3ad5695814f1ceac962314c62e7c7f7 Mon Sep 17 00:00:00 2001
+From 5bb78aa72a6e61af41cc85edb9864690085999cb Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 20:24:14 +0530
 Subject: [PATCH 33/45] Recurrent checkpoints: take inside prefill passes and
@@ -441,7 +441,7 @@ index 38bfee66..b5da0f7e 100644
          if self.disk_tier is not None:
              self.disk_tier.release_after_write(stashed, self._release_now)
 diff --git a/exllamav3/generator/generator.py b/exllamav3/generator/generator.py
-index 1a4a5d14..41c08a6d 100644
+index dbe80216..5401d20f 100644
 --- a/exllamav3/generator/generator.py
 +++ b/exllamav3/generator/generator.py
 @@ -5,7 +5,7 @@ import os

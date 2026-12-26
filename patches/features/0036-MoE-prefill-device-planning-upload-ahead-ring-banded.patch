@@ -1,4 +1,4 @@
-From c91b98fddf5c9adf8752834341472cf6ad6d5fda Mon Sep 17 00:00:00 2001
+From 414ea633559108feefd9207bb05164b91470df7b Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 20:59:54 +0530
 Subject: [PATCH 36/45] MoE prefill: device planning, upload-ahead ring, banded
@@ -1188,7 +1188,7 @@ index 00000000..bdb7516b
 +
 +}  // namespace moe_rows
 diff --git a/exllamav3/generator/generator.py b/exllamav3/generator/generator.py
-index 4ec044ec..e0c34b2a 100644
+index 2c6f47a7..9dc62089 100644
 --- a/exllamav3/generator/generator.py
 +++ b/exllamav3/generator/generator.py
 @@ -12,7 +12,7 @@ from ..util import cuda_sync_active
@@ -1231,7 +1231,7 @@ index 4ec044ec..e0c34b2a 100644
                  except Exception as e:
                      self.reap_failed_job(job, e, results)
  
-@@ -3094,6 +3105,25 @@ class Generator:
+@@ -3105,6 +3116,25 @@ class Generator:
              self.on_queue_drained()
  
  
