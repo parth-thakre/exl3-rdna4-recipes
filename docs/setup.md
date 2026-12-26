@@ -11,25 +11,25 @@ On Linux, use Docker or Podman with the `amdgpu` driver and `/dev/kfd`. The imag
 **32 GB RAM + SSD** · Qwen4 35B, 256k context, 39.6 GB of weights
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | bash
 ```
 
 **16 GB RAM or a busy desktop** · Qwen3.8 27B, 96k context, 14.3 GB of weights
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=qwen38 bash
+curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | MODEL=qwen38 bash
 ```
 
 **16 GB RAM + a dedicated GPU** · Muse-Glimmer 1.5, 256k context, 16.3 GB of weights
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=glimmer bash
+curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | MODEL=glimmer bash
 ```
 
 **32 GB RAM + a dedicated GPU** · NemoChonk 95B, 256k context, 34.1 GB of weights
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=nemochonk bash
+curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | MODEL=nemochonk bash
 ```
 
 Once the model loads, **[open chat](http://127.0.0.1:8096/ui/)** or [connect your client](#calling-the-api). The launcher caches weights between runs. Starting another profile replaces the running container.
@@ -41,7 +41,7 @@ Once the model loads, **[open chat](http://127.0.0.1:8096/ui/)** or [connect you
 Use Windows PowerShell with a current AMD Adrenalin driver, Ubuntu 22.04 or 24.04 on WSL2, **32 GB RAM** and **60 GB free** on the drive holding Ubuntu. The [installer](../install.ps1) checks your GPU, memory limits, disk and WSL configuration before starting Qwen3.8 27B.
 
 ```powershell
-irm https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.ps1 | iex
 ```
 
 For Muse-Glimmer or Inkling, set `$env:MODEL = "glimmer"` or `$env:MODEL = "inkling"` first. See the [WSL2 guide](wsl2.md) for page file settings, other options and Windows benchmarks.
@@ -67,7 +67,7 @@ Use Python 3.12 and the ROCm 7.x HIP SDK on Linux.
 Install the [host packages](troubleshooting.md#host-packages) and allow about 15 GB for the virtual environment in addition to the model weights.
 
 ```bash
-git clone https://github.com/parth-thakre/exl3-rdna4-recipes && cd exl3-rdna4-recipes
+git clone https://github.com/parth-thakre/rdna4-lab && cd rdna4-lab
 setup/fetch_deps.sh && setup/make_venv.sh
 setup/build_exllamav3.sh && setup/install_tabby.sh
 setup/download_models.sh && serve/run_tabby_qwen4.sh
@@ -80,7 +80,7 @@ To choose a different model, replace the last line with the host commands for [N
 Copy a setup prompt for Linux or Windows 11.
 
 ```text
-Set up https://github.com/parth-thakre/exl3-rdna4-recipes on this machine.
+Set up https://github.com/parth-thakre/rdna4-lab on this machine.
 
 1. Read README.md, docs/setup.md and, on Windows, docs/wsl2.md.
 2. Check the OS, GPU, driver, free VRAM, system RAM and disk space without making changes. On Windows also check commit headroom and the page file.

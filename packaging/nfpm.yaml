@@ -7,7 +7,7 @@ version_schema: semver
 release: "1"
 section: utils
 maintainer: RDNA4 Lab contributors <noreply@github.com>
-homepage: https://github.com/parth-thakre/exl3-rdna4-recipes
+homepage: https://github.com/parth-thakre/rdna4-lab
 license: MIT
 description: |-
   Run local AI models on a Radeon RX 9070 or RX 9070 XT

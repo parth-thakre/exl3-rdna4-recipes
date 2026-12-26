@@ -9,8 +9,8 @@
     {"id":"nemochonk-256k", "model":"NemoChonk Nano", "variant":"95B-A7B", "kld":0.0376, "decode":115, "prefill":4182}
   ],
   "meta": {
-    "repo": "parth-thakre/exl3-rdna4-recipes",
-    "repo_url": "https://github.com/parth-thakre/exl3-rdna4-recipes",
+    "repo": "parth-thakre/rdna4-lab",
+    "repo_url": "https://github.com/parth-thakre/rdna4-lab",
     "updated_date": "2026-12-26",
     "exllamav3_commit": "2ebd5193b936b4bee1851efd77520883f60919c2",
     "exllamav3_short": "2ebd5193",
@@ -255,7 +255,7 @@
         "On ~1.9 GB desktops, switch to SPLIT=144 or SPLIT=160."
       ],
       "commands": {
-        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | bash",
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | bash",
         "container": "container/run.sh",
         "host": "serve/run_tabby_qwen4.sh"
       },
@@ -305,7 +305,7 @@
         "MemAvailable drops ~13.1 GB at SPLIT=160 (~12.0 GB at SPLIT=144) on 32 GB hosts."
       ],
       "commands": {
-        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | SPLIT=160 bash",
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | SPLIT=160 bash",
         "container": "SPLIT=160 container/run.sh",
         "host": "SPLIT=160 serve/run_tabby_qwen4.sh"
       },
@@ -354,7 +354,7 @@
         "Disables vision (VISION=0) and limits to 1 slot (BATCH=1); decode is CPU-bound at 240/256 offloaded experts."
       ],
       "commands": {
-        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | CTX=1m bash",
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | CTX=1m bash",
         "container": "CTX=1m container/run.sh",
         "host": "CTX=1m serve/run_tabby_qwen4.sh"
       },
@@ -406,7 +406,7 @@
         "Keep reasoning effort at low, the default here. Vision stays on by default via EXL3_VISION_STREAM=auto (0 MiB idle RAM/VRAM)."
       ],
       "commands": {
-        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=nemochonk bash",
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | MODEL=nemochonk bash",
         "container": "MODEL=nemochonk container/run.sh",
         "host": "serve/run_tabby_nemochonk.sh"
       },
@@ -456,7 +456,7 @@
         "Speeds and peak memory were measured on 40631551 at chunk_size 2,048 with the December 19 weights, which Honkware has since replaced; the v1.7.5 container check used a different prompt set."
       ],
       "commands": {
-        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=glimmer bash",
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | MODEL=glimmer bash",
         "container": "MODEL=glimmer container/run.sh",
         "host": "serve/run_tabby_glimmer.sh"
       },
@@ -506,7 +506,7 @@
         "Speeds were measured on 40631551 with the December 19 weights, which Honkware has since replaced; the v1.7.5 container check used a different prompt set."
       ],
       "commands": {
-        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=glimmer35 bash",
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | MODEL=glimmer35 bash",
         "container": "MODEL=glimmer35 container/run.sh",
         "host": "QUANT=3.5 EXL3_INT8_SLICE_N=2048 serve/run_tabby_glimmer.sh"
       },
@@ -556,7 +556,7 @@
         "For 128k context on a free card or light desktop (~1 GB), see Qwen3.8-27B · 128k."
       ],
       "commands": {
-        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=qwen38 bash",
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | MODEL=qwen38 bash",
         "container": "MODEL=qwen38 container/run.sh",
         "host": "serve/run_tabby.sh"
       },
@@ -605,7 +605,7 @@
         "128k VRAM (14,464 load / 15,098 peak on free card) is from b053208; fails to load alongside a ~1.9 GB desktop (use 96k default instead)."
       ],
       "commands": {
-        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=qwen38 CTX=128k bash",
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | MODEL=qwen38 CTX=128k bash",
         "container": "MODEL=qwen38 CTX=128k container/run.sh",
         "host": "CTX=128k serve/run_tabby.sh"
       },
@@ -656,7 +656,7 @@
         "Next to a light desktop (~1 GB VRAM), use BATCH=1 CTX=64k or DRAFT=mtp BATCH=1."
       ],
       "commands": {
-        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=inkling bash",
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | MODEL=inkling bash",
         "container": "MODEL=inkling container/run.sh",
         "host": "serve/run_tabby_inkling.sh"
       },
@@ -706,7 +706,7 @@
         "~1.9 GB desktops do not fit Inkling at any tested context."
       ],
       "commands": {
-        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=inkling BATCH=1 CTX=64k bash",
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | MODEL=inkling BATCH=1 CTX=64k bash",
         "container": "MODEL=inkling BATCH=1 CTX=64k container/run.sh",
         "host": "BATCH=1 CTX=64k serve/run_tabby_inkling.sh"
       },
@@ -745,7 +745,7 @@
         "code_max_batch_tps": null
       },
       "commands": {
-        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=radiance-iq4r bash",
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | MODEL=radiance-iq4r bash",
         "container": "MODEL=radiance-iq4r container/run.sh"
       },
       "caveats": ["Three short Python prompts generated 512 tokens each with reasoning off. The single cold recall run recovered all three markers and is excluded from prompt speed rankings. Peak VRAM was not recorded."],
@@ -784,7 +784,7 @@
         "code_max_batch_tps": null
       },
       "commands": {
-        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=radiance-iq3r bash",
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | MODEL=radiance-iq3r bash",
         "container": "MODEL=radiance-iq3r container/run.sh"
       },
       "caveats": ["Three short Python prompts generated 512 tokens each with reasoning off. The single cold recall run recovered all three markers and is excluded from prompt speed rankings. Peak VRAM was not recorded."],
@@ -823,7 +823,7 @@
         "code_max_batch_tps": null
       },
       "commands": {
-        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=radiance-glimmer bash",
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | MODEL=radiance-glimmer bash",
         "container": "MODEL=radiance-glimmer container/run.sh"
       },
       "caveats": [
@@ -864,7 +864,7 @@
         "code_max_batch_tps": null
       },
       "commands": {
-        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=radiance-breadchonk bash",
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | MODEL=radiance-breadchonk bash",
         "container": "MODEL=radiance-breadchonk container/run.sh"
       },
       "caveats": [

@@ -1,11 +1,11 @@
-# One-line Windows 11 (WSL2) installer for exl3-rdna4-recipes.
+# One-line Windows 11 (WSL2) installer for RDNA4 Lab.
 # Checks GPU, RAM, Windows commit memory, disk space, .wslconfig, and WSL2/Ubuntu,
 # then clones ~/exl3-rdna4-recipes inside Ubuntu and runs setup/setup_wsl2.sh and serve/run_wsl2.sh.
 #
-#   irm https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.ps1 | iex
-#   $env:MODEL = "glimmer"; irm https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.ps1 | iex
-#   $env:MODEL = "inkling"; irm https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.ps1 | iex
-#   $env:DISTRO = "Ubuntu-24.04"; $env:NO_START = "1"; irm https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.ps1 | iex
+#   $env:MODEL = "glimmer"; irm https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.ps1 | iex
+#   $env:MODEL = "inkling"; irm https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.ps1 | iex
+#   $env:DISTRO = "Ubuntu-24.04"; $env:NO_START = "1"; irm https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.ps1 | iex
 #
 # Environment variables:
 #   MODEL     qwen38 (default), glimmer (3.0 bpw; alias: glimmer30), or inkling
@@ -17,7 +17,7 @@
 
 & {
     $ErrorActionPreference = 'Continue'
-    $scriptUrl = 'https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.ps1'
+    $scriptUrl = 'https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.ps1'
     $isScriptFile = (Test-Path Variable:PSCommandPath) -and (-not [string]::IsNullOrEmpty($PSCommandPath))
 
     function Write-Step {
@@ -810,13 +810,13 @@ fi
         }
 
         # --- Clone/update repo inside Ubuntu and run setup/setup_wsl2.sh ---
-        Write-Step "Setting up exl3-rdna4-recipes inside $distro (MODEL=$model)"
+        Write-Step "Setting up RDNA4 Lab inside $distro (MODEL=$model)"
         Write-Info 'Ubuntu may prompt for your sudo password to install ROCm and librocdxg packages.'
 
         $setupScript = @'
 set -euo pipefail
 MODEL=$1
-REPO_URL='https://github.com/parth-thakre/exl3-rdna4-recipes.git'
+REPO_URL='https://github.com/parth-thakre/rdna4-lab.git'
 REPO_DIR="$HOME/exl3-rdna4-recipes"
 
 case "$REPO_DIR/" in
@@ -843,17 +843,20 @@ if [ -L "$REPO_DIR" ]; then
     exit 1
 elif [ -e "$REPO_DIR" ]; then
     if [ ! -d "$REPO_DIR/.git" ] || ! git -C "$REPO_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        echo "install.ps1: $REPO_DIR exists and is not a git checkout of exl3-rdna4-recipes." >&2
+        echo "install.ps1: $REPO_DIR exists and is not a git checkout of RDNA4 Lab." >&2
         echo "Review, move, or remove $REPO_DIR, then re-run install.ps1 (or run ./setup/setup_wsl2.sh manually after reviewing it)." >&2
         exit 1
     fi
     echo "==> Verifying existing $REPO_DIR before running sudo setup"
     origin_url=$(git -C "$REPO_DIR" remote get-url origin 2>/dev/null || true)
-    case "$origin_url" in
-        'https://github.com/parth-thakre/exl3-rdna4-recipes'|'https://github.com/parth-thakre/exl3-rdna4-recipes.git'|'git@github.com:parth-thakre/exl3-rdna4-recipes'|'git@github.com:parth-thakre/exl3-rdna4-recipes.git')
+    case "${origin_url%.git}" in
+        'https://github.com/parth-thakre/rdna4-lab'|'git@github.com:parth-thakre/rdna4-lab')
+            ;;
+        'https://github.com/parth-thakre/exl3-rdna4-recipes'|'git@github.com:parth-thakre/exl3-rdna4-recipes')
+            git -C "$REPO_DIR" remote set-url origin "${origin_url/exl3-rdna4-recipes/rdna4-lab}"
             ;;
         *)
-            echo "install.ps1: refusing to run sudo setup from $REPO_DIR: origin remote is '${origin_url:-<none>}' (expected parth-thakre/exl3-rdna4-recipes)." >&2
+            echo "install.ps1: refusing to run sudo setup from $REPO_DIR: origin remote is '${origin_url:-<none>}' (expected parth-thakre/rdna4-lab)." >&2
             echo "Inspect or move $REPO_DIR aside and re-run install.ps1, or review and run ./setup/setup_wsl2.sh manually." >&2
             exit 1
             ;;

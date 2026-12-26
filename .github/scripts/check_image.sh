@@ -26,7 +26,13 @@ code() {
         return
     fi
     case $2 in
-        *.sh | *.yml | *.txt | */Dockerfile) git show "$1:$2" 2>/dev/null | grep -vE '^[[:space:]]*#([^!]|$)' || true ;;
+        container/Dockerfile)
+            # CI passes RECIPE_URL explicitly. Only the default clone URL changed with the rename.
+            git show "$1:$2" | sed -E '
+                /^[[:space:]]*#/d
+                s|^ARG RECIPE_URL=https://github\.com/parth-thakre/exl3-rdna4-recipes$|ARG RECIPE_URL=https://github.com/parth-thakre/rdna4-lab|
+            ' ;;
+        *.sh | *.yml | *.txt) git show "$1:$2" 2>/dev/null | grep -vE '^[[:space:]]*#([^!]|$)' || true ;;
         *) git show "$1:$2" 2>/dev/null || true ;;
     esac
 }

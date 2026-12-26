@@ -8,7 +8,7 @@ For a native server with authentication enabled, set `TABBY_API_KEY` in the benc
 
 Run `python3 bench/ablation_eval.py --model "$MODEL_ID" --out stock.jsonl`, switch the idle server, then repeat with a new output name. Compare the 12 exact answers and **read** the 12 benign responses and six missing-information controls. The phrase flag is only a review aid. Output includes prompts and visible answers. A zero false-refusal rate does not establish that an edit reduces refusals.
 
-For the [PR #17](https://github.com/parth-thakre/exl3-rdna4-recipes/pull/17) matrix, start a fresh 160k, two-slot Glimmer server for each combination of `EXL3_HIP_Q_ATTN` and `EXL3_DFLASH2_TREE`. Use the inference environment with `tokenizers`.
+For the [PR #17](https://github.com/parth-thakre/rdna4-lab/pull/17) matrix, start a fresh 160k, two-slot Glimmer server for each combination of `EXL3_HIP_Q_ATTN` and `EXL3_DFLASH2_TREE`. Use the inference environment with `tokenizers`.
 
 ```bash
 python3 bench/glimmer_matrix.py --model "$MODEL_ID" --tokenizer "$QUANT_DIR/tokenizer.json" \

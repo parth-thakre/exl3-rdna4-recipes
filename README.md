@@ -2,31 +2,17 @@
 
 # RDNA4 Lab
 
-**Run language models locally on a 16 GB AMD Radeon RX 9070 XT.**<br>
-Chat in your browser or connect your coding tools to an OpenAI-compatible API.
+**Run language models locally on a 16 GB AMD Radeon RX 9070 XT.**
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset=".github/social-preview.png">
   <img src="docs/images/night-shift.gif" width="100%" alt="Nemo the cat sits on a monitor showing how Desktop headroom and Full GPU divide 16 GB of video memory.">
 </picture>
 
-**[Linux releases](https://github.com/parth-thakre/exl3-rdna4-recipes/releases)** · [Install guide](docs/companion.md) · [Run from source](docs/companion.md#run-from-source) · [Try the demo](docs/companion.md#explore-without-downloading-weights)
+**[Linux releases](https://github.com/parth-thakre/rdna4-lab/releases)** · [Install guide](docs/companion.md) · [Run from source](docs/companion.md#run-from-source) · [Try the demo](docs/companion.md#explore-without-downloading-weights)
 
 AppImage · Fedora RPM · Debian and Ubuntu DEB<br>
 x86-64 Linux with Docker or Podman
-
-## Get started
-
-</div>
-
-Open **RDNA4 Lab**. It checks your hardware and recommends a model. You can also [compare models](#models) before you download.
-
-- **Desktop headroom** leaves video memory for your browser, editor, and other apps while the model runs.
-- **Full GPU** gives the model the card to itself. Use it when another GPU drives your display or you run headless.
-
-Select **Download & Start**. Once the model loads, open chat or point your client at `http://127.0.0.1:8097/v1` with model ID `exl3-local`. Your settings stay the same when you switch models.
-
-<div align="center">
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/companion-desktop-dark.png">

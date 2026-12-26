@@ -2161,7 +2161,7 @@ are git-ignored.
 
 RX 9070 XT, Ryzen 7 9700X, 32 GB RAM, Fedora Linux. The EXL3 tests used an 8k context and one slot. The switch changes all clients on one idle server.
 
-- On the [PR #17](https://github.com/parth-thakre/exl3-rdna4-recipes/pull/17) image (`514cc974`), stock → stock → edited → edited → stock returned the requested digits on all five requests for both Glimmer 3.0 bpw (`b8fb3f4`) and Qwen4 3.65 bpw. The first request in each mode reused zero tokens. The repeats and return to stock reused 1,536 tokens for Glimmer and 1,280 for Qwen4. Both servers rejected an in-flight change.
+- On the [PR #17](https://github.com/parth-thakre/rdna4-lab/pull/17) image (`514cc974`), stock → stock → edited → edited → stock returned the requested digits on all five requests for both Glimmer 3.0 bpw (`b8fb3f4`) and Qwen4 3.65 bpw. The first request in each mode reused zero tokens. The repeats and return to stock reused 1,536 tokens for Glimmer and 1,280 for Qwen4. Both servers rejected an in-flight change.
 - On Radiance 2.13.0, both Qwen4 IQ4R and IQ3R accepted the stock name, `:edited`, an explicit `control_vector: true` request and the stock name again. All four returned the requested digits on each quant. A local GGUF with gaps failed to load until we selected the contiguous range 23–29. This verifies request routing with a local profile. It does not compare its effectiveness to the 12-layer EXL3 profile.
 
 ### Small paired evaluation

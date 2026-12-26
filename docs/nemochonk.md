@@ -16,10 +16,10 @@ Downloads the 34.1 GB (`31.8 GiB`) weights once into `~/.cache/exl3-rdna4/models
 
 ```bash
 # Default: 256k Q4 KV, 2 slots, SPLIT=380, CHUNK=12288, moving expert cache, streamed vision, adaptive MTP, low effort
-curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=nemochonk bash
+curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | MODEL=nemochonk bash
 
 # Max GPU experts at 128k context (pair CHUNK=8192 with SPLIT=352)
-curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=nemochonk CTX=128k SPLIT=352 CHUNK=8192 bash
+curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | MODEL=nemochonk CTX=128k SPLIT=352 CHUNK=8192 bash
 ```
 
 From an existing clone, run `MODEL=nemochonk container/run.sh`. See [container/README.md](../container/README.md#run) for all container flags.

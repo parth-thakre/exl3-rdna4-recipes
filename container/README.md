@@ -55,16 +55,16 @@ Existing Qwen3.8 users can pass `MODEL=qwen38` or `MODEL=qwen`.
 
 ```bash
 # Default: Qwen4-35B-A3B (256k shared, 4 slots; ~39.6 GB download, 32 GB RAM, SSD)
-curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | bash
 
 # Qwen4-35B-A3B native 1M context preset (1024k Q4 KV, 1 slot, SPLIT=240, VISION=0)
-curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | CTX=1m bash
+curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | CTX=1m bash
 ```
 
 Or clone first and run the launcher directly:
 
 ```bash
-git clone https://github.com/parth-thakre/exl3-rdna4-recipes && cd exl3-rdna4-recipes
+git clone https://github.com/parth-thakre/rdna4-lab && cd rdna4-lab
 
 # Qwen4-35B-A3B (default)
 container/run.sh                       # 256k shared, 4 slots, SPLIT=128 (~39.6 GB on first run) -> http://127.0.0.1:8096/v1

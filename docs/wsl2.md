@@ -28,11 +28,11 @@ Run in Windows PowerShell to check your GPU, RAM/commit headroom, disk space, `.
 
 ```powershell
 # Default: Qwen3.8-27B
-irm https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.ps1 | iex
 
 # Other models: Muse-Glimmer-1.5 (3.0 bpw) or Inkling 2 Mini
-$env:MODEL = "glimmer"; irm https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.ps1 | iex
-$env:MODEL = "inkling"; irm https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.ps1 | iex
+$env:MODEL = "glimmer"; irm https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.ps1 | iex
+$env:MODEL = "inkling"; irm https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.ps1 | iex
 ```
 
 Options: `$env:DISTRO = "Ubuntu-24.04"` (auto-detects an existing `Ubuntu-24.04`, `Ubuntu-22.04`, or Ubuntu 22.04/24.04 `Ubuntu` distro, else defaults to `Ubuntu-24.04`) and `$env:NO_START = "1"` (set up without starting TabbyAPI). The installer never overwrites an existing `.wslconfig`, never force-reboots, and asks before running `wsl --shutdown`. Prefer delegating the whole setup to an AI coding agent? Use the [copy-paste agent prompt](setup.md#or-let-your-coding-agent-set-it-up).
@@ -62,7 +62,7 @@ Options: `$env:DISTRO = "Ubuntu-24.04"` (auto-detects an existing `Ubuntu-24.04`
 4. Clone under your Linux home directory (**never `/mnt/c`**, where loading crawls) and run setup:
 
    ```bash
-   cd ~ && git clone https://github.com/parth-thakre/exl3-rdna4-recipes && cd exl3-rdna4-recipes
+   cd ~ && git clone https://github.com/parth-thakre/rdna4-lab exl3-rdna4-recipes && cd exl3-rdna4-recipes
    setup/setup_wsl2.sh          # or MODEL=glimmer / MODEL=inkling
    serve/run_wsl2.sh            # or MODEL=glimmer / MODEL=inkling
    ```
