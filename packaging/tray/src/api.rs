@@ -1,4 +1,4 @@
-//! A small HTTP client for the EXL3 Companion service. It only ever connects to 127.0.0.1.
+//! A small HTTP client for the RDNA4 Lab service. It only ever connects to 127.0.0.1.
 
 use serde_json::{Value, json};
 use std::fmt;
@@ -55,7 +55,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Error::Offline(why) => write!(f, "EXL3 Companion isn't answering: {why}"),
+            Error::Offline(why) => write!(f, "RDNA4 Lab isn't answering: {why}"),
             Error::Refused(_, message) => f.write_str(message),
         }
     }

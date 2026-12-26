@@ -15,7 +15,7 @@ The two decode columns show how fast the model generated code with greedy decodi
 
 ## Set up once
 
-**Docker or Podman.** Replace `| bash` in the [installer command](../README.md#container) with `| MODEL=qwen38 bash`
+**Docker or Podman.** Replace `| bash` in the [installer command](setup.md#container) with `| MODEL=qwen38 bash`
 or `| MODEL=inkling bash`. If you already have a clone, use [`container/run.sh`](../container/README.md#run) instead.
 The launcher downloads the selected weights and replaces the running container.
 
@@ -30,7 +30,7 @@ setup/build_exllamav3.sh && setup/install_tabby.sh
 ```
 
 Now run the download and launch commands for your model below. Without a model name, `setup/download_models.sh`
-fetches Qwen4. When testing the [API](../README.md#calling-the-api), use the `model_name` from your profile.
+fetches Qwen4. When testing the [API](setup.md#calling-the-api), use the `model_name` from your profile.
 Stop the host server with `serve/stop_tabby.sh` before switching models.
 
 ## Qwen3.8-27B

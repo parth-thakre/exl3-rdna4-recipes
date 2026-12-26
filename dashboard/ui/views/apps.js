@@ -1,3 +1,4 @@
+import { baseURL } from '../api.js';
 import { esc, plain, button, mutate, icon, badge, dot, commandBlock } from '../elements.js';
 
 const names = {'open-webui':'Open WebUI', executor:'Executor.sh', searxng:'SearXNG', hermes:'Hermes', openclaw:'OpenClaw'};
@@ -89,20 +90,26 @@ function credentials(value) {
     ${mutate('saved', 'Dismiss', 'open-webui', 'quiet')}</div>
   </section>`;
 }
-function tags(app, s) {
+function appStatus({id, state, wired, connected}) {
+  // A saved model link survives a container stop. Only CLI agents use it as their status.
+  if (state === 'error') return {tone:'bad', label:'Error'};
+  if (state === 'needs_action') return {tone:'warn', label:'Needs attention'};
+  if (state === 'running') return {tone:'ok', label:connected ? 'Connected' : 'Running'};
+  if ((state === 'installed' || state === 'external') && wired?.model && (id === 'hermes' || id === 'openclaw')) {
+    return {tone:'ok', label:wired.mode === 'default' ? 'Default' : 'Linked'};
+  }
+  return {tone:'', label:state === 'external' ? 'Detected' : plain(state).replace(/^./, c => c.toUpperCase())};
+}
+function tags(app, status) {
   const {wired = {}, state, id} = app;
-  const labels = app.connected ? ['Connected'] : [];
-  if (state === 'needs_action') labels.push('Needs attention');
-  else if (state === 'external') labels.push('External');
-  else if (state === 'stopped') labels.push('Stopped');
-  else if (!['running','installed'].includes(state)) labels.push(plain(state).replace(/^./, c => c.toUpperCase()));
+  const labels = state === 'running' && !app.connected ? [] : [status.label];
   if (id === 'open-webui' && (app.owned || app.connected)) {
     const searchLabel = wired.search === 'other' ? 'Custom' : wired.search === 'unknown' ? 'Unknown' : (providers[wired.search] || 'Off');
     labels.push('Search: ' + searchLabel);
     if (app.owned) labels.push(access[app.share] === 'Local' ? 'Local only' : access[app.share]);
   }
-  if (wired.executor || (id === 'executor' && s.apps.some(a => a.wired?.executor))) labels.push('MCP linked');
-  if (!labels.length) labels.push(wired.mode === 'default' ? 'Default' : wired.model ? 'Linked' : state === 'running' ? 'Running' : 'Installed');
+  if (wired.executor) labels.push('Uses Executor MCP');
+  if (!labels.length) labels.push(status.label);
   return labels.map(badge).join('');
 }
 function appRow(app, s) {
@@ -115,21 +122,20 @@ function appRow(app, s) {
   const expanded = s.expanded === id;
   const controls = actions.map(a => {
     if (a === 'open' && app.url) return button('open', 'Open', id, id === 'open-webui' ? 'primary' : '');
-    if (Object.hasOwn(labels,a)) return mutate('app-' + a, labels[a], id, a === 'stop' ? 'quiet' : '');
+    if (Object.hasOwn(labels,a)) return mutate('app-' + a, labels[a], id);
     if (a === 'disconnect') return mutate('app-disconnect', 'Disconnect', id, 'quiet');
     if (a === 'configure' || (a === 'connect' && connect)) return `<button data-action="expand" data-id="${esc(id)}" aria-controls="config-${esc(id)}"
-      aria-expanded="${expanded}">${a === 'connect' ? 'Connect' : 'Configure'} ${icon('chevron')}</button>`;
+      aria-expanded="${expanded}">${a === 'connect' ? (state === 'external' ? 'Use existing' : 'Connect') : 'Configure'} ${icon('chevron')}</button>`;
     if (a === 'undo' && !config) return mutate('app-undo','Undo',id);
     return '';
   }).join('');
-  const tone = state === 'error' ? 'bad' : state === 'needs_action' ? 'warn' :
-    state === 'running' || app.wired?.model ? 'ok' : '';
+  const status = appStatus(app);
   const message = typeof notice === 'string' ? notice : notice?.message;
   return `<section class="app" aria-labelledby="app-${esc(id)}">
     <div class="app-row row">
-      <div class="identity">${dot(tone, app.connected && state === 'running' ? 'connected' : plain(state))}<strong id="app-${esc(id)}">${esc(appName(app))}</strong></div>
+      <div class="identity">${dot(status.tone, status.label)}<strong id="app-${esc(id)}">${esc(appName(app))}</strong></div>
       <span class="role">${esc(roles[id])}</span>
-      <div class="tags">${tags(app,s)}</div>
+      <div class="tags">${tags(app, status)}</div>
       <div class="actions">${controls}</div>
     </div>
     ${drawer ? `<div id="config-${esc(id)}" class="expander" ${expanded ? '' : 'inert'}>
@@ -144,7 +150,7 @@ export function apps(s) {
   return `${credentials(s.credentials)}
     ${s.apps.map(app => appRow(app, s)).join('') || '<p>' + esc(s.appNotice || 'No apps available.') + '</p>'}
     <details class="coding"><summary>${icon('chevron')}Coding tools</summary>
-      ${commandBlock({label:'Base URL', command:location.origin + '/v1'})}
+      ${commandBlock({label:'Base URL', command:baseURL})}
       ${commandBlock({label:'Model', command:'exl3-local'})}
       <dl>
         <dt>Claude Code</dt><dd>Requires an Anthropic-compatible gateway.</dd>

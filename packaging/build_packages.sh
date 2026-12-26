@@ -19,5 +19,9 @@ stage "$BUILD/packages"
 mkdir -p "$DIST"
 cd "$BUILD"  # nfpm.yaml's paths start here
 for format in "$@"; do
-    VERSION=$VERSION nfpm package --config "$PACKAGING/nfpm.yaml" --packager "$format" --target "$DIST/"
+    case $format in
+        rpm) filename=RDNA4-Lab-x86_64.rpm ;;
+        deb) filename=RDNA4-Lab-amd64.deb ;;
+    esac
+    VERSION=$VERSION nfpm package --config "$PACKAGING/nfpm.yaml" --packager "$format" --target "$DIST/$filename"
 done

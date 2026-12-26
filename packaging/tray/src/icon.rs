@@ -2,7 +2,7 @@
 
 use ksni::Icon;
 
-const SVG: &str = include_str!("../../exl3-companion.svg");
+const SVG: &str = include_str!("../../../dashboard/ui/nemo.svg");
 const SIZES: [usize; 4] = [22, 32, 48, 64];
 /// Samples per pixel in each direction, for smooth edges
 const SAMPLES: usize = 4;
@@ -93,8 +93,8 @@ mod tests {
             let size = icon.width as usize;
             assert_eq!(icon.data.len(), size * size * 4);
             let argb = |x: usize, y: usize| &icon.data[(y * size + x) * 4..][..4];
-            assert_eq!(argb(size / 2, size / 2), [0xff, 0xff, 0x8a, 0x4c], "orange core");
-            assert_eq!(argb(size * 17 / 64, size / 2), [0xff, 0x10, 0x13, 0x17], "dark chip");
+            assert_eq!(argb(size / 2, size / 2), [0xff, 0x21, 0x18, 0x30], "fur");
+            assert_eq!(argb(size * 18 / 64, size / 2), [0xff, 0xff, 0xd3, 0x70], "amber eye");
             assert_eq!(argb(0, 0)[0], 0, "transparent corner");
         }
     }

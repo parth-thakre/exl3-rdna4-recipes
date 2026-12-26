@@ -81,7 +81,7 @@ def main() -> None:
     data = json.loads(DATA_PATH.read_text())
 
     # 1. Top-level keys
-    for key in ("meta", "hardware", "profiles", "benchmarks", "troubleshooting"):
+    for key in ("meta", "hardware", "profiles", "benchmarks", "comparison", "troubleshooting"):
         if key not in data:
             fail(f"missing top-level key: {key}")
 
@@ -112,6 +112,24 @@ def main() -> None:
         if val != versions[var]:
             fail(f"meta.{key}={val!r} does not match setup/versions.sh {var}={versions[var]!r}")
     check_num(meta, "patch_commit_count", "meta")
+
+    # Every model link in the comparison should open a real library entry.
+    catalog = json.loads((ROOT / "serve/companion/profiles.json").read_text())["profiles"]
+    ids = {p["id"] for p in catalog}
+    comparison = data["comparison"]
+    if not isinstance(comparison, list) or not comparison:
+        fail("expected a nonempty model comparison")
+    for i, row in enumerate(comparison):
+        if not isinstance(row, dict) or row.get("id") not in ids:
+            fail(f"comparison[{i}] has no matching model")
+        ids.remove(row["id"])
+        for field in ("model", "variant"):
+            if not isinstance(row.get(field), str) or not row[field].strip():
+                fail(f"comparison[{i}] missing {field}")
+        for metric in ("kld", "decode", "prefill"):
+            check_num(row, metric, f"comparison[{i}]")
+            if row[metric] < 0:
+                fail(f"comparison[{i}].{metric} must be nonnegative")
 
     # 5. Validate profiles + strict numeric field types
     profiles = data["profiles"]

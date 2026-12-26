@@ -1,27 +1,28 @@
-# EXL3 on RDNA4 dashboard
+# RDNA4 Lab interface
 
-A static dashboard without dependencies for running ExLlamaV3 + TabbyAPI on the RX 9070 XT. Recipe and benchmark figures come only from [`data/recipes.json`](data/recipes.json), where every metric cites its source in `notes/measurements.md` or the RX 9070 XT logs. Live figures come from your own server.
+[Launch the app](../docs/companion.md) for model downloads, GPU presets, client integrations and diagnostics. The controller serves this directory at `/`. It also collects activity for requests sent to its OpenAI-compatible endpoint, normally `http://127.0.0.1:8097/v1`. Older links such as `/advanced/#live` open the same interface.
 
-The tabs follow the order of the job:
-
-| Tab | What it does |
+| Section | What you can do |
 |---|---|
-| **Recipes** | Filters by desktop VRAM, RAM, context and workload, with a count of the profiles each choice leaves. It ranks the profiles that fit by the speed that matters for the workload and explains the pick. The launch command (install, container or host) comes first, then the VRAM breakdown and measured speeds. When nothing fits, it lists each single change that would make a profile fit. |
-| **Setup** | Writes configs for Pi, OpenCode, Codex CLI, Claude Code, Cline, Roo Code, Continue, Aider, Open WebUI, T3 Code, curl and the OpenAI SDKs, using the served model id, context window, tool format and accepted effort names. It warns when your server runs a different model or context, and **Check server** verifies the endpoint, key, model, streaming, tool calls and effort. **Measure a run** gives the collector commands for agents and evals. |
-| **Live** | An operator console: window totals, synchronised time-series graphs, per-model and per-client breakdowns, a filterable request log, probes, and loading or switching models. |
-| **Fixes** | A runbook by symptom (won't start, slow, crashes, can't connect, WSL2). Each item gives a check command, the expected result, the fix and the cause, plus search across all checks. |
-| **Benchmarks** | Questions with answers: which profile is fastest (ranked by the metric you pick, marked by whether it fits your rig), what long context costs, what desktop headroom costs, version history, Radiance comparison, chunk size, drafter and accuracy. |
+| **Models** | Use **Library** to download and switch models. In **Recipes**, filter measured profiles by desktop VRAM, RAM and context. Open the matching library entry or expand the terminal commands to run a profile from source. |
+| **Activity** | Select a time window, filter requests by client, model, result or run, and select a timestamp for cache use, first-token latency and draft acceptance. **Charts** and **Models and clients** use the same filters. |
+| **Benchmarks** | Sort by KLD, decode or prefill. Select a model to see its presets in Library. The other views cover context length, headroom, Radiance, engine versions, chunk size, drafters and accuracy. See [measurement notes](../docs/companion.md#benchmark-notes). |
+| **Apps** | Manage integrations or open **Client setup** to generate configuration files and API examples. By default these follow the running model and use the stable `exl3-local` alias. |
+| **Health** | Inspect hardware and storage, run diagnostics, review logs or search **Troubleshooting** by symptom. |
 
-## Preview locally
+The interface uses browser modules and local assets. The reference data lives in [recipes.json](data/recipes.json). The controller loads the tools on first use and queries request history while Activity is visible.
+
+## Use a separate server
+
+To browse recipes and benchmarks or connect to your own TabbyAPI server, serve the same files without the controller.
 
 ```bash
-python3 -m http.server -d dashboard 8080
-# open http://127.0.0.1:8080
+python3 -m http.server 8080 --bind 127.0.0.1 --directory dashboard
 ```
 
-## Live monitor: two ways to connect
+Open [Activity](http://127.0.0.1:8080/#activity) to connect manually. This standalone mode omits the local app's installation and hardware controls. [Demo mode](http://127.0.0.1:8080/?demo=1) simulates the full interface without a GPU or model download.
 
-The page sends nothing until you press Connect. After one successful connection it reconnects on reload.
+Standalone Activity waits for you to press **Connect**. After one successful connection it reconnects on reload.
 
 - **TabbyAPI directly** (`http://127.0.0.1:8096`, key from `tabbyAPI/api_tokens.yml`):
   - The window totals and request log cover probes run from this page.
@@ -40,7 +41,7 @@ The API key stays in `sessionStorage` unless you tick "Remember on this device".
 
 ## Measuring agents and evals
 
-The collector's API and CLI are the same data the dashboard shows, as JSON:
+The collector's API and CLI return the data in Activity as JSON.
 
 ```bash
 python3 serve/tabby_telemetry.py run -- python3 my_eval.py   # OPENAI_BASE_URL points at a fresh run; prints its summary
@@ -57,18 +58,10 @@ python3 dashboard/scripts/validate_data.py      # schema, sources, commit pins, 
 python3 serve/test_tabby_telemetry.py           # the collector: passthrough, logging, summary, series, probe, CLI
 ```
 
-`scripts/mock_tabby.py` is a stdlib test double of TabbyAPI e0a192d8. It covers routes, auth, CORS, CRLF SSE, `usage` and `timings`, tool-call deltas, `/v1/status`, and admin load and unload with progress. Use it to try the Live tab without a GPU:
+`scripts/mock_tabby.py` is a stdlib test double of TabbyAPI e0a192d8. It covers routes, auth, CORS, CRLF SSE, `usage` and `timings`, tool-call deltas, `/v1/status`, and admin load and unload with progress. Use it to try Activity without a GPU.
 
 ```bash
 python3 dashboard/scripts/mock_tabby.py --port 18096 --api-key test --admin-key admin &
 python3 serve/tabby_telemetry.py --listen 127.0.0.1:18097 --upstream http://127.0.0.1:18096 --upstream-key test &
-python3 -m http.server -d dashboard 8080    # Live: connect to http://127.0.0.1:18097 with key "test"
+python3 -m http.server --bind 127.0.0.1 -d dashboard 8080    # Activity, connect to http://127.0.0.1:18097 with key "test"
 ```
-
-## Design notes
-
-- Flat panels with 1px rules and no shadows. Numbers have tabular figures, and labels are in sentence case. The fonts are IBM Plex Mono and Sans if they are installed, else the system's: the page loads nothing from the internet.
-- Orange is a signal: primary actions, the selected tab, VRAM growth to peak, and live traces.
-- Recipes, Setup, Fixes and Benchmarks share one layout: a list on the left and the working surface on the right. Live uses stacked strip graphs with one crosshair.
-- Dark and light themes via `[data-theme]` on `<html>`. Every text and surface pair meets WCAG AA.
-- At 390px the layout reorders rather than stacks: the rig collapses to a one-line summary, the selected profile comes before the list, and navigation lists become selects.

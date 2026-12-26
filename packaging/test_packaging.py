@@ -29,7 +29,7 @@ sys.path.insert(0, str(REPO / "serve"))
 from test_helpers import find_free_port as free_port  # noqa: E402
 
 COMMAND = PACKAGING / "exl3-companion"
-TRAY = PACKAGING / "tray/target/release/exl3-tray"
+TRAY = PACKAGING / "tray/target" / os.environ.get("TRAY_TARGET", "") / "release/exl3-tray"
 VERSION = re.search(r'^VERSION = "(.+)"$', (REPO / "serve/tabby_telemetry.py").read_text(), re.M)[1]
 
 RECORDER = """\
@@ -200,10 +200,13 @@ class AppDir(unittest.TestCase):
             subprocess.run([str(PACKAGING / "build_appimage.sh"), "--dry-run"], env=env, check=True, stdout=subprocess.DEVNULL)
             appdir = build / "EXL3-Companion.AppDir"
             app = appdir / "usr/lib/exl3-companion"
-            for name in ("AppRun", "exl3-companion.desktop", "exl3-companion.svg", ".DirIcon"):
+            self.assertEqual((appdir / ".DirIcon").read_bytes(), (app / "recipe/dashboard/ui/nemo.svg").read_bytes())
+            for name in ("AppRun", "exl3-companion.desktop", "exl3-companion.svg"):
                 self.assertTrue((appdir / name).exists(), name)
             for name in (
-                "serve/controller.py", "serve/companion/profiles.json", "serve/companion/ui/index.html", "container/run.sh",
+                "serve/controller.py", "serve/companion/profiles.json", "dashboard/ui/app.js", "dashboard/ui/nemo.png",
+                "dashboard/app.js", "dashboard/styles.css", "dashboard/ui/styles.css", "dashboard/ui/views/models.js",
+                "container/run.sh",
                 "container/image.sh", "setup/gpu_check.sh", "dashboard/index.html", "dashboard/data/recipes.json", "triage.sh", "LICENSE",
             ):
                 self.assertTrue((app / "recipe" / name).is_file(), name)
@@ -220,7 +223,7 @@ class Files(unittest.TestCase):
         entry.optionxform = str
         entry.read(PACKAGING / "exl3-companion.desktop")
         want = {
-            "Type": "Application", "Name": "EXL3 Companion", "Exec": "exl3-companion open", "Terminal": "false",
+            "Type": "Application", "Name": "RDNA4 Lab", "Exec": "exl3-companion open", "Terminal": "false",
             "Categories": "Utility;Development;", "Icon": "exl3-companion", "StartupNotify": "true",
         }
         self.assertEqual(want, {k: entry["Desktop Entry"].get(k) for k in want})
@@ -252,7 +255,7 @@ class Files(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp, "repo")
             for name in ("packaging/common.sh", "packaging/exl3-companion", "packaging/launcher.py", "packaging/exl3-companion.desktop",
-                         "packaging/exl3-companion.svg", "serve/tabby_telemetry.py", "serve/controller.py"):
+                         "dashboard/ui/nemo.svg", "serve/tabby_telemetry.py", "serve/controller.py"):
                 (repo / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(REPO / name, repo / name)
             for command in (["init", "-q"], ["add", "."]):
@@ -262,7 +265,10 @@ class Files(unittest.TestCase):
             stage = f'source "{repo}/packaging/common.sh"; stage "$BUILD/packages"'
             subprocess.run(["bash", "-euc", stage], env={**os.environ, "BUILD": tmp}, check=True)
             recipe = Path(tmp, "packages/usr/lib/exl3-companion/recipe")
-            self.assertEqual({p.name for p in (recipe / "serve").iterdir()}, {"tabby_telemetry.py", "controller.py"})
+            self.assertEqual(
+                {str(p.relative_to(recipe)) for p in recipe.rglob("*") if p.is_file()},
+                {"serve/tabby_telemetry.py", "serve/controller.py", "dashboard/ui/nemo.svg"},
+            )
             self.assertEqual((recipe / "serve/controller.py").read_text(), "# changed, not committed\n")
 
     def test_versions_agree(self) -> None:
@@ -270,7 +276,7 @@ class Files(unittest.TestCase):
         self.assertIn(f'\nversion = "{VERSION}"\n', cargo)
 
     def test_scripts_parse(self) -> None:
-        for name in ("exl3-companion", "AppRun", "common.sh", "build_appimage.sh", "build_packages.sh"):
+        for name in ("exl3-companion", "AppRun", "common.sh", "build_appimage.sh", "build_packages.sh", "build_release.sh"):
             subprocess.run(["bash", "-n", str(PACKAGING / name)], check=True)
 
 

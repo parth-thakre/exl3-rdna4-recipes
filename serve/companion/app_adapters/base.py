@@ -39,7 +39,7 @@ KEEP_BACKUPS = 5
 # First on an installer's PATH. sudo without a password would change the system without anyone having been asked.
 NO_ADMIN = """\
 #!/bin/sh
-echo "${0##*/}: a password is required (EXL3 Companion doesn't give installers administrator rights)" >&2
+echo "${0##*/}: a password is required (RDNA4 Lab doesn't give installers administrator rights)" >&2
 exit 1
 """
 
@@ -398,7 +398,7 @@ class ContainerApp(Adapter):
         if found is None:
             return
         if not found["ours"]:
-            raise JobFailed(f"A container named {self.container} exists that EXL3 Companion didn't create. It won't be changed.", "conflict")
+            raise JobFailed(f"A container named {self.container} exists that RDNA4 Lab didn't create. It won't be changed.", "conflict")
         if found["running"]:
             run([self.engine, "stop", "-t", "20", self.container], timeout=60)
         run([self.engine, "rm", "-f", self.container], timeout=60)
@@ -438,7 +438,7 @@ class ContainerApp(Adapter):
         job.update(message=f"Stopping {self.name}")
         found = self.inspect()
         if found is None or not found["ours"]:
-            raise JobFailed(f"EXL3 Companion has no {self.name} container to stop", "conflict")
+            raise JobFailed(f"RDNA4 Lab has no {self.name} container to stop", "conflict")
         self.must(job, [self.engine, "stop", "-t", "20", self.container], f"Couldn't stop {self.name}")
 
     def container_state(self) -> tuple[str, bool, str | None]:
@@ -449,7 +449,7 @@ class ContainerApp(Adapter):
             return ("running" if named["running"] else "stopped"), False, None
         if named:
             return "external", False, (
-                f"A container named {self.container} exists that EXL3 Companion didn't create. It won't be changed; Connect can "
+                f"A container named {self.container} exists that RDNA4 Lab didn't create. It won't be changed; Connect can "
                 "use it as it is."
             )
         others = [c for c in containers if self.image_name in c["image"].lower() and not c["ours"]]

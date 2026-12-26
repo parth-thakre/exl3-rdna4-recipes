@@ -171,6 +171,10 @@ class ProfilesTest(unittest.TestCase):
             for env in [r["env"] for r in map(p.recipe, MODES)] + [x["overrides"] for x in p["presets"]]:
                 own = {k: v for k, v in env.items() if k not in p["env"]}
                 self.assertEqual(p.check_overrides(own), own, p.id)
+        nemo = CATALOG.require("nemochonk-256k")
+        self.assertIsNone(nemo.mode_of({"MODEL": "nemochonk"}))
+        self.assertEqual(nemo.mode_of({"MODEL": "nemochonk", "SPLIT": "368", "CHUNK": "8192"}), "full_gpu")
+        self.assertEqual(nemo.mode_of({"MODEL": "nemochonk", "SPLIT": "400", "CHUNK": "8192"}), "desktop")
 
     def test_overrides_are_an_allowlist(self) -> None:
         p = CATALOG.require("qwen4-256k")
@@ -430,6 +434,22 @@ class SecurityTest(ServerCase):
             self.assertRegex(url, rf"^http://127\.0\.0\.1:{self.port}/#c=[\w-]{{40,}}$")
             self.assertNotIn(self.token, url)
 
+    def test_shared_interface_and_legacy_urls(self) -> None:
+        code, headers, page = self.request("GET", "/", token=False)
+        self.assertEqual(code, 200)
+        self.assertIn(b'data-runtime="local"', page)
+        self.assertIn(b'href="#activity"', page)
+        self.assertIn(b'href="#benchmarks"', page)
+        self.assertIn("connect-src 'self';", headers["Content-Security-Policy"])
+        self.assertEqual(self.request("GET", "/advanced/")[2], page)
+        for path in ("ui/app.js", "ui/api.js", "ui/styles.css", "ui/nemo.png", "app.js", "styles.css", "data/recipes.json"):
+            status, _, asset = self.request("GET", "/" + path, token=False)
+            self.assertEqual(status, 200, path)
+            self.assertEqual(asset, self.request("GET", "/advanced/" + path)[2])
+        for old in ("/ui/", "/ui/index.html"):
+            status, headers, _ = self.request("GET", old)
+            self.assertEqual((status, headers["Location"]), (301, "/"))
+
     def test_static_files_stay_in_their_folder(self) -> None:
         for path in ("/ui/../profiles.json", "/ui/%2e%2e/profiles.json", "/ui/../state.py", "/ui/%2e%2e/state.py", "/advanced/../serve/controller.py", "/advanced/scripts/mock_tabby.py"):
             self.assertNotEqual(self.request("GET", path)[0], 200, path)
@@ -446,6 +466,14 @@ class ControllerSmokeTest(ServerCase):
         env = self.run_env()
         self.assertEqual((env["MODEL"], env["SPLIT"], env["CT"]), ("qwen4", "128", "podman"))
         self.assertNotIn("EXL3_TUNING", env)
+        catalog = self.get("/api/models")
+        active = catalog["active"]
+        self.assertEqual((active["mode"], active["context"], active["slots"]), ("full_gpu", 261888, 4))
+        inkling = next(m for m in catalog["models"] if m["id"] == "inkling-128k")
+        desktop = inkling["modes"]["desktop"]
+        self.assertEqual(desktop["draft"], "mtp")
+        self.assertGreater(desktop["free_ram_gib"], 0)
+        self.assertGreater(desktop["max_held_mib"], 0)
         self.assertEqual([m["id"] for m in self.get("/v1/models")["data"]], ["exl3-local"])
 
         err = self.post("/api/models/qwen38-96k/start", {}, 409)["error"]
@@ -460,12 +488,25 @@ class ControllerSmokeTest(ServerCase):
 
         code, _, raw = self.request("POST", "/v1/chat/completions", {"model": "exl3-local", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 4}, token=False)
         self.assertEqual((code, json.loads(raw)["object"]), (200, "chat.completion"))
-        self.assertEqual(len(self.get("/api/logs")["requests"]), 1)
+        self.assertEqual(len(self.get("/api/logs", token=False)["requests"]), 1)
+        self.assertEqual(self.get("/api/metrics/summary?window=1h", token=False)["requests"], 1)
+        series = self.get("/api/metrics/series?window=1h&step=30s", token=False)
+        self.assertIn("gen_tps", series)
+        self.assertIn("ttft_ms", series)
 
         self.assertEqual(self.post("/api/models/stop", {}, 409)["error"]["confirm"], ["requests_in_flight"])
         self.assertEqual(self.wait_job(self.post("/api/models/stop", {"confirm": ["requests_in_flight"]})["job_id"])["state"], "succeeded")
         self.assertEqual(self.get("/api/models")["active"]["state"], "stopped")
         self.post("/api/models/stop", {}, 409)
+
+    def test_custom_launch_without_server_limits(self) -> None:
+        models = self.state.models
+        env = {"MODEL": "qwen4", "CTX": "64k", "BATCH": "1", "SPLIT": "144"}
+        with (mock.patch.object(self.state.usage, "snapshot", return_value={"ready": True, "since_ms": 1}),
+              mock.patch.object(models, "model_card", return_value={}),
+              mock.patch.object(models, "container", return_value={"running": True, "env": env})):
+            live = models.active()
+            self.assertEqual((live["mode"], live["context"], live["slots"]), (None, 64 * 1024 - 256, 1))
 
     def test_detect_storage_space_and_diagnostics(self) -> None:
         d = self.get("/api/system/detect")

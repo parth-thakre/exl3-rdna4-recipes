@@ -1,6 +1,6 @@
 # Qwen4-35B-A3B on 16 GB VRAM
 
-[Quick start](../README.md#quick-start) · [Sharing the GPU](#sharing-the-gpu) · [1M measurements](#native-1m-scaling) · [Switch quants](#switching-quants)
+[Quick start](setup.md#container) · [Sharing the GPU](#sharing-the-gpu) · [1M measurements](#native-1m-scaling) · [Switch quants](#switching-quants)
 
 Start with **256k** for coding, tools and images. One request can use nearly the entire cache, or up to four can share it.
 For a single long text prompt, **`CTX=1m`** frees space for a million tokens by moving another 112 experts per layer to the CPU.
@@ -20,7 +20,7 @@ n-gram table from disk during inference.
 | Fresh prefill, tok/s | 2,632–2,808 at 16k–252k | 1,880 at 1,032k |
 
 On the host, run `serve/stop_tabby.sh` before switching presets. The [container launcher](../container/README.md)
-replaces the running server for you. You can [test either setup](../README.md#calling-the-api) with the same request.
+replaces the running server for you. You can [test either setup](setup.md#calling-the-api) with the same request.
 
 ## Sharing the GPU
 

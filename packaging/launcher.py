@@ -77,7 +77,7 @@ def own_version() -> str:
     """The version the service in this package reports in /api/status."""
     found = re.search(r'^VERSION = "([^"]+)"', (RECIPE / "serve/tabby_telemetry.py").read_text(encoding="utf-8"), re.M)
     if not found:
-        raise Failed("This copy of EXL3 Companion is incomplete. Install it again.")
+        raise Failed("This copy of RDNA4 Lab is incomplete. Install it again.")
     return found[1]
 
 
@@ -120,7 +120,7 @@ def token() -> str:
     try:
         return (STATE / "control.token").read_text(encoding="ascii").strip()
     except (OSError, ValueError):
-        raise Failed(f"Can't read {STATE / 'control.token'}. Run exl3-companion stop, then open EXL3 Companion again.") from None
+        raise Failed(f"Can't read {STATE / 'control.token'}. Run exl3-companion stop, then open RDNA4 Lab again.") from None
 
 
 # ---- Who has the port ----
@@ -231,7 +231,7 @@ def ask(question: str) -> bool | None:
     if sys.stdin.isatty() and sys.stderr.isatty():
         print(f"{question} [y/N] ", end="", file=sys.stderr, flush=True)
         return sys.stdin.readline().strip().lower() in ("y", "yes")
-    title = ("--title", "EXL3 Companion")
+    title = ("--title", "RDNA4 Lab")
     code = dialog(*title, "--yesno", question, zenity=("--question", *title, "--no-markup", "--text", question))
     return None if code is None else code == 0
 
@@ -241,10 +241,10 @@ def report(message: str) -> None:
     print(f"exl3-companion: {message}", file=sys.stderr)
     if sys.stderr.isatty():
         return
-    title = ("--title", "EXL3 Companion")
+    title = ("--title", "RDNA4 Lab")
     shown = dialog(*title, "--error", message, zenity=("--error", *title, "--no-markup", "--text", message))
     if shown is None and shutil.which("notify-send"):
-        subprocess.run(["notify-send", "EXL3 Companion", message], stderr=subprocess.DEVNULL)
+        subprocess.run(["notify-send", "RDNA4 Lab", message], stderr=subprocess.DEVNULL)
 
 
 # ---- Starting and stopping ----
@@ -290,7 +290,7 @@ def start_service() -> None:
     names = sorted(k for k in os.environ if SERVICE_ENV.fullmatch(k))
     # KillMode=process: stopping the service mustn't take Podman's network helpers, and so the containers, with it
     argv = [
-        "--collect", "--quiet", "--description=EXL3 Companion",
+        "--collect", "--quiet", "--description=RDNA4 Lab",
         "-p", "KillMode=process", "-p", "Type=exec", *(f"--setenv={k}" for k in names), "--", own_command(), "daemon",
     ]
     log = STATE / "companion.log"
@@ -311,7 +311,7 @@ def start_service() -> None:
             if request("GET", "/api/status", timeout=2.0).get("companion") is True:
                 return
         time.sleep(0.2)
-    raise Failed(f"EXL3 Companion didn't start. The reason is in: {where}")
+    raise Failed(f"RDNA4 Lab didn't start. The reason is in: {where}")
 
 
 def busy() -> bool | None:
@@ -349,19 +349,19 @@ def ensure_service(replace: bool = False) -> None:
         elif on_port.kind == "collector":
             question = (
                 f"Port {PORT} is used by the plain telemetry collector (tabby_telemetry.py, process {on_port.pid}). "
-                "EXL3 Companion includes it. Stop it and start EXL3 Companion instead?"
+                "RDNA4 Lab includes it. Stop it and start RDNA4 Lab instead?"
             )
             answer = True if replace else ask(question)
             if not answer:
-                how = "" if answer is False else " Run exl3-companion open --replace to stop it and start EXL3 Companion."
-                raise Failed(f"The telemetry collector (process {on_port.pid}) still has port {PORT}, which EXL3 Companion needs.{how}")
+                how = "" if answer is False else " Run exl3-companion open --replace to stop it and start RDNA4 Lab."
+                raise Failed(f"The telemetry collector (process {on_port.pid}) still has port {PORT}, which RDNA4 Lab needs.{how}")
             terminate(on_port.pid)
         elif on_port.kind == "stuck":
-            raise Failed(f"EXL3 Companion (process {on_port.pid}) isn't answering. Run exl3-companion stop, then try again.")
+            raise Failed(f"RDNA4 Lab (process {on_port.pid}) isn't answering. Run exl3-companion stop, then try again.")
         elif on_port.kind == "other":
             raise Failed(
-                f"Port {PORT} is used by {on_port.describe()}. Stop it, then open EXL3 Companion again. "
-                "Your apps are set up for this port, so EXL3 Companion doesn't use another."
+                f"Port {PORT} is used by {on_port.describe()}. Stop it, then open RDNA4 Lab again. "
+                "Your apps are set up for this port, so RDNA4 Lab doesn't use another."
             )
         start_service()
 
@@ -391,7 +391,7 @@ def finish_job(job_id: str) -> None:
         if job["state"] in ("succeeded", "cancelled"):
             return
         time.sleep(0.3)
-    raise Failed("Stopping took too long. Open EXL3 Companion to see what is still running.")
+    raise Failed("Stopping took too long. Open RDNA4 Lab to see what is still running.")
 
 
 def stop_containers() -> None:
@@ -412,7 +412,7 @@ def stop_containers() -> None:
         except Refused as exc:
             if exc.code != "conflict":
                 raise
-            print(exc)  # it isn't running after all, or EXL3 Companion didn't start it
+            print(exc)  # it isn't running after all, or RDNA4 Lab didn't start it
 
 
 # ---- Commands ----
@@ -472,11 +472,11 @@ def cmd_stop(args: argparse.Namespace) -> int:
                     raise Failed("The service isn't answering, so it can't stop the model. Run exl3-companion stop, then open it again.")
                 stop_containers()
             terminate(on_port.pid)
-            print("EXL3 Companion is stopped" + ("" if args.all else ". A running model stays up; --all stops it too."))
+            print("RDNA4 Lab is stopped" + ("" if args.all else ". A running model stays up; --all stops it too."))
         elif args.all:
-            raise Failed("The service isn't running, and only it can stop the model and chat. Open EXL3 Companion first.")
+            raise Failed("The service isn't running, and only it can stop the model and chat. Open RDNA4 Lab first.")
         else:
-            print("EXL3 Companion isn't running")
+            print("RDNA4 Lab isn't running")
         stop_tray()  # last: its Quit runs this command
     return 0
 
@@ -512,7 +512,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="exl3-companion", description="Run local models on an RX 9070 or RX 9070 XT.")
     p.add_argument("--version", action="version", version=own_version())
     sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
-    c = sub.add_parser("open", help="start EXL3 Companion if needed and open its page")
+    c = sub.add_parser("open", help="start RDNA4 Lab if needed and open its page")
     c.add_argument("--replace", action="store_true", help=f"stop a plain telemetry collector on port {PORT} without asking")
     c.set_defaults(run=cmd_open)
     sub.add_parser("daemon", help="run the service in the foreground").set_defaults(run=cmd_daemon)

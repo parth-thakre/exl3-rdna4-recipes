@@ -1,4 +1,4 @@
-//! EXL3 Companion's tray icon: what the model is doing, and Open, Chat, Start/Stop and Quit.
+//! RDNA4 Lab's tray icon: what the model is doing, and Open, Chat, Start/Stop and Quit.
 //!
 //! It shows what the service on 127.0.0.1:8097 says and asks it to make changes. Only starting and quitting the service
 //! itself go through the exl3-companion command (EXL3_COMPANION_COMMAND, else the one next to this program). Where there
@@ -164,7 +164,7 @@ impl ksni::Tray for Tray {
         "exl3-companion".into()
     }
     fn title(&self) -> String {
-        "EXL3 Companion".into()
+        "RDNA4 Lab".into()
     }
     /// The picture itself, because an AppImage's icon isn't in the icon theme
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
@@ -276,7 +276,7 @@ fn open(address: &str) {
 }
 
 fn notify(message: &str) {
-    launch(Path::new("notify-send"), &["--app-name=EXL3 Companion", "EXL3 Companion", message]);
+    launch(Path::new("notify-send"), &["--app-name=RDNA4 Lab", "RDNA4 Lab", message]);
 }
 
 fn launcher() -> PathBuf {
@@ -320,7 +320,7 @@ fn run() -> Result<(), String> {
     let handle = match tray.spawn() {
         Ok(handle) => handle,
         Err(e) => {
-            eprintln!("exl3-tray: no tray here ({e}); the app menu opens EXL3 Companion");
+            eprintln!("exl3-tray: no tray here ({e}); the app menu opens RDNA4 Lab");
             return Ok(());
         }
     };

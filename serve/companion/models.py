@@ -19,7 +19,7 @@ from . import CONTAINER, LABEL, MODEL_ALIAS, ApiError
 from .detect import System
 from .jobs import Job, JobFailed, Jobs
 from .proc import clean_env, kill_group, run
-from .profiles import MODES, Catalog, Profile
+from .profiles import FULL_GPU, MODES, Catalog, Profile
 from .state import Store
 
 if TYPE_CHECKING:
@@ -141,7 +141,7 @@ class Models:
             params = data.get("parameters") if isinstance(data.get("parameters"), dict) else {}
             card = {
                 "served_model": data.get("id"), "context": params.get("max_seq_len") or data.get("max_model_len"),
-                "vision": params.get("use_vision"),
+                "vision": params.get("use_vision"), "slots": params.get("max_batch_size"),
             }
             self._card = (snap["since_ms"], card)
         return self._card[1]
@@ -167,9 +167,21 @@ class Models:
         if snap["ready"]:
             profile = self.running_profile()
             card = self.model_card()
+            mode = self.running_mode(profile)
+            context, slots = card.get("context"), card.get("slots")
+            # Custom container settings can have no matching preset. Never infer a host install's
+            # live settings from the catalog or from an old, stopped container.
+            container = self.container()
+            if profile and container and container["running"]:
+                env = container["env"]
+                if not context:
+                    context = profile.expected(mode or FULL_GPU, {**env, "CTX": env.get("CTX", "").lower()})["context"]
+                if not slots:
+                    batch = env.get("BATCH", "")
+                    slots = int(batch) if batch.isdecimal() else profile.recipe(mode or FULL_GPU)["slots"]
             return {
-                **out, "id": profile.id if profile else card.get("served_model"), "state": "ready", "mode": self.running_mode(profile),
-                "since": tabby_telemetry.epoch_ms_to_iso(snap["since_ms"]), "context": card.get("context"),
+                **out, "id": profile.id if profile else card.get("served_model"), "state": "ready", "mode": mode,
+                "since": tabby_telemetry.epoch_ms_to_iso(snap["since_ms"]), "context": context, "slots": slots,
             }
         c = self.container()
         if c and c["running"]:
@@ -263,9 +275,9 @@ class Models:
             blockers.append({"code": code, "title": title, "detail": detail, "status": "fail", "action": action})
 
         if not gpu["found"]:
-            block("gpu_present", "No AMD graphics card found", "EXL3 Companion needs an RX 9070 or RX 9070 XT.")
+            block("gpu_present", "No AMD graphics card found", "RDNA4 Lab needs an RX 9070 or RX 9070 XT.")
         elif not gpu["supported"]:
-            block("gpu_supported", f"{gpu['name']} isn't supported", "EXL3 Companion needs an RX 9070 or RX 9070 XT.")
+            block("gpu_supported", f"{gpu['name']} isn't supported", "RDNA4 Lab needs an RX 9070 or RX 9070 XT.")
         if not engine["ready"]:
             block("engine", engine["issue"], "Models run in a container.", "Show the command" if engine["fix"] else None, engine["fix"])
         if not storage["writable"]:
@@ -289,12 +301,15 @@ class Models:
             for mode in MODES:
                 recipe, fit = p.recipe(mode), p.fit(m, self.catalog.card_mib, mode)
                 modes[mode] = {
-                    "fit": fit["fit"], "fit_reason": fit["reason"], **{k: recipe[k] for k in ("context", "slots", "speed_tps", "env", "note")},
+                    "supported": recipe["fit"] != "none", "fit": fit["fit"], "fit_reason": fit["reason"],
+                    **{k: recipe[k] for k in ("context", "slots", "speed_tps", "env", "note")},
                     "vision": p.expected(mode, p.settings(mode))["vision"],
+                    "free_ram_gib": p.free_ram_gib(mode), "max_held_mib": recipe.get("max_held_mib"),
+                    "draft": p.settings(mode).get("DRAFT", "mtp" if p["container_model"] == "nemochonk" else "dflash2"),
                 }
             env = p.settings(default)
             on_disk = p.disk_bytes(folder, env)
-            keys = ("tagline", "context", "slots", "tools", "min_ram_gb", "download_gb", "presets", "overrides")
+            keys = ("served_model", "tagline", "context", "slots", "tools", "min_ram_gb", "download_gb", "presets", "overrides")
             rows.append({
                 "id": p.id, "name": p.name, **{k: p[k] for k in keys},
                 "downloaded": p.downloaded(folder, env),
@@ -366,7 +381,7 @@ class Models:
         up = self._is_up()
         if up and not (self.container(max_age=0) or {}).get("running"):
             raise ApiError(
-                "conflict", "A model server that EXL3 Companion didn't start is using the graphics card. Stop it first.",
+                "conflict", "A model server that RDNA4 Lab didn't start is using the graphics card. Stop it first.",
                 *self._host_install(),
             )
         m = self._measure_now()
@@ -478,7 +493,7 @@ class Models:
         if not c or not c["running"]:
             if self.state.usage.ready:
                 raise ApiError(
-                    "conflict", "EXL3 Companion didn't start this model server, so it can't stop it.", *self._host_install(),
+                    "conflict", "RDNA4 Lab didn't start this model server, so it can't stop it.", *self._host_install(),
                 )
             raise ApiError("conflict", "No model is running")
         engine = self.engine()["selected"]

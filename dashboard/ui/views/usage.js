@@ -1,4 +1,4 @@
-import { $, button, mutate, number, duration, esc, dot, icon } from '../elements.js';
+import { $, button, mutate, number, duration, esc, icon } from '../elements.js';
 import { modelName } from './models.js';
 import { appName } from './apps.js';
 
@@ -7,12 +7,17 @@ const chart = $('#chart');
 const bars = Array.from({length:12}, (_, i) => {
   const bar = document.createElement('span');
   bar.tabIndex = i ? -1 : 0;
-  bar.setAttribute('role','img');
+  bar.setAttribute('role','link');
   bar.append(document.createElement('i'));
   chart.append(bar);
   return bar;
 });
 chart.addEventListener('keydown', event => {
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault();
+    $('#activity-link').click();
+    return;
+  }
   if (event.key === 'Escape') chart.classList.add('dismissed');
   const offset = {ArrowLeft:-1, ArrowRight:1}[event.key];
   if (!offset) return;
@@ -36,10 +41,6 @@ export function shortcuts(s) {
   const links = s.apps.filter(a => a.url && a.actions?.includes('open')).map(a =>
     `<button class="shortcut" data-action="open" data-id="${esc(a.id)}">${icon(icons[a.id] || 'apps')}
       ${esc(appName(a))}${icon('external')}</button>`);
-  if (s.active?.state === 'ready') {
-    const name = modelName(s.models.find(m => m.id === s.active.id) || s.active);
-    links.push(`<div class="shortcut">${dot('ok','Running')}<span title="${esc(name)}">${esc(name)}</span>${mutate('stop','Stop','','mini')}</div>`);
-  }
   $('#shortcuts').hidden = !links.length;
   update('#links', links.join(''));
 }
@@ -60,8 +61,10 @@ export function usage(s) {
     : rate == null ? '—' : number(rate, 0) + ' tok/s';
   $('#speed').classList.toggle('live', live || reading);
   $('#speed').title = failing ? '' : live ? 'Generating' : reading ? 'Reading prompt' : on ? 'Last generation' : 'Off';
-  $('#totals').textContent = hour.tokens == null ? '—' :
-    compact.format(hour.tokens).replace('K','k') + ' tok · ' + number(hour.requests,0) + ' req (1h)';
+  $('#phase').textContent = failing ? 'Recovery' : reading ? 'Prompt' : live ? 'Generating' : 'Last generation';
+  $('#compact-speed').textContent = !on ? '' : failing ? 'Check GPU' : $('#speed').textContent;
+  $('#requests').textContent = hour.requests == null ? '' : number(hour.requests,0) + (hour.requests === 1 ? ' request' : ' requests');
+  $('#totals').textContent = hour.tokens == null ? '—' : compact.format(hour.tokens).replace('K','k') + ' tokens';
   $('#totals').title = number(hour.read) + ' read · ' + number(hour.generated) + ' generated';
   const buckets = hour.buckets || [];
   const peak = Math.max(1, ...buckets);
@@ -71,21 +74,29 @@ export function usage(s) {
     bar.dataset.tip = label;
     bar.firstChild.style.height = ((buckets[i] || 0) / peak * 100) + '%';
   });
-  $('#uptime').textContent = on && server.on_s != null ? 'On ' + duration(server.on_s)
+  $('#uptime').textContent = on && server.on_s != null ? 'Up ' + duration(server.on_s)
     + (server.active_pct == null ? '' : ' · ' + number(server.active_pct,0) + '% active') : '';
   $('#uptime').title = server.observed_pct != null && server.observed_pct < 95 ? 'Activity since monitoring started' : '';
   const vram = mib => mib == null ? '—' : number(mib / 1024);
   const used = gpu?.vram_used_mib ?? s.system.gpu.vram_used_mib;
   const total = gpu?.vram_total_mib ?? s.system.gpu.vram_total_mib;
-  $('#memory').textContent = (total == null ? 'GPU unavailable' : vram(used) + '/' + vram(total) + ' GiB')
-    + (gpu?.temp_c == null ? '' : ' · ' + number(gpu.temp_c,0) + '°C');
+  $('#gpu-name').textContent = s.system.gpu.name?.replace(/^(AMD )?Radeon /, '') || 'Graphics';
+  $('#temperature').textContent = gpu?.temp_c == null ? '' : number(gpu.temp_c,0) + ' °C';
+  const known = used != null && total > 0;
+  $('#memory').textContent = known ? vram(used) + ' / ' + vram(total) + ' GiB' : 'Unavailable';
+  $('#vram-fill').style.width = (known ? Math.min(100, Math.max(0, used / total * 100)) : 0) + '%';
+  $('#free').textContent = known ? vram(Math.max(0, total - used)) + ' GiB free' : '';
   const target = [s.last, s.system.recommendation?.profile_id, ...s.models.map(m => m.id)]
     .map(id => s.models.find(m => m.id === id && m.downloaded && m.fit !== 'none')).find(Boolean);
-  const start = target || s.models.find(m => m.id === s.system.recommendation?.profile_id && m.fit !== 'none');
+  const start = !s.system.blockers?.length ? target : null;
   const quick = failing ? mutate('restart','Restart',s.active.id,'mini') : on ? mutate('stop','Stop','','mini')
     : ['starting','stopping'].includes(s.active?.state) ? '<button class="mini" disabled>Wait…</button>'
-    : start && !s.system.blockers?.length ? mutate('start','Start',start.id,'mini')
-    : '<a class="button mini" href="#settings">Health</a>';
+    : start ? mutate('start','Start',start.id,'mini') : '';
+  if (!on && start && s.active?.state === 'stopped') {
+    $('#model-name').textContent = modelName(start);
+    $('#model-name').title = 'Stopped';
+  }
+  $('#phase').parentElement.hidden = !on;
   update('#quick', quick);
 }
 

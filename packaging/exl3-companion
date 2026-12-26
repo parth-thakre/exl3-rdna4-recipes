@@ -1,5 +1,5 @@
 #!/bin/bash
-# EXL3 Companion's command, the same in the AppImage, the .rpm, the .deb and a checkout:
+# RDNA4 Lab's command, the same in the AppImage, the .rpm, the .deb and a checkout:
 #   exl3-companion open | daemon | tray | stop [--all] | status
 # This part only cleans the environment and finds a Python; launcher.py next to it does the work.
 set -euo pipefail
@@ -21,7 +21,7 @@ for python in "$here/../python/bin/python3" /usr/bin/python3 python3 python3.14 
         exec "$python" -I -B "$here/launcher.py" "$@"
     fi
 done
-message="EXL3 Companion needs Python 3.11 or newer. Install it, or use the AppImage, which includes it."
+message="RDNA4 Lab needs Python 3.11 or newer. Install it, or use the AppImage, which includes it."
 echo "exl3-companion: $message" >&2
-[ -t 2 ] || notify-send "EXL3 Companion" "$message" 2>/dev/null || true
+[ -t 2 ] || notify-send "RDNA4 Lab" "$message" 2>/dev/null || true
 exit 1

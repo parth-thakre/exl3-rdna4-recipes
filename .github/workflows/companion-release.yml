@@ -1,4 +1,4 @@
-# Build EXL3 Companion's AppImage, .rpm and .deb. A companion-v* tag also publishes them as a GitHub release; a manual
+# Build RDNA4 Lab’s AppImage, .rpm and .deb. A companion-v* tag also publishes them as a GitHub release; a manual
 # run only keeps them as an artifact.
 name: companion-release
 on:
@@ -23,6 +23,11 @@ jobs:
           source packaging/common.sh
           [ "$GITHUB_REF_NAME" = "companion-v$VERSION" ] ||
               { echo "$GITHUB_REF_NAME was pushed, but VERSION in serve/tabby_telemetry.py is $VERSION" >&2; exit 1; }
+      - name: Check the pinned inference image
+        run: |
+          source container/image.sh
+          git fetch --depth=1 origin "$IMAGE_COMMIT"
+          .github/scripts/check_image.sh
       - name: Tools
         run: |
           sudo apt-get update -q && sudo apt-get install -y --no-install-recommends rpm  # to look into the .rpm below
@@ -40,23 +45,23 @@ jobs:
           python3 serve/test_controller.py
           python3 serve/test_apps.py
           python3 serve/test_tabby_telemetry.py
-      - name: Build
-        run: |
-          packaging/build_appimage.sh
-          packaging/build_packages.sh
-          cd packaging/dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+      - name: Build and verify release files
+        run: packaging/build_release.sh
       - name: Try the packages
         run: |
           source packaging/common.sh
-          file "$TRAY" | grep -E 'static(ally|-pie) linked'
-          [ "$(packaging/dist/EXL3-Companion-x86_64.AppImage --appimage-extract-and-run --version)" = "$VERSION" ]
           sudo apt-get install -y --no-install-recommends ./packaging/dist/*.deb
           [ "$(exl3-companion --version)" = "$VERSION" ]
           rpm -qp --requires packaging/dist/*.rpm | grep -Fx 'python3 >= 3.11'
       - uses: actions/upload-artifact@v4
         with:
-          name: exl3-companion
-          path: packaging/dist/
+          name: rdna4-lab
+          path: |
+            packaging/dist/RDNA4-Lab-x86_64.AppImage
+            packaging/dist/RDNA4-Lab-x86_64.rpm
+            packaging/dist/RDNA4-Lab-amd64.deb
+            packaging/dist/SHA256SUMS
+            packaging/dist/RELEASE_NOTES.md
           if-no-files-found: error
   release:
     if: github.event_name == 'push'
@@ -68,7 +73,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: exl3-companion
+          name: rdna4-lab
           path: dist
       - name: Publish
         env:
@@ -81,5 +86,5 @@ jobs:
               companion-v*-*) kind=(--prerelease --latest=false) ;;
               *) kind=(--latest) ;;
           esac
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes "${kind[@]}" \
-              --title "EXL3 Companion ${GITHUB_REF_NAME#companion-v}"
+          gh release create "$GITHUB_REF_NAME" dist/RDNA4-Lab-* dist/SHA256SUMS --verify-tag --notes-file dist/RELEASE_NOTES.md "${kind[@]}" \
+              --title "RDNA4 Lab ${GITHUB_REF_NAME#companion-v}"

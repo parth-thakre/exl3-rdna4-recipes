@@ -1,4 +1,5 @@
-import { consumeLaunchKey, demo, get, post, folders, subscribe, preference, openApp, copy } from './api.js';
+import { createTools } from '../app.js';
+import { consumeLaunchKey, demo, standalone, baseURL, get, post, folders, subscribe, preference, openApp, copy } from './api.js';
 import { $, esc, dialog, feedback, button, icon, commandBlock } from './elements.js';
 import { models, modelTools, modelName } from './views/models.js';
 import { apps, defaults, connecting, preview, appName } from './views/apps.js';
@@ -10,9 +11,44 @@ const s = {
   mode: null, jobs: new Map(), drafts: new Map(), connecting: new Map(), apps: [], models: [], bar: {},
   writable: false, offline: false, sending: false
 };
-const views = { models, apps, settings };
-const toolbars = { models:modelTools, apps:() => button('refresh','Refresh'), settings:healthTools };
-const route = () => Object.hasOwn(views, location.hash.slice(1)) ? location.hash.slice(1) : 'models';
+const views = {models, apps, settings};
+const toolbars = {models:modelTools, apps:() => button('refresh','Refresh'), settings:healthTools};
+const sections = {
+  models: [['models','Library'], ['picker','Recipes']],
+  activity: [['activity','Activity']],
+  benchmarks: [['benchmarks','Benchmarks']],
+  apps: [['apps','Integrations'], ['setup','Client setup']],
+  settings: [['settings','Diagnostics'], ['troubleshoot','Troubleshooting']]
+};
+const panels = {activity:'live', benchmarks:'benchmarks', picker:'picker', setup:'setup', troubleshoot:'troubleshoot'};
+const aliases = {live:'activity', recipes:'picker', health:'settings', fixes:'troubleshoot'};
+function route() {
+  const hash = location.hash.slice(1);
+  const page = Object.hasOwn(aliases,hash) ? aliases[hash] : hash;
+  if (Object.hasOwn(panels,page)) return page;
+  if (standalone) return page === 'apps' ? 'setup' : page === 'settings' ? 'troubleshoot' : 'picker';
+  return Object.hasOwn(views,page) ? page : location.pathname.startsWith('/advanced') ? 'picker' : 'models';
+}
+const tools = createTools($('#tools'), {
+  demo, standalone, baseURL,
+  openModel(id) {
+    if (!s.models.some(model => model.id === id)) return;
+    s.browse = true;
+    s.reveal = id;
+    location.hash = 'models';
+  }
+});
+if (standalone) {
+  $('#api').hidden = true;
+  $('#monitor').hidden = true;
+  $('#readonly').hidden = true;
+  for (const [key,items] of Object.entries(sections)) {
+    const [hash,label] = items.at(-1);
+    const link = $('nav [href="#' + key + '"]');
+    link.setAttribute('href','#'+hash);
+    link.lastChild.textContent = label;
+  }
+}
 const streams = new Map();
 const segment = encodeURIComponent;
 const modelPath = id => 'models/' + segment(id);
@@ -35,6 +71,48 @@ function appearance() {
 appearance();
 media.addEventListener('change', appearance);
 $('#demo').hidden = !demo;
+const endpoint = $('#endpoint');
+endpoint.dataset.id = baseURL;
+endpoint.firstElementChild.textContent = endpoint.dataset.id.replace(/^https?:\/\//, '');
+endpoint.setAttribute('aria-label', 'Copy base URL ' + endpoint.dataset.id);
+
+// Dock activity beside the catalog on a wide screen. On smaller ones it is a separate view.
+const dock = matchMedia('(min-width: 1100px)');
+const monitor = $('#monitor');
+function updateTitle() {
+  $('h1').textContent = $('#content').hidden ? 'GPU and activity' : $('nav [aria-current]')?.textContent || 'Models';
+  document.title = $('h1').textContent + ' · RDNA4 Lab';
+}
+function showMonitor(open) {
+  monitor.setAttribute('aria-expanded', String(open));
+  $('#inspector').hidden = !open;
+  $('#content').hidden = open && !dock.matches;
+  const takeover = $('#content').hidden;
+  $('#toolbar').hidden = takeover;
+  $('#close-monitor').hidden = !takeover;
+  monitor.querySelector('[data-icon="panel"]').hidden = takeover;
+  monitor.title = takeover ? 'Close GPU and activity' : 'GPU and activity';
+  monitor.setAttribute('aria-label', monitor.title);
+  updateTitle();
+}
+function layout() {
+  showMonitor(!standalone && dock.matches && preference('monitor') !== 'closed');
+}
+layout();
+dock.addEventListener('change', layout);
+monitor.onclick = () => {
+  showMonitor($('#inspector').hidden);
+  if (dock.matches) preference('monitor', $('#inspector').hidden ? 'closed' : 'open');
+};
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && $('#content').hidden && !document.querySelector('dialog[open]')) {
+    showMonitor(false);
+    monitor.focus();
+  }
+});
+document.addEventListener('click', e => {
+  if (!dock.matches && e.target.closest('nav a, #activity-link, .hardware, .skip, #quick [data-action]')) showMonitor(false);
+});
 
 const drawer = $('#drawer');
 const sidebar = $('#sidebar');
@@ -44,7 +122,7 @@ $('#menu').onclick = () => {
 };
 $('#close-menu').onclick = () => drawer.close();
 drawer.addEventListener('click', event => {
-  if (event.target === drawer || event.target.closest('a, [data-action="open"]')) drawer.close();
+  if (event.target === drawer || event.target.closest('a, [data-action="open"], .copy-value')) drawer.close();
 });
 drawer.addEventListener('close', () => $('#workspace').prepend(sidebar));
 matchMedia('(min-width: 760px)').addEventListener('change', ({matches}) => {
@@ -61,24 +139,40 @@ function controls() {
   });
 }
 function render(focus = false) {
-  if (!s.system) return;
+  if (!s.system && !standalone) return;
   const view = route();
+  if (focus && !dock.matches) showMonitor(false);
+  const [section, pages] = Object.entries(sections).find(([,items]) => items.some(([hash]) => hash === view));
   for (const a of document.querySelectorAll('nav a')) {
-    if (a.hash === '#' + view) a.setAttribute('aria-current', 'page');
+    if (a.hash === '#' + (standalone ? view : section)) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
   const main = $('#content');
   const prior = document.activeElement;
   const restore = !focus && $('#canvas').contains(prior);
-  const expanded = !focus ? [...main.querySelectorAll('details')].map(d => d.open) : [];
-  $('h1').textContent = $('nav [aria-current]').textContent;
-  document.title = $('h1').textContent + ' · EXL3 Companion';
-  $('#toolbar').innerHTML = toolbars[view](s);
-  $('#view').innerHTML = views[view](s);
-  main.querySelectorAll('details').forEach((details, i) => { details.open = !!expanded[i]; });
+  const expanded = new Set(focus ? [] : [...main.querySelectorAll('details[open]')].map(d => d.id || d.className));
+  updateTitle();
+  $('#toolbar').innerHTML = toolbars[view]?.(s) || '';
+  $('#subnav').innerHTML = standalone || pages.length < 2 ? '' : pages.map(([hash,label]) =>
+    `<a href="#${hash}" ${hash === view ? 'aria-current="page"' : ''}>${label}</a>`).join('');
+  const panel = panels[view];
+  $('#tools').hidden = !panel;
+  $('#view').hidden = !!panel;
+  $('#view').innerHTML = panel ? '' : views[view](s);
+  tools.show(panel, s);
+  main.querySelectorAll('details').forEach(d => { d.open = expanded.has(d.id || d.className); });
   if (focus) {
     main.scrollTop = 0;
     main.focus({preventScroll:true});
+    if (view === 'models' && s.reveal) {
+      const row = document.getElementById('recipe-' + s.reveal);
+      s.reveal = null;
+      if (row) {
+        row.open = true;
+        row.querySelector('summary').focus({preventScroll:true});
+        row.scrollIntoView({block:'center'});
+      }
+    }
   } else if (restore && !prior.isConnected) {
     const priorForm = prior.form?.dataset.connect;
     const same = [...document.querySelectorAll('#canvas :is(button, input, summary, a[href])')].find(el =>
@@ -88,12 +182,14 @@ function render(focus = false) {
       (el.matches('summary') && prior.matches('summary') && el.textContent === prior.textContent));
     queueMicrotask(() => (same || main).focus({preventScroll:true}));
   }
+  if (standalone) return;
   shortcuts(s);
   usage(s);
   jobs(s);
   controls();
 }
 function errorMessage(e) {
+  if (!dock.matches) showMonitor(false);
   if (e.code === 'token_required' || e.status === 401) s.writable = false;
   $('#alerts').innerHTML = `<section class="notice"><div class="line"><strong>${esc(e.message)}</strong>
     ${button('clear', 'Dismiss', '', 'quiet')}</div>
@@ -105,7 +201,7 @@ function errorMessage(e) {
 function offline(value) {
   s.offline = value;
   document.body.classList.toggle('offline', value);
-  $('#connection').innerHTML = value ? `<div class="notice line">Reconnecting to EXL3 Companion…
+  $('#connection').innerHTML = value ? `<div class="notice line">Reconnecting to RDNA4 Lab…
     ${button('refresh', 'Try again')}</div>` : '';
   controls();
 }
@@ -421,7 +517,7 @@ async function handle(action, id) {
     case 'app-disconnect': {
       const kept = id === 'open-webui' ? ' Its chats and settings stay as they are, and EXL3 stays in its list of connections until you remove it there.'
         : ' Apps that already use it keep their settings.';
-      if (!await dialog('Disconnect ' + appName(app) + '?', '<p>EXL3 Companion forgets its address and any saved sign-in.' + kept + '</p>', 'Disconnect')) return;
+      if (!await dialog('Disconnect ' + appName(app) + '?', '<p>RDNA4 Lab forgets its address and any saved sign-in.' + kept + '</p>', 'Disconnect')) return;
       const sent = await send(appPath(id) + '/disconnect');
       if (sent && !sent.job_id) {
         linked(id);
@@ -440,6 +536,11 @@ async function handle(action, id) {
   }
 }
 document.addEventListener('click', e => {
+  if (e.target.closest('#chart')) {
+    if (!dock.matches) showMonitor(false);
+    location.hash = 'activity';
+    return;
+  }
   if (e.target.closest('.skip')) { e.preventDefault(); $('#content').focus(); return; }
   const el = e.target.closest('button[data-action]');
   if (!el || el.disabled || el.closest('#modal, form[data-connect]')) return;
@@ -493,23 +594,26 @@ async function launch() {
   catch (e) { errorMessage(e); return true; }
 }
 window.addEventListener('hashchange', async () => {
-  if (await launch()) await refresh();
+  if (!standalone && await launch()) await refresh();
   render(true);
 });
-await launch();
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-await refresh();
-// Reading and generating are activity changes within the same ready lifecycle.
-const lifecycle = state => ['idle', 'reading', 'generating'].includes(state) ? 'ready' : state;
-subscribe('stream', {
-  bar: bar => {
-    if (!s.system) return;
-    const changed = s.bar.model?.id !== bar.model?.id || lifecycle(s.bar.state) !== lifecycle(bar.state);
-    s.bar = bar;
-    usage(s);
-    controls();
-    if (changed) refresh();
-  },
-  open: () => { if (s.offline) refresh(); },
-  error: () => offline(true)
-});
+if (standalone) render();
+else {
+  await launch();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+  await refresh();
+  // Reading and generating are activity changes within the same ready lifecycle.
+  const lifecycle = state => ['idle', 'reading', 'generating'].includes(state) ? 'ready' : state;
+  subscribe('stream', {
+    bar: bar => {
+      if (!s.system) return;
+      const changed = s.bar.model?.id !== bar.model?.id || lifecycle(s.bar.state) !== lifecycle(bar.state);
+      s.bar = bar;
+      usage(s);
+      controls();
+      if (changed) refresh();
+    },
+    open: () => { if (s.offline) refresh(); },
+    error: () => offline(true)
+  });
+}

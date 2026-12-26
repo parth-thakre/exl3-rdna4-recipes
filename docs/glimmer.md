@@ -26,14 +26,14 @@ From an existing clone, run `MODEL=glimmer container/run.sh` (or `MODEL=glimmer3
 
 ### Host install
 
-After running the [host build steps](../README.md#host-install), download a quant and launch:
+After running the [host build steps](setup.md#host-install), download a quant and launch:
 
 | Preset | Download | Launch |
 |:---|:---|:---|
 | **3.0 bpw · 256k** (default) | `setup/download_models.sh glimmer` (`16.3 GB`) | `serve/run_tabby_glimmer.sh` |
 | **3.5 bpw · 128k** | `setup/download_models.sh glimmer35` (`18.2 GB`) | `QUANT=3.5 EXL3_INT8_SLICE_N=2048 serve/run_tabby_glimmer.sh` |
 
-Stop any running TabbyAPI instance with `serve/stop_tabby.sh` first. Query the [OpenAI-compatible endpoint](../README.md#calling-the-api) with `"model": "Muse-Glimmer-1.5-30B-EXL3-3.0bpw"` (or `-3.5bpw`) and `"reasoning_effort"` set to `low`, `medium`, `high`, or `xhigh`.
+Stop any running TabbyAPI instance with `serve/stop_tabby.sh` first. Query the [OpenAI-compatible endpoint](setup.md#calling-the-api) with `"model": "Muse-Glimmer-1.5-30B-EXL3-3.0bpw"` (or `-3.5bpw`) and `"reasoning_effort"` set to `low`, `medium`, `high`, or `xhigh`.
 
 On Windows 11, `3.0 bpw` also runs under WSL2 (`128k`, DFlash2, `103–115 tok/s` on the original weights) via `MODEL=glimmer setup/setup_wsl2.sh` and `MODEL=glimmer serve/run_wsl2.sh` — see [docs/wsl2.md](wsl2.md).
 

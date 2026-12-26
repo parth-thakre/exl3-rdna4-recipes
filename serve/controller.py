@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-EXL3 Companion: a local web page that sets up and runs the models in this repo.
+RDNA4 Lab: a local web page that sets up and runs the models in this repo.
 
     python3 serve/controller.py [--listen 127.0.0.1:8097] [--upstream http://127.0.0.1:8096]
                                 [--state-dir ~/.local/state/exl3-rdna4] [--models-dir DIR] [--no-browser]
@@ -8,8 +8,8 @@ EXL3 Companion: a local web page that sets up and runs the models in this repo.
 Python 3.11+, standard library only. It is serve/tabby_telemetry.py (the logging proxy and GPU collector) plus the page
 and the routes behind it:
 
-  /  and /ui/*       the page (serve/companion/ui/)
-  /advanced/         the benchmark dashboard (dashboard/)
+  /  and /ui/*       RDNA4 Lab (dashboard/)
+  /advanced/         legacy links to the same app
   GET /v1/models     one stable model name, exl3-local, so switching models never breaks an app that uses it
   /api/system/*      auth, launch-code, redeem, detect, onboarding, folders, storage
   /api/models        list, {id}/start (mode: desktop or full_gpu), {id}/download, stop
@@ -63,7 +63,6 @@ from companion.state import Sessions, Store  # noqa: E402
 from companion.usage import usage_bar  # noqa: E402
 
 RECIPE = Path(__file__).resolve().parents[1]
-UI_DIR = RECIPE / "serve/companion/ui"
 DASHBOARD_DIR = RECIPE / "dashboard"
 MAX_BODY = 64 * 1024
 MODEL_TIMEOUT_S = 10.0
@@ -167,18 +166,18 @@ class CompanionHandler(tabby_telemetry.TelemetryProxyHandler):
             if self._answered:  # it was sending its answer
                 raise
             where = f" ({exc.filename})" if exc.filename else ""
-            raise ApiError("internal", f"EXL3 Companion couldn't do that: {exc.strerror or exc}{where}") from exc
+            raise ApiError("internal", f"RDNA4 Lab couldn't do that: {exc.strerror or exc}{where}") from exc
 
     def _check_origin(self, page: bool) -> None:
         hosts = self.headers.get_all("Host") or []
         if len(hosts) != 1 or hosts[0].lower() not in self.state.hosts:
-            raise ApiError("forbidden_origin", f"Open EXL3 Companion at http://{self.state.hosts[0]}")
+            raise ApiError("forbidden_origin", f"Open RDNA4 Lab at http://{self.state.hosts[0]}")
         origins = self.headers.get_all("Origin") or []
         if any(o.lower() not in {f"http://{h}" for h in self.state.hosts} for o in origins):
-            raise ApiError("forbidden_origin", "Other websites can't use EXL3 Companion")
+            raise ApiError("forbidden_origin", "Other websites can't use RDNA4 Lab")
         # Browsers leave Origin out of some requests, such as an image that points here. A link to the page is fine.
         if not page and self.headers.get("Sec-Fetch-Site", "none") not in ("none", "same-origin"):
-            raise ApiError("forbidden_origin", "Other websites can't use EXL3 Companion")
+            raise ApiError("forbidden_origin", "Other websites can't use RDNA4 Lab")
 
     def _has_token(self) -> bool:
         token = (self.headers.get("X-EXL3-Token") or "").encode("utf-8", "replace")
@@ -186,7 +185,7 @@ class CompanionHandler(tabby_telemetry.TelemetryProxyHandler):
 
     def _require_token(self) -> None:
         if not self._has_token():
-            raise ApiError("token_required", "Open EXL3 Companion from your app menu to make changes")
+            raise ApiError("token_required", "Open RDNA4 Lab from your app menu to make changes")
 
     def _check_json(self) -> int:
         """The length of the JSON in the request's body."""
@@ -244,13 +243,13 @@ class CompanionHandler(tabby_telemetry.TelemetryProxyHandler):
         self._send_json(exc.status, exc.body, {"Cache-Control": "no-store", "Connection": "close"})
 
     def _static_file(self, path: str) -> Path | None:
-        for prefix, root in (("/advanced/", DASHBOARD_DIR), ("/ui/", UI_DIR), ("/", UI_DIR)):
+        for prefix, root in (("/advanced/", DASHBOARD_DIR), ("/", DASHBOARD_DIR)):
             if path.startswith(prefix):
                 name = path.removeprefix(prefix) or "index.html"
                 break
         else:
             return None
-        if path == "/advanced":
+        if path in ("/advanced", "/ui", "/ui/", "/ui/index.html"):
             return DASHBOARD_DIR / "index.html"
         if not re.fullmatch(r"[\w.-]+(/[\w.-]+)*", name, re.A) or ".." in name:
             return None
@@ -261,9 +260,9 @@ class CompanionHandler(tabby_telemetry.TelemetryProxyHandler):
         return root / name if name == "index.html" or prefix != "/" else None
 
     def _send_static(self, path: str, file: Path) -> None:
-        if path == "/advanced":
+        if path in ("/advanced", "/ui", "/ui/", "/ui/index.html"):
             self.send_response(301)
-            self.send_header("Location", "/advanced/")
+            self.send_header("Location", "/advanced/" if path == "/advanced" else "/")
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
@@ -273,6 +272,9 @@ class CompanionHandler(tabby_telemetry.TelemetryProxyHandler):
             data = None
         if data is None:
             raise ApiError("not_found", f"{path} doesn't exist")
+        if file == DASHBOARD_DIR / "index.html":
+            # A static checkout offers the same navigation, with manual server connection.
+            data = data.replace(b'data-runtime="standalone"', b'data-runtime="local"', 1)
         self.send_response(200)
         self.send_header("Content-Type", CONTENT_TYPES[file.suffix])
         self.send_header("Content-Length", str(len(data)))
@@ -282,12 +284,10 @@ class CompanionHandler(tabby_telemetry.TelemetryProxyHandler):
         if file.suffix == ".html":
             hashes = (base64.b64encode(hashlib.sha256(s).digest()).decode() for s in INLINE_SCRIPT.findall(data))
             scripts = " ".join(["'self'", *(f"'sha256-{h}'" for h in hashes)])
-            # The dashboard may read TabbyAPI directly. Its web fonts stay blocked: opening it sends nothing online.
-            connect = "'self' http://127.0.0.1:* http://localhost:*" if path.startswith("/advanced/") else "'self'"
             self.send_header(
                 "Content-Security-Policy",
                 f"default-src 'none'; script-src {scripts}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
-                f"font-src 'self'; connect-src {connect}; manifest-src 'self'; base-uri 'none'; form-action 'self'; "
+                f"font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; "
                 "frame-ancestors 'none'",
             )
         self.end_headers()
@@ -396,7 +396,7 @@ class CompanionHandler(tabby_telemetry.TelemetryProxyHandler):
         code = body.get("code")
         token = self.state.sessions.redeem(code) if isinstance(code, str) else None
         if token is None:
-            raise ApiError("token_required", "This link was used already or is too old. Open EXL3 Companion from your app menu again.")
+            raise ApiError("token_required", "This link was used already or is too old. Open RDNA4 Lab from your app menu again.")
         return {"token": token}
 
     def post_onboarding(self, body: dict[str, Any], query: dict[str, list[str]]) -> Any:
@@ -468,7 +468,7 @@ ROUTES: list[Route] = [
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(prog="controller.py", description="EXL3 Companion: run this repo's models from a local web page.")
+    p = argparse.ArgumentParser(prog="controller.py", description="RDNA4 Lab: run this repo's models from a local web page.")
     p.add_argument("--listen", default=tabby_telemetry.DEFAULT_LISTEN, help="127.0.0.1 and a port (default: %(default)s)")
     p.add_argument("--upstream", default=tabby_telemetry.DEFAULT_UPSTREAM, help="where models are served (default: %(default)s)")
     p.add_argument("--upstream-key", default=None, help="API key of a host-installed TabbyAPI (or env TABBY_API_KEY)")
@@ -562,7 +562,7 @@ def main(argv: list[str] | None = None) -> int:
         if not listener_is_ours(port) or not already_running(args.listen):
             print(f"controller.py: something else is using {args.listen}. Stop it first; apps are set up to use this port.", file=sys.stderr)
             return 1
-        print(f"EXL3 Companion is already running at http://{args.listen}")
+        print(f"RDNA4 Lab is already running at http://{args.listen}")
         try:
             show_page(port, ask_launch_code(port, Store(args.state_dir).token), args.no_browser)
         except (OSError, ValueError, KeyError):
@@ -572,7 +572,7 @@ def main(argv: list[str] | None = None) -> int:
 
     state.start()
     port = server.server_address[1]
-    print(f"EXL3 Companion: http://127.0.0.1:{port} (state in {state.store.root})", flush=True)
+    print(f"RDNA4 Lab: http://127.0.0.1:{port} (state in {state.store.root})", flush=True)
     show_page(port, state.sessions.new_code(), args.no_browser)
 
     def stop(*_: Any) -> None:
