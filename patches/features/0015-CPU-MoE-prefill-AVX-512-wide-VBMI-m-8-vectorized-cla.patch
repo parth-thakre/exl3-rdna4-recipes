@@ -1,7 +1,7 @@
-From 7e90ea3618ea3371468607301896a257e9c78ec2 Mon Sep 17 00:00:00 2001
+From 9d2ebbaced36c686c26012d1f9acb3c93397e728 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 03:52:59 +0530
-Subject: [PATCH 15/30] CPU MoE & prefill: AVX-512 wide VBMI (m<=8), vectorized
+Subject: [PATCH 15/45] CPU MoE & prefill: AVX-512 wide VBMI (m<=8), vectorized
  clamped_relu2, NT StagePool, and act=6 fused streamed prefill
 
 - Expand VBMI tier chunk bound to CHUNK_MAX_M=8 (band=2 for rows 5..8) with
@@ -1478,10 +1478,10 @@ index eacb775a..7f83e6a4 100644
  }
  
 diff --git a/exllamav3/model/moe_cpu_host.py b/exllamav3/model/moe_cpu_host.py
-index 4f3bbef4..764696e8 100644
+index c5a1a6fc..213a7c60 100644
 --- a/exllamav3/model/moe_cpu_host.py
 +++ b/exllamav3/model/moe_cpu_host.py
-@@ -1588,9 +1588,9 @@ class MoeCpuHost:
+@@ -1590,9 +1590,9 @@ class MoeCpuHost:
      def check_healthy(self):
          """Zero-sync host-side health check. Poisons and raises if the ring was aborted, poisoned,
          or the worker process died."""
@@ -1494,7 +1494,7 @@ index 4f3bbef4..764696e8 100644
              return
          if self.v_abort is not None and int(self.v_abort[0]) != 0:
              self.poison("worker timed out or GPU wait aborted")
-@@ -2411,10 +2411,10 @@ class MoeCpuHost:
+@@ -2413,10 +2413,10 @@ class MoeCpuHost:
  
      def _stream_fused_t(self, spec, aux, h):
          """Fused-kernel row capacity for a streamed layer, 0 when the layer isn't eligible

@@ -1,0 +1,556 @@
+From 8c751c6d31ec32e23e1fa468f47f1063858a5f2d Mon Sep 17 00:00:00 2001
+From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 20:59:54 +0530
+Subject: [PATCH 42/45] DSA/QSA selection: running-threshold dsa_topk_filter
+ for tiled top-k
+
+Keep one candidate buffer per row and append entries above a running threshold
+seeded from the newest tile, running radix select only when the buffer fills.
+Produces the same indices in the same order as dsa_topk (EXL3_DSA_TOPK_FILTER=0
+restores per-tile radix select + merge).
+---
+ exllamav3/exllamav3_ext/bindings.cpp      |   2 +
+ exllamav3/exllamav3_ext/dsa_topk.cu       | 283 ++++++++++++++++++++++
+ exllamav3/exllamav3_ext/dsa_topk.cuh      |  19 ++
+ exllamav3/modules/qsa_indexer.py          |  89 ++++---
+ tests/kernels/dsa/test_dsa_topk_filter.py |  80 ++++++
+ 5 files changed, 434 insertions(+), 39 deletions(-)
+ create mode 100644 tests/kernels/dsa/test_dsa_topk_filter.py
+
+diff --git a/exllamav3/exllamav3_ext/bindings.cpp b/exllamav3/exllamav3_ext/bindings.cpp
+index 50c9ba6f..755fda2e 100644
+--- a/exllamav3/exllamav3_ext/bindings.cpp
++++ b/exllamav3/exllamav3_ext/bindings.cpp
+@@ -166,6 +166,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+     m.def("dsa_topk", &dsa_topk, "dsa_topk");
+     m.def("dsa_topk_tile", &dsa_topk_tile, "dsa_topk_tile");
+     m.def("dsa_topk_merge_tiles", &dsa_topk_merge_tiles, "dsa_topk_merge_tiles");
++    m.def("dsa_topk_filter", &dsa_topk_filter, "dsa_topk_filter");
++    m.def("dsa_topk_filter_finish", &dsa_topk_filter_finish, "dsa_topk_filter_finish");
+     m.def("hc_mix", &hc_mix, "hc_mix",
+           py::arg(), py::arg(), py::arg(), py::arg(), py::arg(), py::arg(), py::arg(),
+           py::arg(), py::arg(), py::arg(), py::arg(),
+diff --git a/exllamav3/exllamav3_ext/dsa_topk.cu b/exllamav3/exllamav3_ext/dsa_topk.cu
+index d575305c..b880786f 100644
+--- a/exllamav3/exllamav3_ext/dsa_topk.cu
++++ b/exllamav3/exllamav3_ext/dsa_topk.cu
+@@ -930,6 +930,289 @@ void dsa_topk_merge_tiles
+     cuda_check(cudaPeekAtLastError());
+ }
+ 
++/*
++Running-threshold variant of the tiled selection (fp32 scores). Each row keeps one candidate buffer
++of `cap` (index, key) pairs in ascending index order, a count and the key an entry has to exceed.
++Tiles arrive in ascending index order, so an entry tied with the k-th largest seen so far loses to
++the k already held: strictly greater is the exact test. A tile is then a single scan that appends
++the entries above the threshold, and the radix select only runs when the buffer is full, which both
++cuts it back to k and raises the threshold. The threshold can be seeded from any one tile first: its
++k-th largest entry is a lower bound for the row, which helps when late tiles hold the best scores.
++dsa_topk_filter_finish emits the same set, in the same
++order, as dsa_topk over the whole row.
++*/
++
++#define TOPK_FILTER_THREADS 256
++#define TOPK_FILTER_STEP (8 * TOPK_FILTER_THREADS)
++#define TOPK_FILTER_MAX_CAP 4096
++
++struct TopkFilterShared
++{
++    uint32_t keys[TOPK_FILTER_MAX_CAP];
++    int hist[256];
++    int warp_cnt[TOPK_FILTER_THREADS / 32];
++    int res[2];
++};
++
++// Exclusive prefix sum of v over the block, total in `total`
++__device__ __forceinline__ int topk_filter_scan(TopkFilterShared& sh, const int v, int& total)
++{
++    constexpr int NUM_WARPS = TOPK_FILTER_THREADS / 32;
++    const int lane = threadIdx.x % 32;
++    const int warp = threadIdx.x / 32;
++    int incl = v;
++    #pragma unroll
++    for (int o = 1; o < 32; o <<= 1)
++    {
++        int n = __shfl_up_sync(0xffffffffu, incl, o);
++        if (lane >= o) incl += n;
++    }
++    if (lane == 31) sh.warp_cnt[warp] = incl;
++    __syncthreads();
++    int before = 0;
++    total = 0;
++    #pragma unroll
++    for (int w = 0; w < NUM_WARPS; ++w)
++    {
++        const int c = sh.warp_cnt[w];
++        if (w < warp) before += c;
++        total += c;
++    }
++    __syncthreads();
++    return before + incl - v;
++}
++
++// Keep the k largest of cnt >= k candidates (ties: lowest index), writing them to o_idx / o_key.
++// TIES_LAST = false keeps ascending index order, and o_idx / o_key may be the source: an entry never
++// moves up, and each step has read its entries before it writes. TIES_LAST = true emits the entries
++// tied with the k-th largest after all others, dsa_topk's order. Returns the key of the k-th largest
++template <bool TIES_LAST>
++__device__ __forceinline__ uint32_t topk_filter_compact
++(
++    TopkFilterShared& sh, const int* c_idx, const uint32_t* c_key, const int cnt, const int k,
++    int* o_idx, uint32_t* o_key
++)
++{
++    const int t = threadIdx.x;
++    for (int i = t; i < cnt; i += TOPK_FILTER_THREADS) sh.keys[i] = c_key[i];
++    uint32_t prefix = 0;
++    int need = k;
++    #pragma unroll 1
++    for (int p = 0; p < 4; ++p)
++    {
++        const int shift = 24 - 8 * p;
++        sh.hist[t] = 0;
++        __syncthreads();
++        for (int i = t; i < cnt; i += TOPK_FILTER_THREADS)
++        {
++            const uint32_t key = sh.keys[i];
++            if (p == 0 || (key >> (shift + 8)) == prefix) atomicAdd(&sh.hist[(key >> shift) & 0xff], 1);
++        }
++        __syncthreads();
++        if (t < 32) topk_find_bucket(sh.hist, need, t, sh.res);
++        __syncthreads();
++        need -= sh.res[1];
++        prefix = (prefix << 8) | (uint32_t) max(sh.res[0], 0);
++        __syncthreads();
++    }
++
++    int base_gt = 0;
++    int base_eq = 0;
++    for (int c0 = 0; c0 < cnt; c0 += TOPK_FILTER_THREADS)
++    {
++        const int i = c0 + t;
++        const uint32_t key = i < cnt ? sh.keys[i] : 0;
++        const int idx = i < cnt ? c_idx[i] : 0;
++        const bool gt = i < cnt && key > prefix;
++        const bool eq = i < cnt && key == prefix;
++        int total;
++        const int pre = topk_filter_scan(sh, (gt ? 1 : 0) | (eq ? 1 << 16 : 0), total);
++        const int eq_rank = base_eq + (pre >> 16);
++        if (gt || (eq && eq_rank < need))
++        {
++            const int o = !TIES_LAST ? base_gt + (pre & 0xffff) + min(eq_rank, need) :
++                          gt ? base_gt + (pre & 0xffff) : k - need + eq_rank;
++            o_idx[o] = idx;
++            if (o_key) o_key[o] = key;
++        }
++        base_gt += total & 0xffff;
++        base_eq += total >> 16;
++    }
++    __threadfence();
++    __syncthreads();
++    return prefix;
++}
++
++__global__ __launch_bounds__(TOPK_FILTER_THREADS)
++void dsa_topk_filter_kernel
++(
++    const float* __restrict__ scores,    // (R, s_stride), -inf past each row's causal bound
++    int* ws_idx,                         // (R, cap)
++    uint32_t* ws_key,                    // (R, cap)
++    uint32_t* __restrict__ ws_state,     // (R, 2): candidate count, threshold key
++    const int T,
++    const int s_stride,
++    const int k,
++    const int cap,
++    const int idx_offset,
++    const bool first,
++    const bool seed                      // only derive a threshold, keep no candidates
++)
++{
++    __shared__ TopkFilterShared sh;
++    typedef TopkScore<float> TS;
++    const int t = threadIdx.x;
++    const float* row_s = scores + (size_t) blockIdx.x * s_stride;
++    ws_idx += (size_t) blockIdx.x * cap;
++    ws_key += (size_t) blockIdx.x * cap;
++    ws_state += (size_t) blockIdx.x * 2;
++    int cnt = first ? 0 : (int) ws_state[0];
++    uint32_t thresh = first ? TS::KEY_NEG_INF : ws_state[1];
++    __syncthreads();                     // everyone has read the state before thread 0 rewrites it
++
++    const int slots = (T + 7) >> 3;
++    for (int s0 = 0; s0 < slots; s0 += TOPK_FILTER_THREADS)
++    {
++        const int i8 = s0 + t;
++        uint32_t ks[8];
++        if (i8 < (T >> 3)) TS::load8(row_s, i8, ks);
++        else
++            #pragma unroll
++            for (int j = 0; j < 8; ++j)
++                ks[j] = i8 * 8 + j < T ? TS::key(row_s[i8 * 8 + j]) : 0;
++
++        int o, total;
++        unsigned m;
++        #pragma unroll 1
++        for (int attempt = 0; attempt < 2; ++attempt)
++        {
++            m = 0;
++            #pragma unroll
++            for (int j = 0; j < 8; ++j) m |= (ks[j] > thresh ? 1u : 0u) << j;
++            o = topk_filter_scan(sh, __popc(m), total);
++            if (cnt + total <= cap) break;
++            // Full: cap >= k + TOPK_FILTER_STEP, so cnt > k here and the step fits afterwards
++            __threadfence();
++            __syncthreads();
++            thresh = topk_filter_compact<false>(sh, ws_idx, ws_key, cnt, k, ws_idx, ws_key);
++            cnt = k;
++        }
++        o += cnt;
++        #pragma unroll
++        for (int j = 0; j < 8; ++j)
++            if ((m >> j) & 1)
++            {
++                ws_idx[o] = idx_offset + i8 * 8 + j;
++                ws_key[o] = ks[j];
++                ++o;
++            }
++        cnt += total;
++    }
++    if (seed)
++    {
++        // Entries tied with the bound may still belong to the row's top k: admit them
++        if (cnt >= k)
++        {
++            __threadfence();
++            __syncthreads();
++            thresh = topk_filter_compact<false>(sh, ws_idx, ws_key, cnt, k, ws_idx, ws_key) - 1;
++        }
++        else thresh = TS::KEY_NEG_INF;
++        cnt = 0;
++    }
++    if (t == 0)
++    {
++        ws_state[0] = (uint32_t) cnt;
++        ws_state[1] = thresh;
++    }
++}
++
++__global__ __launch_bounds__(TOPK_FILTER_THREADS)
++void dsa_topk_filter_finish_kernel
++(
++    const int* __restrict__ ws_idx,
++    const uint32_t* __restrict__ ws_key,
++    const uint32_t* __restrict__ ws_state,
++    int* __restrict__ out,               // (R, k_pad), -1 padded
++    const int k,
++    const int cap,
++    const int k_pad
++)
++{
++    __shared__ TopkFilterShared sh;
++    ws_idx += (size_t) blockIdx.x * cap;
++    ws_key += (size_t) blockIdx.x * cap;
++    out += (size_t) blockIdx.x * k_pad;
++    const int cnt = (int) ws_state[(size_t) blockIdx.x * 2];
++    if (cnt >= k)
++        topk_filter_compact<true>(sh, ws_idx, ws_key, cnt, k, out, nullptr);
++    else
++        for (int i = threadIdx.x; i < cnt; i += TOPK_FILTER_THREADS) out[i] = ws_idx[i];
++    for (int i = min(cnt, k) + threadIdx.x; i < k_pad; i += TOPK_FILTER_THREADS) out[i] = -1;
++}
++
++static void dsa_topk_filter_check(const at::Tensor& ws_idx, const at::Tensor& ws_key, const at::Tensor& ws_state, int64_t k)
++{
++    TORCH_CHECK_DTYPE(ws_idx, kInt);
++    TORCH_CHECK_DTYPE(ws_key, kInt);
++    TORCH_CHECK_DTYPE(ws_state, kInt);
++    TORCH_CHECK(ws_idx.dim() == 2 && ws_idx.is_contiguous() && ws_key.is_contiguous() && ws_key.sizes() == ws_idx.sizes() &&
++                ws_state.is_contiguous() && ws_state.dim() == 2 && ws_state.size(0) == ws_idx.size(0) && ws_state.size(1) == 2,
++                "dsa_topk_filter: bad workspace");
++    TORCH_CHECK(k >= 1 && ws_idx.size(1) >= k + TOPK_FILTER_STEP && ws_idx.size(1) <= TOPK_FILTER_MAX_CAP,
++                "dsa_topk_filter: the candidate buffer must hold k + ", TOPK_FILTER_STEP, " entries and at most ", TOPK_FILTER_MAX_CAP);
++}
++
++void dsa_topk_filter
++(
++    const at::Tensor& scores,            // (R, T_tile) float, dense rows; tiles in ascending order
++    at::Tensor ws_idx,                   // (R, cap) i32
++    at::Tensor ws_key,                   // (R, cap) i32
++    at::Tensor ws_state,                 // (R, 2) i32
++    int64_t k,
++    int64_t idx_offset,
++    bool first,
++    bool seed
++)
++{
++    const at::cuda::OptionalCUDAGuard device_guard(scores.device());
++    cudaStream_t stream = at::cuda::getCurrentCUDAStream().stream();
++    dsa_topk_filter_check(ws_idx, ws_key, ws_state, k);
++    TORCH_CHECK(scores.scalar_type() == at::kFloat && scores.dim() == 2 && scores.stride(1) == 1 && scores.stride(0) % 8 == 0 &&
++                ((uintptr_t) scores.data_ptr()) % 16 == 0 && scores.size(0) == ws_idx.size(0), "dsa_topk_filter: bad scores");
++    if (!scores.numel()) return;
++    dsa_topk_filter_kernel<<<(int) scores.size(0), TOPK_FILTER_THREADS, 0, stream>>>
++    (
++        (const float*) scores.data_ptr(), (int*) ws_idx.data_ptr(), (uint32_t*) ws_key.data_ptr(), (uint32_t*) ws_state.data_ptr(),
++        (int) scores.size(1), (int) scores.stride(0), (int) k, (int) ws_idx.size(1), (int) idx_offset, first, seed
++    );
++    cuda_check(cudaPeekAtLastError());
++}
++
++void dsa_topk_filter_finish
++(
++    const at::Tensor& ws_idx,
++    const at::Tensor& ws_key,
++    const at::Tensor& ws_state,
++    at::Tensor out_idx,                  // (R, k_pad) i32
++    int64_t k
++)
++{
++    const at::cuda::OptionalCUDAGuard device_guard(ws_idx.device());
++    cudaStream_t stream = at::cuda::getCurrentCUDAStream().stream();
++    dsa_topk_filter_check(ws_idx, ws_key, ws_state, k);
++    TORCH_CHECK_DTYPE(out_idx, kInt);
++    TORCH_CHECK(out_idx.dim() == 2 && out_idx.is_contiguous() && out_idx.size(0) == ws_idx.size(0) && out_idx.size(1) >= k,
++                "dsa_topk_filter_finish: bad output");
++    if (!out_idx.numel()) return;
++    dsa_topk_filter_finish_kernel<<<(int) out_idx.size(0), TOPK_FILTER_THREADS, 0, stream>>>
++    (
++        (const int*) ws_idx.data_ptr(), (const uint32_t*) ws_key.data_ptr(), (const uint32_t*) ws_state.data_ptr(),
++        (int*) out_idx.data_ptr(), (int) k, (int) ws_idx.size(1), (int) out_idx.size(1)
++    );
++    cuda_check(cudaPeekAtLastError());
++}
++
+ // Per-job sequence state for the batched sparse-DSA graph stages (BC_MLAttention
+ // MULTIROW slots): row 0 = q_pos0 (past length), row 1 = past + q_len, the scoring scan
+ // width / causal clamp and the per-job top-k bound. Derived on device from the (graph-
+diff --git a/exllamav3/exllamav3_ext/dsa_topk.cuh b/exllamav3/exllamav3_ext/dsa_topk.cuh
+index 26abfbf7..262ff0a8 100644
+--- a/exllamav3/exllamav3_ext/dsa_topk.cuh
++++ b/exllamav3/exllamav3_ext/dsa_topk.cuh
+@@ -45,6 +45,25 @@ void dsa_topk_merge_tiles
+     const c10::optional<at::Tensor>& out_cnt,
+     int64_t k
+ );
++void dsa_topk_filter
++(
++    const at::Tensor& scores,
++    at::Tensor ws_idx,
++    at::Tensor ws_key,
++    at::Tensor ws_state,
++    int64_t k,
++    int64_t idx_offset,
++    bool first,
++    bool seed
++);
++void dsa_topk_filter_finish
++(
++    const at::Tensor& ws_idx,
++    const at::Tensor& ws_key,
++    const at::Tensor& ws_state,
++    at::Tensor out_idx,
++    int64_t k
++);
+ void dsa_seq_state_gr
+ (
+     const at::Tensor& cache_seqlens,
+diff --git a/exllamav3/modules/qsa_indexer.py b/exllamav3/modules/qsa_indexer.py
+index b996bbdc..9f15ff49 100644
+--- a/exllamav3/modules/qsa_indexer.py
++++ b/exllamav3/modules/qsa_indexer.py
+@@ -40,6 +40,52 @@ def _rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor
+     return torch.cat((x_rope * cos + rot * sin, x_pass), dim = -1)
+ 
+ 
++# Candidate buffer of the running-threshold top-k (ext.dsa_topk_filter): the kept k plus one 2048-entry scan step
++TOPK_FILTER_CAP = 4096
++_topk_filter_enable = os.environ.get("EXL3_DSA_TOPK_FILTER", "1") != "0"
++
++
++def _tiled_topk(tile_scores, rows: int, T: int, t_tile: int, k_sel: int, out: torch.Tensor, dtype: torch.dtype, align: int = 1):
++    """
++    Exact top-k over a score row computed tile by tile: tile_scores(t0, t1) scores entries [t0, t1) of every row.
++    Writes out (rows, k_pad) i32 exactly as ext.dsa_topk over the whole row would.
++
++    With fp32 scores and k_sel <= 2048 each tile is one scan against the row's running threshold; otherwise every
++    tile's own top-k is merged into the running set. align: tiles start on a multiple of this (a cache page).
++    """
++    from ..ext import exllamav3_ext as ext
++    dev, k_pad = out.device, out.shape[1]
++    if _topk_filter_enable and dtype == torch.float and k_sel + 2048 <= TOPK_FILTER_CAP and hasattr(ext, "dsa_topk_filter"):
++        idx = torch.empty((rows, TOPK_FILTER_CAP), dtype = torch.int32, device = dev)
++        key = torch.empty_like(idx)
++        state = torch.empty((rows, 2), dtype = torch.int32, device = dev)
++        # Selections lean towards recent tokens: the newest tile's k-th score is a lower bound for the row's, and
++        # starting from it leaves few candidates in the tiles before
++        t0 = max(0, -((t_tile - T) // align) * align)
++        ext.dsa_topk_filter(tile_scores(t0, T), idx, key, state, k_sel, t0, True, True)
++        for t0 in range(0, T, t_tile):
++            ext.dsa_topk_filter(tile_scores(t0, min(t0 + t_tile, T)), idx, key, state, k_sel, t0, False, False)
++        ext.dsa_topk_filter_finish(idx, key, state, out, k_sel)
++        return
++    # Each tile's local top-k becomes candidate slot 1 next to the running set in slot 0, and the native merge
++    # reduces the pair under the single-pass kernel's own total order (score descending, index ascending), emitting
++    # the merged set -- with scores -- into slot 0 of the other workspace for the next tile
++    ws = [(torch.empty((rows, 2, k_pad), dtype = torch.int32, device = dev),
++           torch.empty((rows, 2, k_pad), dtype = dtype, device = dev),
++           torch.zeros((rows, 2), dtype = torch.int32, device = dev)) for _ in range(2)]
++    cur = 0
++    for t0 in range(0, T, t_tile):
++        t1 = min(t0 + t_tile, T)
++        w_idx, w_scr, w_cnt = ws[cur]
++        ext.dsa_topk_tile(tile_scores(t0, t1), w_idx, w_scr, w_cnt, 1, min(k_sel, t1 - t0), t0)
++        if t1 == T:
++            ext.dsa_topk_merge_tiles(w_idx, w_scr, w_cnt, out, None, None, k_sel)
++        else:
++            n_idx, n_scr, n_cnt = ws[cur ^ 1]
++            ext.dsa_topk_merge_tiles(w_idx, w_scr, w_cnt, n_idx[:, 0], n_scr[:, 0], n_cnt[:, 0], k_sel)
++            cur ^= 1
++
++
+ class QSAIndexer(Module):
+ 
+     def __init__(
+@@ -355,28 +401,8 @@ class QSAIndexer(Module):
+                 sc = tile_scores(q_slab, rows, 0, T_slab)
+                 ext.dsa_topk(sc, pool_idx, min(k_sel, T_slab), None, 0)
+             else:
+-                # Tiled: each tile's local top-k becomes candidate slot 1 next to the running set
+-                # in slot 0, and the native merge reduces the pair under the single-pass kernel's
+-                # own total order (score descending, index ascending), emitting the merged set --
+-                # with scores -- into slot 0 of the other workspace for the next tile. Workspaces
+-                # are fixed-size per call, so the allocator reuses them across chunks
+-                ws = [(torch.empty((rows, 2, kp), dtype = torch.int32, device = dev),
+-                       torch.empty((rows, 2, kp), dtype = self.SCORE_DTYPE, device = dev),
+-                       torch.zeros((rows, 2), dtype = torch.int32, device = dev)) for _ in range(2)]
+-                cur = 0
+-                tiles = list(range(0, T_slab, t_tile))
+-                for n, t0 in enumerate(tiles):
+-                    t1 = min(t0 + t_tile, T_slab)
+-                    sc = tile_scores(q_slab, rows, t0, t1)
+-                    w_idx, w_scr, w_cnt = ws[cur]
+-                    ext.dsa_topk_tile(sc, w_idx, w_scr, w_cnt, 1, min(k_sel, t1 - t0), t0)
+-                    if n == len(tiles) - 1:
+-                        ext.dsa_topk_merge_tiles(w_idx, w_scr, w_cnt, pool_idx, None, None, k_sel)
+-                    else:
+-                        n_idx, n_scr, n_cnt = ws[cur ^ 1]
+-                        ext.dsa_topk_merge_tiles(
+-                            w_idx, w_scr, w_cnt, n_idx[:, 0], n_scr[:, 0], n_cnt[:, 0], k_sel)
+-                        cur ^= 1
++                _tiled_topk(lambda t0, t1: tile_scores(q_slab, rows, t0, t1), rows, T_slab, t_tile, k_sel, pool_idx, self.SCORE_DTYPE,
++                            align = max(1, epp))
+             if expand:
+                 with torch.cuda.device(dev):
+                     _dsa_pool_expand_kernel[(rows, triton.cdiv(k_pad, 256))](
+@@ -1221,23 +1247,8 @@ class DSAIndexer(Module):
+                 sc = tile_scores(q_slab, w_slab, rows, r0, 0, T_slab)
+                 ext.dsa_topk(sc, out[r0:r1], min(k_sel, T_slab), None, 0)
+             else:
+-                ws = [(torch.empty((rows, 2, k_pad), dtype = torch.int32, device = dev),
+-                       torch.empty((rows, 2, k_pad), dtype = self.SCORE_DTYPE, device = dev),
+-                       torch.zeros((rows, 2), dtype = torch.int32, device = dev)) for _ in range(2)]
+-                cur = 0
+-                tiles = list(range(0, T_slab, t_tile))
+-                for n, t0 in enumerate(tiles):
+-                    t1 = min(t0 + t_tile, T_slab)
+-                    sc = tile_scores(q_slab, w_slab, rows, r0, t0, t1)
+-                    w_idx, w_scr, w_cnt = ws[cur]
+-                    ext.dsa_topk_tile(sc, w_idx, w_scr, w_cnt, 1, min(k_sel, t1 - t0), t0)
+-                    if n == len(tiles) - 1:
+-                        ext.dsa_topk_merge_tiles(w_idx, w_scr, w_cnt, out[r0:r1], None, None, k_sel)
+-                    else:
+-                        n_idx, n_scr, n_cnt = ws[cur ^ 1]
+-                        ext.dsa_topk_merge_tiles(
+-                            w_idx, w_scr, w_cnt, n_idx[:, 0], n_scr[:, 0], n_cnt[:, 0], k_sel)
+-                        cur ^= 1
++                _tiled_topk(lambda t0, t1: tile_scores(q_slab, w_slab, rows, r0, t0, t1), rows, T_slab, t_tile, k_sel, out[r0:r1], self.SCORE_DTYPE,
++                            align = max(1, epp))
+         return out
+ 
+     def sparse_attend_nc(self, attn, q, k, v, q_idx_state, k_idx):
+diff --git a/tests/kernels/dsa/test_dsa_topk_filter.py b/tests/kernels/dsa/test_dsa_topk_filter.py
+new file mode 100644
+index 00000000..70af43cf
+--- /dev/null
++++ b/tests/kernels/dsa/test_dsa_topk_filter.py
+@@ -0,0 +1,80 @@
++"""
++Running-threshold tiled top-k (ext.dsa_topk_filter + ext.dsa_topk_filter_finish, as modules/qsa_indexer._tiled_topk
++drives them) against ext.dsa_topk over the whole row: same indices, same emission order, same padding, with and
++without a threshold seeded from the newest tile.
++"""
++import pytest
++import torch
++
++from exllamav3.ext import exllamav3_ext as ext
++from exllamav3.modules import qsa_indexer
++
++DEV = "cuda:0"
++INF = float("inf")
++CAP = qsa_indexer.TOPK_FILTER_CAP
++
++
++def rows_of(mode, R, T):
++    g = torch.Generator(DEV).manual_seed(R * 31 + T)
++    s = torch.randn((R, T), device = DEV, generator = g)
++    pos = torch.arange(T, device = DEV)
++    if mode == "relu": return s.clamp(min = 0)
++    if mode == "ties": return (s * 2).round() / 2
++    if mode == "equal": return torch.ones_like(s)
++    if mode == "rising": return s * 0.01 + pos / T
++    if mode == "falling": return s * 0.01 - pos / T
++    if mode == "sorted": return (pos.float()[None] + 1).expand(R, T).contiguous()
++    if mode == "causal": return torch.where(pos[None] < T - R + torch.arange(R, device = DEV)[:, None], s, -INF)
++    if mode == "sparse": return torch.where(s > 3.2, s, -INF)
++    if mode == "allinf": return torch.full_like(s, -INF)
++    return s
++
++
++def run_filter(s, k, k_pad, tile, seed):
++    R, T = s.shape
++    s = torch.nn.functional.pad(s, (0, -T % 8)) if T % 8 else s
++    idx = torch.empty((R, CAP), dtype = torch.int32, device = DEV)
++    key, state = torch.empty_like(idx), torch.empty((R, 2), dtype = torch.int32, device = DEV)
++    out = torch.empty((R, k_pad), dtype = torch.int32, device = DEV)
++    if seed is not None:
++        ext.dsa_topk_filter(s[:, seed : min(seed + tile, T)], idx, key, state, k, seed, True, True)
++    for t in range(0, T, tile):
++        ext.dsa_topk_filter(s[:, t : min(t + tile, T)], idx, key, state, k, t, t == 0 and seed is None, False)
++    ext.dsa_topk_filter_finish(idx, key, state, out, k)
++    return out
++
++
++@pytest.mark.parametrize("mode", ["randn", "relu", "ties", "equal", "rising", "falling", "sorted", "causal", "sparse", "allinf"])
++@pytest.mark.parametrize("T", [8, 2047, 8192, 8195, 30001, 65536])
++@pytest.mark.parametrize("k", [1, 777, 2048])
++def test_matches_single_pass(mode, T, k):
++    s = rows_of(mode, 37, T)
++    ref = torch.empty((37, 2048), dtype = torch.int32, device = DEV)
++    ext.dsa_topk(s.contiguous(), ref, k, None, 0)
++    last = max(0, (T - 1) // 8192 * 8192)
++    for seed in ((None, 0) if last == 0 else (None, 0, last)):
++        assert torch.equal(run_filter(s, k, 2048, 8192, seed), ref), seed
++
++
++@pytest.mark.parametrize("T", [8200, 16384, 40000])
++@pytest.mark.parametrize("align", [1, 256])
++def test_tiled_topk_paths(monkeypatch, T, align):
++    """_tiled_topk: the threshold path is dsa_topk bit for bit, the merge path selects the same entries"""
++    s = rows_of("rising", 64, T)
++    ref = torch.empty((64, 2048), dtype = torch.int32, device = DEV)
++    ext.dsa_topk(s, ref, 2048, None, 0)
++    for on in (True, False):
++        monkeypatch.setattr(qsa_indexer, "_topk_filter_enable", on)
++        out = torch.empty((64, 2048), dtype = torch.int32, device = DEV)
++        qsa_indexer._tiled_topk(lambda a, b: s[:, a : b], 64, T, 8192, 2048, out, torch.float, align = align)
++        if on:
++            assert torch.equal(out, ref)
++        else:
++            assert torch.equal(out.sort(1).values, ref.sort(1).values)
++
++
++def test_rejects_small_buffers():
++    s = rows_of("randn", 4, 64)
++    ws = [torch.empty((4, 4095), dtype = torch.int32, device = DEV) for _ in range(2)]
++    with pytest.raises(RuntimeError):
++        ext.dsa_topk_filter(s, *ws, torch.empty((4, 2), dtype = torch.int32, device = DEV), 2048, 0, True, False)

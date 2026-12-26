@@ -1,7 +1,7 @@
-From aa7ce671c3209330363c2c20ff5ef8f33e98038a Mon Sep 17 00:00:00 2001
+From e00ac47524647f14e64a78ab35decf9a86d613da Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 05:44:11 +0530
-Subject: [PATCH 21/30] gdn: fuse direct conv_raw read and last-step write into
+Subject: [PATCH 21/45] gdn: fuse direct conv_raw read and last-step write into
  128x64 GDP scan
 
 ---

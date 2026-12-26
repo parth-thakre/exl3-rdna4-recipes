@@ -1,7 +1,7 @@
-From 1117d8a65acc739dafc0084d8420bb5534467500 Mon Sep 17 00:00:00 2001
+From 9289183df9f63d752d2dab29709d0e717ec83520 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 04:46:43 +0530
-Subject: [PATCH 20/30] rocm: vectorize fp32 routing dot products
+Subject: [PATCH 20/45] rocm: vectorize fp32 routing dot products
 
 The BC_Attention half of this commit (in-place QK-RMSNorm on NoPE layers)
 landed upstream in e260c079 (#820).
@@ -10,10 +10,10 @@ landed upstream in e260c079 (#820).
  1 file changed, 166 insertions(+), 39 deletions(-)
 
 diff --git a/exllamav3/exllamav3_ext/routing.cu b/exllamav3/exllamav3_ext/routing.cu
-index 3812c104..38a8dd97 100644
+index 0de76a2b..1c329df0 100644
 --- a/exllamav3/exllamav3_ext/routing.cu
 +++ b/exllamav3/exllamav3_ext/routing.cu
-@@ -938,6 +938,21 @@ __global__ void routing_ds3_group_topk_kernel
+@@ -940,6 +940,21 @@ __global__ void routing_ds3_group_topk_kernel
  }
  
  
@@ -35,7 +35,7 @@ index 3812c104..38a8dd97 100644
  // fp32-output variant of the single-row router GEMV (same fixed-order FMA accumulation)
  __global__ __launch_bounds__(RGEMV_WARPS * 32)
  void routing_gemv_f32_kernel
-@@ -954,16 +969,39 @@ void routing_gemv_f32_kernel
+@@ -956,16 +971,39 @@ void routing_gemv_f32_kernel
      int row = blockIdx.x * RGEMV_WARPS + warp;
      if (row >= E) return;
  
@@ -83,7 +83,7 @@ index 3812c104..38a8dd97 100644
      }
  
      for (int offset = 16; offset > 0; offset >>= 1)
-@@ -1007,21 +1045,51 @@ void routing_ds3_fused_kernel
+@@ -1009,21 +1047,51 @@ void routing_ds3_fused_kernel
  
      if (row < E)
      {
@@ -145,7 +145,7 @@ index 3812c104..38a8dd97 100644
              }
          }
          #pragma unroll
-@@ -1124,22 +1192,51 @@ void routing_gemm_f32_kernel
+@@ -1126,22 +1194,51 @@ void routing_gemm_f32_kernel
          for (int j = 0; j < RGEMM32_ET; ++j)
              acc[i][j] = 0.0f;
  
@@ -207,7 +207,7 @@ index 3812c104..38a8dd97 100644
              }
          }
      }
-@@ -1183,23 +1280,53 @@ void routing_gemv_rows_f32_kernel
+@@ -1185,23 +1282,53 @@ void routing_gemv_rows_f32_kernel
      int row = blockIdx.x * RGEMV_WARPS + warp;
      if (row >= E) return;
  

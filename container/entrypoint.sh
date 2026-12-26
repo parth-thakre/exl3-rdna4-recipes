@@ -16,11 +16,12 @@
 #                    over config.yml, through serve/run_tabby_glimmer.sh; alias glimmer30); glimmer35 is the 3.5 bpw
 #                    quant at 128k (QUANT=3.5). CTX=<n>k, BATCH=<n>, DRAFT=none|dflash2 and VISION=0|1 change them,
 #                    and TabbyAPI arguments are refused
-#   nemochonk        NemoChonk-Nano-95B-A7B EXL3 SC2.60bpw (256k, 368/512 CPU experts, MTP dyn3 c=0.55 + sparse_draft_head,
-#                    Pixtral vision in host RAM, low-default effort template; container/config.nemochonk.yml over
-#                    config.yml, through serve/run_tabby_nemochonk.sh). CTX=<n>k, BATCH=<n>, SPLIT=<n> (0-511),
-#                    CHUNK=<n> (256-8192), VISION=0|1, DRAFT=mtp|mtp-d2|mtp-d1|dflash2|dflash2-bf16|none, PINNED=0|1,
-#                    and BALANCE=0|1 change it, and TabbyAPI arguments are refused
+#   nemochonk        NemoChonk-Nano-95B-A7B EXL3 SC2.60bpw (256k, 380/512 CPU experts, CHUNK=12288, moving expert cache,
+#                    MTP dyn3 c=0.55 + sparse_draft_head, layer-streamed Pixtral vision, low-default effort template;
+#                    container/config.nemochonk.yml over config.yml, through serve/run_tabby_nemochonk.sh). CTX=<n>k,
+#                    BATCH=<n>, SPLIT=<n> (0-511), CHUNK=<n> (256-16384), VISION=0|1,
+#                    DRAFT=mtp|mtp-d2|mtp-d1|dflash2|dflash2-bf16|none, PINNED=0|1, BALANCE=0|1, and NOSWAP=0|1 change it,
+#                    and TabbyAPI arguments are refused
 # Defaults: models in /models, port 8096, no API key (the container is meant to sit behind a gateway or a port
 # published on 127.0.0.1 only).
 #   entrypoint.sh download [qwen4|qwen4-main|qwen38|qwen|inkling|glimmer|glimmer-main|glimmer35|glimmer35-main|nemochonk|nemochonk-draft|nemochonk-all]
@@ -44,7 +45,7 @@ if [ "$MODEL" != qwen4 ] && [ "$MODEL" != nemochonk ]; then
     done
 fi
 if [ "$MODEL" != nemochonk ]; then
-    for v in CHUNK BALANCE; do
+    for v in CHUNK BALANCE NOSWAP; do
         [ -z "${!v:-}" ] || { echo "entrypoint: $v only applies to MODEL=nemochonk, not MODEL=$MODEL_RAW" >&2; exit 2; }
     done
 fi

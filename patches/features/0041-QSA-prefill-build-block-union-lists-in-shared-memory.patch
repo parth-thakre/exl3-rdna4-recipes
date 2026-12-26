@@ -1,0 +1,444 @@
+From 2f2fbd9809b782caf556027a33de3d880552b8f7 Mon Sep 17 00:00:00 2001
+From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 20:29:46 +0530
+Subject: [PATCH 41/45] QSA prefill: build block union lists in shared memory
+ without torch.sort
+
+- Replace the torch.sort-based block union builder with ext.qsa_union_build
+  using a shared-memory byte map windowed over blocks (zero VRAM bitmap
+  scratch; slabbing follows EXL3_QSA_UNION_LIST_MB, default 40).
+- Keep unwritten tail values behind the call's last row out of union attention
+  (test_qsa_union_unwritten_tail.py).
+---
+ exllamav3/exllamav3_ext/bindings.cpp          |   5 +
+ exllamav3/exllamav3_ext/qsa_union.cu          | 183 ++++++++++++++++++
+ exllamav3/exllamav3_ext/qsa_union.cuh         |  21 ++
+ exllamav3/modules/attention_fn/qsa_triton.py  |  74 +++++--
+ .../test_qsa_union_unwritten_tail.py          |  44 +++++
+ 5 files changed, 310 insertions(+), 17 deletions(-)
+ create mode 100644 exllamav3/exllamav3_ext/qsa_union.cu
+ create mode 100644 exllamav3/exllamav3_ext/qsa_union.cuh
+ create mode 100644 tests/kernels/attention/test_qsa_union_unwritten_tail.py
+
+diff --git a/exllamav3/exllamav3_ext/bindings.cpp b/exllamav3/exllamav3_ext/bindings.cpp
+index 2f7e739b..50c9ba6f 100644
+--- a/exllamav3/exllamav3_ext/bindings.cpp
++++ b/exllamav3/exllamav3_ext/bindings.cpp
+@@ -38,6 +38,7 @@
+ #include "quant/exl3_moe.cuh"
+ #include "quant/exl3_moe_plan.cuh"
+ #include "quant/exl3_moe_coop.cuh"
++#include "qsa_union.cuh"
+ 
+ #include "generator/strings.h"
+ #include "generator/staging.h"
+@@ -498,6 +499,10 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+           py::arg("x"), py::arg("token_sorted"), py::arg("seg_start"), py::arg("seg_count"),
+           py::arg("out"), py::arg("cmax") = 0);
+     m.def("exl3_moe_coop", &exl3_moe_coop, "exl3_moe_coop");
++    m.def("qsa_union_build", &qsa_union_build, "qsa_union_build",
++          py::arg("pool_idx"), py::arg("block_table"), py::arg("union_phys"), py::arg("union_blks"),
++          py::arg("union_masks"), py::arg("union_len"), py::arg("any_blk"), py::arg("pos0"), py::arg("nb"), py::arg("k_sel"),
++          py::arg("cr"), py::arg("group"), py::arg("page_size"));
+     m.attr("MOE_PLAN_MAX_SLOTS") = PLAN_MAX_SLOTS;
+     m.attr("MOE_PLAN_MAX_TOPK") = PLAN_MAX_TOPK;
+     m.def("exl3_moe_plan_jobs", &exl3_moe_plan_jobs, "exl3_moe_plan_jobs");
+diff --git a/exllamav3/exllamav3_ext/qsa_union.cu b/exllamav3/exllamav3_ext/qsa_union.cu
+new file mode 100644
+index 00000000..57342ec4
+--- /dev/null
++++ b/exllamav3/exllamav3_ext/qsa_union.cu
+@@ -0,0 +1,183 @@
++#include "qsa_union.cuh"
++#include <c10/cuda/CUDAGuard.h>
++#include <ATen/cuda/CUDAContext.h>
++#include "util.h"
++#include "util.cuh"
++
++// The union-grouped QSA prefill kernel walks, per group of G <= 8 query rows, the ascending union of the blocks
++// the rows selected, with a bit per row saying which of them attend to a block. One launch builds it: each group
++// marks its rows' blocks in a byte map over the block ids (bit = row), then compacts the map's non-zero bytes in
++// order. Same output as sorting the (block, row) pairs and folding equal blocks, but torch.sort reads back from
++// the device on ROCm for this shape (more than 4096 keys per row), which drained the queue once per layer.
++//
++// The map covers UNION_WINDOW blocks at a time, in shared memory: a map of every block took groups * context bytes
++// of VRAM, which held long contexts to a few hundred rows per launch
++
++#define UNION_THREADS 256
++#define UNION_WINDOW 32768
++#define UNION_WINDOW_WORDS (UNION_WINDOW / 4)
++
++__global__ __launch_bounds__(UNION_THREADS)
++void qsa_union_build_kernel
++(
++    const int* __restrict__ pool_idx,
++    const int* __restrict__ block_table,
++    int* __restrict__ union_phys,
++    int* __restrict__ union_blks,
++    uint8_t* __restrict__ union_masks,
++    int* __restrict__ union_len,
++    uint8_t* __restrict__ any_blk,
++    const int R,
++    const int KP,
++    const int64_t pos0,
++    const int nb,
++    const int k_sel,
++    const int cr,
++    const int G,
++    const int page_size,
++    const int max_u
++)
++{
++    extern __shared__ uint32_t map[];                       // UNION_WINDOW bytes
++    __shared__ int s_warp[UNION_THREADS / 32];
++    const int t = threadIdx.x;
++    const int lane = t % 32;
++    const int warp = t / 32;
++    const int g = blockIdx.x;
++    union_phys += (size_t) g * max_u;
++    union_blks += (size_t) g * max_u;
++    union_masks += (size_t) g * max_u;
++
++    int base = 0;
++    for (int w0 = 0; w0 < nb; w0 += UNION_WINDOW)
++    {
++        const int w_blocks = min(UNION_WINDOW, nb - w0);
++        const int quads = (w_blocks + 15) / 16;             // 16 blocks per thread and step
++        for (int i = t; i < quads; i += UNION_THREADS) ((uint4*) map)[i] = make_uint4(0, 0, 0, 0);
++        __syncthreads();
++
++        // Selected blocks, then each row's own block while it is incomplete (a complete one is up for selection)
++        for (int j = 0; j < G; ++j)
++        {
++            const int row = g * G + j;
++            if (row >= R) break;
++            const int* sel = pool_idx + (size_t) row * KP;
++            for (int k = t; k < k_sel; k += UNION_THREADS)
++            {
++                const int b = sel[k];
++                const int bw = b - w0;
++                if (b >= 0 && bw >= 0 && bw < w_blocks) atomicOr(&map[bw >> 2], 1u << (8 * (bw & 3) + j));
++            }
++            if (t == 0)
++            {
++                const int64_t vis = pos0 + row + 1;
++                const int64_t bw = vis / cr - w0;
++                if (vis % cr && bw >= 0 && bw < w_blocks) atomicOr(&map[bw >> 2], 1u << (8 * (int) (bw & 3) + j));
++            }
++        }
++        __syncthreads();
++
++        for (int q0 = 0; q0 < quads; q0 += UNION_THREADS)
++        {
++            const int q = q0 + t;
++            uint4 v = make_uint4(0, 0, 0, 0);
++            if (q < quads) v = ((const uint4*) map)[q];
++            const uint32_t vs[4] = { v.x, v.y, v.z, v.w };
++            int cnt = 0;
++            #pragma unroll
++            for (int i = 0; i < 4; ++i)
++                cnt += __popc((((vs[i] & 0x7f7f7f7fu) + 0x7f7f7f7fu) | vs[i]) & 0x80808080u);     // non-zero bytes
++
++            int run = cnt;
++            #pragma unroll
++            for (int d = 1; d < 32; d <<= 1)
++            {
++                const int left = __shfl_up_sync(0xffffffffu, run, d);
++                if (lane >= d) run += left;
++            }
++            if (lane == 31) s_warp[warp] = run;
++            __syncthreads();
++            int before = 0, total = 0;
++            #pragma unroll
++            for (int w = 0; w < UNION_THREADS / 32; ++w)
++            {
++                if (w < warp) before += s_warp[w];
++                total += s_warp[w];
++            }
++
++            int o = base + before + run - cnt;
++            for (int i = 0; i < 16 && cnt; ++i)
++            {
++                const uint8_t m = (uint8_t) (vs[i >> 2] >> (8 * (i & 3)));
++                if (!m) continue;
++                const int b = w0 + 16 * q + i;
++                const int64_t tok = (int64_t) b * cr;
++                union_phys[o] = block_table ? block_table[tok / page_size] * page_size + (int) (tok % page_size) : (int) tok;
++                union_blks[o] = b;
++                union_masks[o] = m;
++                if (any_blk) any_blk[b] = 1;
++                ++o;
++            }
++            base += total;
++            __syncthreads();
++        }
++    }
++    if (t == 0) union_len[g] = base;
++}
++
++void qsa_union_build
++(
++    const at::Tensor& pool_idx,
++    const c10::optional<at::Tensor>& block_table,
++    at::Tensor union_phys,
++    at::Tensor union_blks,
++    at::Tensor union_masks,
++    at::Tensor union_len,
++    const c10::optional<at::Tensor>& any_blk,
++    int64_t pos0,
++    int64_t nb,
++    int64_t k_sel,
++    int64_t cr,
++    int64_t group,
++    int64_t page_size
++)
++{
++    const at::cuda::OptionalCUDAGuard device_guard(pool_idx.device());
++    cudaStream_t stream = at::cuda::getCurrentCUDAStream().stream();
++    TORCH_CHECK_DTYPE(pool_idx, kInt);
++    TORCH_CHECK_DTYPE(union_phys, kInt);
++    TORCH_CHECK_DTYPE(union_blks, kInt);
++    TORCH_CHECK_DTYPE(union_masks, kByte);
++    TORCH_CHECK_DTYPE(union_len, kInt);
++    TORCH_CHECK(pool_idx.dim() == 2 && pool_idx.is_contiguous(), "qsa_union_build: pool_idx must be [rows, columns]");
++    const int64_t R = pool_idx.size(0);
++    if (!R) return;
++    TORCH_CHECK(group >= 1 && group <= 8 && cr >= 1 && page_size >= 1 && nb >= 1 && k_sel <= pool_idx.size(1), "qsa_union_build: bad arguments");
++    const int64_t groups = (R + group - 1) / group;
++    const int64_t max_u = union_phys.size(1);
++    TORCH_CHECK(union_phys.size(0) == groups && union_blks.sizes() == union_phys.sizes() && union_masks.sizes() == union_phys.sizes() &&
++                union_len.size(0) == groups && union_phys.is_contiguous() && union_blks.is_contiguous() && union_masks.is_contiguous(),
++                "qsa_union_build: output shapes");
++    TORCH_CHECK(max_u >= std::min(nb, group * (k_sel + 1)), "qsa_union_build: a group's union may not fit");
++    const int* bt = nullptr;
++    if (block_table)
++    {
++        TORCH_CHECK_DTYPE(block_table.value(), kInt);
++        TORCH_CHECK(block_table.value().is_contiguous() && block_table.value().numel() * page_size >= (nb - 1) * cr + 1, "qsa_union_build: block table too short");
++        bt = (const int*) block_table.value().data_ptr();
++    }
++    uint8_t* any = nullptr;
++    if (any_blk)
++    {
++        TORCH_CHECK_DTYPE(any_blk.value(), kByte);
++        TORCH_CHECK(any_blk.value().numel() >= nb, "qsa_union_build: any_blk too short");
++        any = (uint8_t*) any_blk.value().data_ptr();
++    }
++    qsa_union_build_kernel<<<(unsigned) groups, UNION_THREADS, UNION_WINDOW, stream>>>
++    (
++        (const int*) pool_idx.data_ptr(), bt,
++        (int*) union_phys.data_ptr(), (int*) union_blks.data_ptr(), (uint8_t*) union_masks.data_ptr(), (int*) union_len.data_ptr(), any,
++        (int) R, (int) pool_idx.size(1), pos0, (int) nb, (int) k_sel, (int) cr, (int) group, (int) page_size, (int) max_u
++    );
++    cuda_check(cudaPeekAtLastError());
++}
+diff --git a/exllamav3/exllamav3_ext/qsa_union.cuh b/exllamav3/exllamav3_ext/qsa_union.cuh
+new file mode 100644
+index 00000000..1a9e8fa3
+--- /dev/null
++++ b/exllamav3/exllamav3_ext/qsa_union.cuh
+@@ -0,0 +1,21 @@
++#pragma once
++
++#include <ATen/Tensor.h>
++
++// Union of the K/V blocks each group of G consecutive query rows attends to (see qsa_union.cu)
++void qsa_union_build
++(
++    const at::Tensor& pool_idx,                     // (R, KP) int32 selected complete blocks per row, -1 = none
++    const c10::optional<at::Tensor>& block_table,   // (pages,) int32, none = blocks lie where their ids say
++    at::Tensor union_phys,                          // (groups, max_u) int32 out: first physical token of each block
++    at::Tensor union_blks,                          // (groups, max_u) int32 out: block ids, ascending
++    at::Tensor union_masks,                         // (groups, max_u) uint8 out: bit j = row j of the group attends
++    at::Tensor union_len,                           // (groups,) int32 out: blocks in the group's union
++    const c10::optional<at::Tensor>& any_blk,       // (nb,) uint8, zeroed: set for every block some group attends
++    int64_t pos0,                                   // position of row 0
++    int64_t nb,                                     // blocks up to the last row, its incomplete one included
++    int64_t k_sel,                                  // columns of pool_idx in use
++    int64_t cr,                                     // tokens per block
++    int64_t group,                                  // G, at most 8
++    int64_t page_size
++);
+diff --git a/exllamav3/modules/attention_fn/qsa_triton.py b/exllamav3/modules/attention_fn/qsa_triton.py
+index 2afc6948..be32b283 100644
+--- a/exllamav3/modules/attention_fn/qsa_triton.py
++++ b/exllamav3/modules/attention_fn/qsa_triton.py
+@@ -29,12 +29,14 @@ paged/BC form runs decode rows (q_len == 1), the flat form any (B * S) row set.
+ runtime arguments or derived on device, so the kernels are CUDA-graph-safe.
+ """
+ 
++import math
+ import os
+ import torch
+ 
+ import triton
+ import triton.language as tl
+ 
++from ...ext import exllamav3_ext as ext
+ from ...util.backend import ROCM
+ from ...util.tensor import g_tensor_cache
+ from .smem import pick_config, pick_fastest_config, cached_config, shared_bytes, halving_ladder, NoFittingConfig
+@@ -44,6 +46,9 @@ from .triton_paged import combine_subtiles, _qc_load_kt, _qc_load_v, _rot_h32, _
+ # blocks are loaded once from K/V cache into SRAM and masked per (query, block). 0 disables.
+ _qsa_union_enable = os.environ.get("EXL3_QSA_UNION", "1") != "0"
+ _QSA_UNION_MIN_R = 256
++# VRAM for the union lists of one launch (qsa_sparse_attend_union)
++UNION_LIST_BYTES = int(os.environ.get("EXL3_QSA_UNION_LIST_MB", 40)) << 20
++_union_by_sort = os.environ.get("EXL3_QSA_UNION_SORT", "0" if ROCM else "1") != "0"
+ 
+ @triton.jit(do_not_specialize = ["R"])
+ def _qsa_stage_kernel(
+@@ -772,7 +777,11 @@ def _qsa_union_attn_kernel(
+         valid = valid_m[:, None] & kv_valid[None, :] & ((bmask[None, :] & q_bit[:, None]) != 0)
+         if u0 + BLOCK_BLKS + TAIL_GUARD >= U:
+             blk = tl.load(ub_base + u_off, mask = u_valid, other = 0)
+-            valid = valid & ((blk * CR + or_idx)[None, :] <= q_pos[:, None])
++            tok_pos = blk * CR + or_idx
++            valid = valid & (tok_pos[None, :] <= q_pos[:, None])
++            # Behind the call's last row the block is not written yet. Its values carry weight 0, but whatever the memory
++            # held may be a NaN, and 0 * NaN would spoil every row of the group
++            kv_valid = kv_valid & (tok_pos < pos0 + R)
+         scores = tl.where(valid, scores, -float("inf"))
+ 
+         m_new = tl.maximum(m, tl.max(scores, axis = 1))
+@@ -952,6 +961,9 @@ def qsa_sparse_attend_union(
+     ps = page_size if paged else 1
+     o = out if out is not None else torch.empty((R, H, hd), dtype = torch.half, device = dev)
+ 
++    # torch.sort on ROCm reads back from the device for this shape, a queue drain per call: the bitmap kernel
++    # there (EXL3_QSA_UNION_SORT=1 restores the sort)
++    by_sort = _union_by_sort or not hasattr(ext, "qsa_union_build")
+     is_quant = k_bits > 0 or v_bits > 0
+     split_d = hd >= 256
+ 
+@@ -967,6 +979,27 @@ def qsa_sparse_attend_union(
+     else:
+         bm_list = (64,)
+ 
++    # The union lists take 9 bytes per group and block, up to 150 MiB for 8192 rows of four per group with 2048 selected
++    # blocks each. Past UNION_LIST_BYTES the rows go in slabs of whole groups (aligned to every candidate G), which are
++    # independent of each other.
++    g_cands = tuple(min(8, bm // group_size) for bm in bm_list)
++    g_step = math.lcm(*g_cands)
++    worst_list_bytes = max(
++        triton.cdiv(R, g) * 9 * (triton.cdiv(max(1, min(nb, g * (k_sel + 1))), 4) * 4)
++        for g in g_cands
++    )
++    if worst_list_bytes > UNION_LIST_BYTES and R > g_step:
++        r_step = max(g_step, (R * UNION_LIST_BYTES // worst_list_bytes) // g_step * g_step)
++        if r_step < R:
++            for r0 in range(0, R, r_step):
++                r1 = min(r0 + r_step, R)
++                qsa_sparse_attend_union(
++                    q[r0 : r1], k, v, pool_idx[r0 : r1], pos0 + r0, k_sel, cr, sm_scale,
++                    block_table = block_table, page_size = page_size, out = o[r0 : r1],
++                    qc = qc, n_kv_heads = n_kv_heads, stage_unique = stage_unique,
++                )
++            return o
++
+     cands = []
+     for bm in bm_list:
+         if ROCM:
+@@ -1024,29 +1057,36 @@ def qsa_sparse_attend_union(
+             L = G * (k_sel + 1)
+             max_u = triton.cdiv(max(1, min(nb, L)), 4) * 4
+ 
+-            keys = torch.empty((n_groups, L), dtype = torch.int32, device = dev)
+             union_phys = torch.empty((n_groups, max_u), dtype = torch.int32, device = dev)
+             union_blks = torch.empty((n_groups, max_u), dtype = torch.int32, device = dev)
+-            union_masks_i32 = torch.zeros((n_groups, max_u // 4), dtype = torch.int32, device = dev)
++            union_masks_i32 = (torch.zeros if by_sort else torch.empty)((n_groups, max_u // 4), dtype = torch.int32, device = dev)
+             union_masks = union_masks_i32.view(torch.uint8)
+             union_len = torch.empty((n_groups,), dtype = torch.int32, device = dev)
+ 
+-            _qsa_union_pack_kernel[(n_groups, G)](
+-                pool_idx, keys, R, pos0, nb,
+-                K_sel = k_sel, KP_pool = kp_pool, CR = cr, G = G, BK = bk_sc,
+-                num_warps = 4,
+-            )
+-            sorted_keys = torch.sort(keys, dim = 1).values
+-            del keys
+             do_mark = mark_any and staged[0] is None
+             any_blk = torch.zeros((nb,), dtype = torch.uint8, device = dev) if do_mark else union_len
+-            _qsa_union_dedup_kernel[(n_groups,)](
+-                sorted_keys, bt_arg, union_phys, union_blks, union_masks_i32, union_len, any_blk,
+-                max_u, L = L, CR = cr, page_size = ps, PAGED = 1 if paged else 0,
+-                MARK_ANY = 1 if do_mark else 0, BC = 512,
+-                num_warps = 4,
+-            )
+-            del sorted_keys
++            if by_sort:
++                keys = torch.empty((n_groups, L), dtype = torch.int32, device = dev)
++                _qsa_union_pack_kernel[(n_groups, G)](
++                    pool_idx, keys, R, pos0, nb,
++                    K_sel = k_sel, KP_pool = kp_pool, CR = cr, G = G, BK = bk_sc,
++                    num_warps = 4,
++                )
++                sorted_keys = torch.sort(keys, dim = 1).values
++                del keys
++                _qsa_union_dedup_kernel[(n_groups,)](
++                    sorted_keys, bt_arg, union_phys, union_blks, union_masks_i32, union_len, any_blk,
++                    max_u, L = L, CR = cr, page_size = ps, PAGED = 1 if paged else 0,
++                    MARK_ANY = 1 if do_mark else 0, BC = 512,
++                    num_warps = 4,
++                )
++                del sorted_keys
++            else:
++                ext.qsa_union_build(
++                    pool_idx, block_table,
++                    union_phys, union_blks, union_masks, union_len, any_blk if do_mark else None,
++                    pos0, nb, k_sel, cr, G, ps,
++                )
+             k_use, v_use, ks_use, vs_use, kv_rows_use = k, v, k_scales, v_scales, kv_rows
+             if mark_any:
+                 # Host-backed KV bypasses GPU L2: gather only the unique CR-token blocks referenced by
+diff --git a/tests/kernels/attention/test_qsa_union_unwritten_tail.py b/tests/kernels/attention/test_qsa_union_unwritten_tail.py
+new file mode 100644
+index 00000000..bc69a4c8
+--- /dev/null
++++ b/tests/kernels/attention/test_qsa_union_unwritten_tail.py
+@@ -0,0 +1,44 @@
++"""
++A call whose last row ends inside a block: what the memory behind it holds (never written, or left by something else) must
++not reach any row. NaN there is the hard case, a weight of 0 does not remove it.
++"""
++import pytest
++import torch
++
++from exllamav3.constants import PAGE_SIZE
++from exllamav3.modules.attention_fn.qsa_triton import qsa_sparse_attend_union
++from testlib.attention import quant_roundtrip
++
++
++@pytest.mark.parametrize("bits", [0, 4])
++@pytest.mark.parametrize("R,pos0,H,hd", [(2047, 14336, 16, 128), (2046, 0, 24, 256), (13, 2048, 16, 128), (2048, 0, 16, 128)])
++@torch.inference_mode()
++def test_unwritten_tail_does_not_reach_the_output(device, R, pos0, H, hd, bits):
++    torch.manual_seed(R + pos0)
++    cr, k_sel, kvh, end = 4, 64, 2, pos0 + R
++    pages = -(-end // PAGE_SIZE) + 1
++    rows = pages * PAGE_SIZE
++    q = torch.randn((R, H, hd), dtype = torch.half, device = device) * 0.5
++    k, v = (torch.randn((rows, kvh, hd), dtype = torch.half, device = device) * 0.5 for _ in range(2))
++    done = (pos0 + torch.arange(R, device = device) + 1) // cr
++    pool_idx = (torch.rand((R, k_sel), device = device) * done[:, None]).int()
++    pool_idx = torch.where((torch.arange(k_sel, device = device)[None] < 1) & (done[:, None] > 0), pool_idx, -1).int().contiguous()
++    pool_idx[:, 1] = torch.where(done > 1, (pool_idx[:, 0] + 1) % done.clamp(min = 1), -1).int()
++    bt = torch.arange(pages, device = device, dtype = torch.int32)
++    kw = dict(block_table = bt, page_size = PAGE_SIZE)
++    if bits:
++        qk, sk, _ = quant_roundtrip(k.view(rows, kvh * hd), bits)
++        qv, sv, _ = quant_roundtrip(v.view(rows, kvh * hd), bits)
++        k, v = qk.view(pages, PAGE_SIZE, -1), qv.view(pages, PAGE_SIZE, -1)
++        kw.update(qc = (sk, sv, bits, bits), n_kv_heads = kvh)
++        behind = [sk.view(rows, -1), sv.view(rows, -1)]
++    else:
++        behind = [k, v]
++    out = []
++    for fill in (0.0, float("nan")):
++        for t in behind:
++            t[end:] = fill
++        out.append(qsa_sparse_attend_union(q, k, v, pool_idx, pos0, k_sel, cr, hd ** -0.5, **kw).clone())
++    bad = (~out[1].isfinite()).flatten(1).any(1).nonzero().view(-1).tolist()
++    assert not bad, f"{len(bad)} rows not finite, the first {R - bad[0]} and the last {R - bad[-1]} before the end"
++    assert torch.equal(*out)

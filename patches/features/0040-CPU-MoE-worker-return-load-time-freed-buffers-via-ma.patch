@@ -1,0 +1,34 @@
+From 946e8a2a5ca65d50032a627055827f33747f1595 Mon Sep 17 00:00:00 2001
+From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 20:28:33 +0530
+Subject: [PATCH 40/45] CPU MoE worker: return load-time freed buffers via
+ malloc_trim
+
+---
+ exllamav3/model/moe_cpu_host.py | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/exllamav3/model/moe_cpu_host.py b/exllamav3/model/moe_cpu_host.py
+index 83bf82ce..44496818 100644
+--- a/exllamav3/model/moe_cpu_host.py
++++ b/exllamav3/model/moe_cpu_host.py
+@@ -11,7 +11,7 @@ from ..util.backend import MOE_MEMOPS, MOE_MTILE, ROCM, moe_fused_groups
+ from ..util.device_copy import host_to_device
+ from ..util.misc import Cleanupper, install_parent_death_signal
+ from ..util.shm import check_shm_capacity
+-from ..util.memory import check_host_memory, windows_memory_status
++from ..util.memory import check_host_memory, malloc_trim, windows_memory_status
+ from . import moe_stream_ahead
+ from .moe_cpu_affinity import (plan_host_cpus, parse_host_lps, default_worker_threads,
+                               apply_process_affinity, process_cpus, request_time_slice,
+@@ -1013,6 +1013,10 @@ def _moe_cpu_child_main(conn, model_dir, threads, stage_threads, pinned = False,
+                 if v_bias is not None:
+                     v_bias.copy_(stc.get_tensor(key + ".bias", cpu, float2half = True))
+ 
++        # Loading leaves freed buffers in the allocator, for the life of the worker. The arena takes most of the RAM of the
++        # machines this is for, and what it doesn't leave is taken back from it: pages the kernel reclaims stop the GPU
++        malloc_trim()
++
+         # The compute loop runs on its own thread (worker_run releases the GIL); the main
+         # thread keeps serving the pipe for runtime installs
+         import threading

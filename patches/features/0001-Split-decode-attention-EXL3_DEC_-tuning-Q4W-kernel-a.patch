@@ -1,7 +1,7 @@
-From 5ece0d1fa5c16878d198c55376b76bddb8e1177a Mon Sep 17 00:00:00 2001
+From c4b2b7124794b3e23fd33631013196144ae8c542 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 00:47:39 +0530
-Subject: [PATCH 01/30] Split-decode attention: EXL3_DEC_* tuning, Q4W kernel,
+Subject: [PATCH 01/45] Split-decode attention: EXL3_DEC_* tuning, Q4W kernel,
  and shared-memory fallback
 
 Add gfx1201 split-decode attention tuning knobs (EXL3_DEC_GROUP, EXL3_DEC_SPLIT_MULT,
@@ -19,7 +19,7 @@ tests/kernels/attention/test_paged_decode_layout.py and env var docs in doc/env_
  4 files changed, 350 insertions(+), 35 deletions(-)
 
 diff --git a/doc/env_vars.md b/doc/env_vars.md
-index 1b9d90af..4719285d 100644
+index 45844843..ce6dd731 100644
 --- a/doc/env_vars.md
 +++ b/doc/env_vars.md
 @@ -48,6 +48,34 @@ span-heads head norms, non-EXL3 projections, compander-enabled quant cache, ...)

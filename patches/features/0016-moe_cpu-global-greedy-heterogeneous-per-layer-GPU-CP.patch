@@ -1,7 +1,7 @@
-From c3d7e7006db1c4e9474f191cc0689335799ddac3 Mon Sep 17 00:00:00 2001
+From 2fe9e791489e1d19adc977d478a6ae80b9baaf52 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 04:09:24 +0530
-Subject: [PATCH 16/30] moe_cpu: global-greedy heterogeneous per-layer GPU/CPU
+Subject: [PATCH 16/45] moe_cpu: global-greedy heterogeneous per-layer GPU/CPU
  split
 
 Replace uniform per-layer split with an exact byte-budget global-greedy
@@ -44,10 +44,10 @@ index 5d3f9f6e..c92570d3 100644
          # K/V pools and selections owned by earlier layers) load first, all on the attention device, and
          # the main loop below leaves them where they are: Module.load skips a placed child, and a block
 diff --git a/exllamav3/modules/block_sparse_mlp_cpu.py b/exllamav3/modules/block_sparse_mlp_cpu.py
-index 0177638d..be56dc1d 100644
+index dbf01cd8..3417eefd 100644
 --- a/exllamav3/modules/block_sparse_mlp_cpu.py
 +++ b/exllamav3/modules/block_sparse_mlp_cpu.py
-@@ -469,6 +469,159 @@ def _split_promote_verify(m, t):
+@@ -481,6 +481,159 @@ def _split_promote_verify(m, t):
                  f"demote verify failed: {key}.{an} (arena)"
  
  
@@ -207,7 +207,7 @@ index 0177638d..be56dc1d 100644
  def cpu_budget(infer_params) -> tuple[int, int]:
      """CPU expert budget of the component being loaded (infer_params.moe_cpu_component), as (whole layers, tail
      experts per layer): the main model's own settings, or the draft ones for any other component sharing the config
-@@ -564,6 +717,9 @@ class BlockSparseMLP_CPU:
+@@ -576,6 +729,9 @@ class BlockSparseMLP_CPU:
          comp = getattr(ip, "moe_cpu_component", "text")
          budget, split_k = cpu_budget(ip)
          assert not (budget and split_k), _EXCLUSIVE

@@ -1,7 +1,7 @@
-From bb72c4b353f2cbf2c84edded6424a725b5f70286 Mon Sep 17 00:00:00 2001
+From 652ecdc19f336e6a9db7f3ec49e398556225a81f Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 00:17:39 +0530
-Subject: [PATCH 11/30] Routing: single-row single-group DS3 routing in one
+Subject: [PATCH 11/45] Routing: single-row single-group DS3 routing in one
  launch
 
 Single-row DS3 routing ran two launches per MoE layer per decode step:
@@ -27,22 +27,22 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  4 files changed, 172 insertions(+), 1 deletion(-)
 
 diff --git a/exllamav3/exllamav3_ext/bindings.cpp b/exllamav3/exllamav3_ext/bindings.cpp
-index de1d3752..b47679a8 100644
+index 992c8ed0..061020c5 100644
 --- a/exllamav3/exllamav3_ext/bindings.cpp
 +++ b/exllamav3/exllamav3_ext/bindings.cpp
-@@ -132,6 +132,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
-     m.def("routing_ds3_nogroup", &routing_ds3_nogroup, "routing_ds3_nogroup");
-     m.def("routing_ds3_group", &routing_ds3_group, "routing_ds3_group");
+@@ -134,6 +134,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+           py::arg(), py::arg(), py::arg(), py::arg(), py::arg(), py::arg(), py::arg(), py::arg(),
+           py::arg("bias_on_logits") = false);
      m.def("routing_gemv_f32", &routing_gemv_f32, "routing_gemv_f32");
 +    m.def("routing_ds3_bsz1_fused", &routing_ds3_bsz1_fused, "routing_ds3_bsz1_fused");
      m.def("routing_ds3_nogroup_logits", &routing_ds3_nogroup_logits, "routing_ds3_nogroup_logits");
      m.def("routing_sel_norm", &routing_sel_norm, "routing_sel_norm");
      m.def("moe_split_map", &moe_split_map, "moe_split_map");
 diff --git a/exllamav3/exllamav3_ext/routing.cu b/exllamav3/exllamav3_ext/routing.cu
-index 2bb5746a..12e331d4 100644
+index d444e5a3..6e6ab739 100644
 --- a/exllamav3/exllamav3_ext/routing.cu
 +++ b/exllamav3/exllamav3_ext/routing.cu
-@@ -974,6 +974,86 @@ void routing_gemv_f32_kernel
+@@ -976,6 +976,86 @@ void routing_gemv_f32_kernel
  }
  
  
@@ -129,7 +129,7 @@ index 2bb5746a..12e331d4 100644
  // Multi-row fp32 router projection: scores (R, E) = x (R, k) @ gate_t (E, k)^T. Every (row, expert)
  // sum accumulates in the order of routing_gemv_f32_kernel (per-lane strided FMA chain, then the
  // shuffle tree), so a row projects to the same bits whatever row count it arrives in, on every
-@@ -1279,6 +1359,69 @@ void routing_gemv_f32
+@@ -1286,6 +1366,69 @@ void routing_gemv_f32
  }
  
  
@@ -200,10 +200,10 @@ index 2bb5746a..12e331d4 100644
  DS3 routing for n_group == 1, topk_group
  
 diff --git a/exllamav3/exllamav3_ext/routing.cuh b/exllamav3/exllamav3_ext/routing.cuh
-index 815c6759..0a886da5 100644
+index 73f8ca51..93896c19 100644
 --- a/exllamav3/exllamav3_ext/routing.cuh
 +++ b/exllamav3/exllamav3_ext/routing.cuh
-@@ -166,3 +166,16 @@ void routing_std_logits
+@@ -167,3 +167,16 @@ void routing_std_logits
      const bool use_topk,
      const c10::optional<at::Tensor>& bias = c10::nullopt
  );
@@ -221,7 +221,7 @@ index 815c6759..0a886da5 100644
 +    at::Tensor counter
 +);
 diff --git a/exllamav3/modules/block_sparse_mlp_routing.py b/exllamav3/modules/block_sparse_mlp_routing.py
-index 154710c1..56613431 100644
+index 73db5fe8..330b62da 100644
 --- a/exllamav3/modules/block_sparse_mlp_routing.py
 +++ b/exllamav3/modules/block_sparse_mlp_routing.py
 @@ -22,6 +22,9 @@ ROUTING_CACHE_ROWS = 128
@@ -242,7 +242,7 @@ index 154710c1..56613431 100644
      logits_dtype: torch.dtype = torch.half   # std routers: float = fp32 projection, top-k on unrounded logits
  
  
-@@ -232,8 +236,18 @@ def routing_ds3(bsz, cfg, y, params):
+@@ -232,8 +236,18 @@ def routing_ds3(bsz, cfg, y, params, bias_on_logits: bool = False):
          if cfg.router_logits_f32_bsz1 is None:
              cfg.router_logits_f32_bsz1 = torch.empty((1, E), dtype = torch.float, device = y.device)
          logits = cfg.router_logits_f32_bsz1

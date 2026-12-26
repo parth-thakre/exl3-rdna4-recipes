@@ -1,7 +1,7 @@
-From 3f782faf4a294f7598290b80073496e6a2881862 Mon Sep 17 00:00:00 2001
+From d2a7911736363e4889ef69544071556f3b05f1e9 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 23:20:52 +0530
-Subject: [PATCH 07/30] WideResidual: fused site kernel (deferred write + reads
+Subject: [PATCH 07/45] WideResidual: fused site kernel (deferred write + reads
  + RMSNorm in one launch)
 
 NemoChonk's 3-stream Wide Residual ran each site as a chain of small eager
@@ -40,7 +40,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 tests/kernels/hyperconnections/test_wr_site.py
 
 diff --git a/exllamav3/exllamav3_ext/bindings.cpp b/exllamav3/exllamav3_ext/bindings.cpp
-index 5f038767..de1d3752 100644
+index 76fe6f45..992c8ed0 100644
 --- a/exllamav3/exllamav3_ext/bindings.cpp
 +++ b/exllamav3/exllamav3_ext/bindings.cpp
 @@ -121,6 +121,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)

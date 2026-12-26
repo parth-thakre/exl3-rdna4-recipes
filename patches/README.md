@@ -1,18 +1,19 @@
 # Patches
 
-All current patches target ExLlamaV3 `62258151` (`dev`, `v1.7.5` + 53 commits, 2026-12-23).
+All current patches target ExLlamaV3 `2ebd5193` (`dev`, `v1.7.6` + 11 commits, 2026-12-26).
 TabbyAPI needs no patch because it accepts ROCm GPUs natively since `2fd6cc7` (this recipe pins `e0a192d8`).
 
 | File | Applied by `setup/build_exllamav3.sh` | Contents |
 |---|---|---|
-| `exllamav3-rdna4.patch` | Always | Full combined diff: `git diff 62258151 11e306bf` (61 files). |
-| `features/*.patch` | No | Same changes split into 30 atomic commits for reading and review. |
+| `exllamav3-rdna4.patch` | Always | Full combined diff: `git diff 2ebd5193 4ad078c7` (125 files). |
+| `features/*.patch` | No | Same changes split into 45 atomic commits for reading and review. |
+| `previous/exllamav3-rdna4-62258151.patch` | Only if you select the `62258151` base (`setup/versions.sh`) | Unchanged 30-commit patch for the previous `62258151` (`v1.7.5+53`) base. |
 | `previous/exllamav3-rdna4-603c31c4.patch` | Only if you select the `603c31c4` base (`setup/versions.sh`) | Unchanged 28-commit patch for the previous `603c31c4` (`v1.7.5`) base. |
 | `previous/exllamav3-rdna4-7c6c5b1f.patch` | Only if you select the `7c6c5b1f` base (`setup/versions.sh`) | Unchanged 6-commit patch for the older `7c6c5b1f` base. |
 | `previous/exllamav3-rdna4-0662fac.patch` | Only if you select the `0662fac` base (`setup/versions.sh`) | Unchanged patch for the older `0662fac` base. |
 | `previous/pr423-dflash2-rejection-sampling-0662fac.patch` | Only with `WITH_PR423=1` on the `0662fac` base | Open upstream PR #423 by Rafa ([@rafatxf](https://github.com/rafatxf)), including review fixes. |
 
-`feat/rdna4-public-62258151` (tip `11e306bf`) is our verified branch on `62258151`: the 28 rebased commits (`feat/rdna4-on-62258151`, tip `d3302a78`) plus two vetted picks. The combined patch is the validated artifact that `setup/build_exllamav3.sh` compiles. The 30 files in `features/` are `git format-patch` output from `62258151..11e306bf`; applying `exllamav3-rdna4.patch` with `git apply` or all 30 patches in order with `git am` on `62258151` yields the byte-identical tree (`8565ee60`).
+`pr/all-2ebd5193` (tip `4ad078c7`) rebases the 30-commit RDNA4 + vetted-picks base (`6b1cd7cb`), the 2 clean-room Muse-Glimmer `gfx12` Q4/Q8 flash-decoding & Tree-16 commits (`0031`–`0032`, `2594f799`), and the 13 NemoChonk prefill, moving-cache, and layer-streamed vision commits (`0033`–`0045`) onto `2ebd5193`. The combined patch is the validated artifact that `setup/build_exllamav3.sh` compiles. The 45 files in `features/` are `git format-patch` output from `2ebd5193..4ad078c7`; applying `exllamav3-rdna4.patch` with `git apply` or all 45 patches in order with `git am` on `2ebd5193` yields the byte-identical tree (`39b80bc0`).
 
 ## Commit breakdown
 
@@ -23,52 +24,94 @@ and [RDNA4 WMMA comparison](../notes/measurements.md#rdna4-wmma-comparison) for 
 Qwen4 and NemoChonk default to `EXL3_DEC_Q4W=0` (QSA / NoPE Sparse MQA); Qwen3.8 and Inkling use Q4W for GQA.
 To isolate a regression, [retry with upstream kernel settings](../docs/troubleshooting.md#gpu-hangs-and-wrong-output).
 
-### Core RDNA4 base (`0001`–`0005`, `62a650d1`)
+### Core RDNA4 base (`0001`–`0005`, `f9563a53`)
 
-1. `0001` (`5ece0d1f`): split-decode attention tuning on upstream's dense `(query, head)` layout (`EXL3_DEC_*`, Q4W kernel `EXL3_DEC_Q4W=1`, single-stage shared-memory fallback, single-split `FINAL` cache keying, `test_paged_decode_layout.py`, `doc/env_vars.md`).
-2. `0002` (`dbe8409b`): `gfx12` WMMA multi-row GEMV for 2–32 rows (`EXL3_GEMV_WMMA=1`, two M tiles up to 32 rows, sliced QKV/GDN dispatch).
-3. `0003` (`4e9cec53`): half-integer bitrates (`1.5/2.5/3.5 bpw mul1`) in `gfx12` WMMA multi-row GEMV (`3.30×` verify speedup on Muse-Glimmer `3.5 bpw`).
-4. `0004` (`397b00fe`): `GatedMLP` as a captured graph up to 32 rows (`EXL3_BC_MLP_MAX_ROWS`), output-dtype graph keying (`fp16`/`fp32`), and per-projection fusability guards.
-5. `0005` (`62a650d1`): GPU-owner validation suites (`test_gemv32.py` and `test_greedy_equal.py`).
+1. `0001` (`c4b2b712`): split-decode attention tuning on upstream's dense `(query, head)` layout (`EXL3_DEC_*`, Q4W kernel `EXL3_DEC_Q4W=1`, single-stage shared-memory fallback, single-split `FINAL` cache keying, `test_paged_decode_layout.py`, `doc/env_vars.md`).
+2. `0002` (`f1515b4d`): `gfx12` WMMA multi-row GEMV for 2–32 rows (`EXL3_GEMV_WMMA=1`, two M tiles up to 32 rows, sliced QKV/GDN dispatch).
+3. `0003` (`c3c124f0`): half-integer bitrates (`1.5/2.5/3.5 bpw mul1`) in `gfx12` WMMA multi-row GEMV (`3.30×` verify speedup on Muse-Glimmer `3.5 bpw`).
+4. `0004` (`0aa1e4c1`): `GatedMLP` as a captured graph up to 32 rows (`EXL3_BC_MLP_MAX_ROWS`), output-dtype graph keying (`fp16`/`fp32`), and per-projection fusability guards.
+5. `0005` (`f9563a53`): GPU-owner validation suites (`test_gemv32.py` and `test_greedy_equal.py`).
 
 *(Dropped earlier: the Muse-Glimmer DFlash2 `pre_scale` raw-logits fix landed upstream in `v1.7.5`.)*
 
-### Launch fusion, shortcut MoE & DS3 routing (`0006`–`0013`, `3ab6c5d1` + `e07a8caf`)
+### Launch fusion, shortcut MoE & DS3 routing (`0006`–`0013`, `28f7f3fa` + `88c4ed2b`)
 
-6. `0006` (`94e82c7e`): shortcut MoE — issue the CPU-split job before the block's mixer so CPU DDR5 traffic overlaps GPU attention/DeltaProduct.
-7. `0007` (`3f782faf`): `WideResidual` fused site kernel (deferred write + reads + RMSNorm in one launch).
-8. `0008` (`479ac316`): fold ROCm flag kernels into CPU MoE split issue and collect launches.
-9. `0009` (`4124ce08`): fold `WideResidual` MoE shared-expert add into deferred write.
-10. `0010`–`0012` (`0247cea9`, `bb72c4b3`, `3ab6c5d1`): fixed-order fp32 DS3 routing projection + single-launch fused single-group DS3 routing for `1` and `2–8` rows.
-11. `0013` (`e07a8caf`): Phase 0 hardening — exception-safe CPU-split ring handles, real elapsed-time deadlines & ring poisoning, `fuse_in` residual ordering, `WideResidual` flush guards, CUDA `RGEMV_ROWS_MAX` compile safety, stream-isolated routing counters/workspaces, graph-capture rejection, and 64-bit host/GPU atomic width alignment.
+6. `0006` (`5337e65d`): shortcut MoE — issue the CPU-split job before the block's mixer so CPU DDR5 traffic overlaps GPU attention/DeltaProduct.
+7. `0007` (`d2a79117`): `WideResidual` fused site kernel (deferred write + reads + RMSNorm in one launch).
+8. `0008` (`68f864b8`): fold ROCm flag kernels into CPU MoE split issue and collect launches.
+9. `0009` (`10a91d06`): fold `WideResidual` MoE shared-expert add into deferred write.
+10. `0010`–`0012` (`409c0729`, `652ecdc1`, `28f7f3fa`): fixed-order fp32 DS3 routing projection + single-launch fused single-group DS3 routing for `1` and `2–8` rows (gated on `not bias_on_logits` for upstream #845 `routing_ds3_logit` parity).
+11. `0013` (`88c4ed2b`): Phase 0 hardening — exception-safe CPU-split ring handles, real elapsed-time deadlines & ring poisoning, `fuse_in` residual ordering, `WideResidual` flush guards, CUDA `RGEMV_ROWS_MAX` compile safety, stream-isolated routing counters/workspaces, graph-capture rejection, and 64-bit host/GPU atomic width alignment.
 
-### Roofline GPU/CPU kernels, DFlash2 & Phase 5 hardening (`0014`–`0028`, `d3302a78`)
+### Roofline GPU/CPU kernels, DFlash2 & Phase 5 hardening (`0014`–`0028`, `cd55a37f`)
 
-12. `0014` (`c9555ae2`): NemoChonk DFlash2 (`no_rope_layers`, `WideResidual` `tap_mode="block_readout"`, `block_window`) and CPU MoE hot-poll.
-13. `0015` (`7e90ea36`): Zen 5 AVX-512 VBMI wide `m<=8` MoE microkernel (`57.2 GB/s` = `98.6%` DDR5 roof), vectorized `clamped_relu2`, persistent NT `StagePool`, and `act=6` fused streamed prefill (`3.60×` faster prefill vs stock `v1.7.5`).
-14. `0016` (`c3d7e700`): global-greedy heterogeneous per-layer GPU/CPU split (`EXL3_MOE_SPLIT_BALANCE=1`).
-15. `0017` (`7eac6f59`): fused `ext.clamped_relu2_mul` for `rows > 1` on shared/dense MLPs.
-16. `0018` (`3f4792e4`): expand `exl3_rocm_moe_decode` to `S <= 256` and add native RDNA wave32 tiles to `exl3_moe_coop` (`565.5 GB/s` on Qwen4).
-17. `0019` & `0021` (`8aed5865`, `aa7ce671`): specialized `scan_body_128x64<V_SPLIT=4, SUBK_64=8>` + direct `conv_raw` read / last-step write for Gated DeltaProduct (`2.81×` faster, `-32` to `-64` launches/step).
-18. `0020` (`1117d8a6`): vectorized `uint4`+`fdot2` fp32 routing (`1.57×`). *(Its second half, `BC_Attention` QK-RMSNorm for NoPE layers, landed upstream in `e260c079`, #820, and was dropped on `62258151`.)*
-19. `0022` & `0024` (`9ab4955b`, `ef9487f0`): single-launch fused-Hadamard GEMV (`-156` launches/step, split-K divisibility aligned for exact row-tile invariance), `vec4` `hgemm_narrow` (`2.22×`), `bs1` coop MoE, and 32-warp DFlash2 selector walk (`1.39×`).
-20. `0023` (`3e51f9a7`): fuse `routed_latent_norm` RMSNorm into `moe_split_collect_add_norm_flags` (`-28` launches/step; `660` total steady-state launches/iter).
-21. `0025`–`0028` (`3f09de6e`, `47ac73c1`, `ed68e5b1`, `d3302a78`): Phase 5 hardening — packed 64-bit `(gen, nt)` atomic `StagePool`, separate `__shared__ float s_inv` + bit-exact `norm.cu` parity (`144/144` multi-row `torch.equal`), transactional prefill & stage ring, abort-gated flag publishes + CAS-max monotonic poison + CUDA-memops watchdog through `shutdown()` GPU stream drainage, single-expert `act=6` fallback, GDP direct-scan slot validation, unified/sanitized stats JSON loader, DS3 graph-capture fallback, and full-`iterate()` hot-poll cleanup.
+12. `0014` (`4eec4f1b`): NemoChonk DFlash2 (`no_rope_layers`, `WideResidual` `tap_mode="block_readout"`, `block_window`) and CPU MoE hot-poll.
+13. `0015` (`9d2ebbac`): Zen 5 AVX-512 VBMI wide `m<=8` MoE microkernel (`57.2 GB/s` = `98.6%` DDR5 roof), vectorized `clamped_relu2`, persistent NT `StagePool`, and `act=6` fused streamed prefill (`3.60×` faster prefill vs stock `v1.7.5`).
+14. `0016` (`2fe9e791`): global-greedy heterogeneous per-layer GPU/CPU split (`EXL3_MOE_SPLIT_BALANCE=1`).
+15. `0017` (`7fc437a5`): fused `ext.clamped_relu2_mul` for `rows > 1` on shared/dense MLPs.
+16. `0018` (`1aebf7f1`): expand `exl3_rocm_moe_decode` to `S <= 256` and add native RDNA wave32 tiles to `exl3_moe_coop` (`565.5 GB/s` on Qwen4).
+17. `0019` & `0021` (`d010ad38`, `e00ac475`): specialized `scan_body_128x64<V_SPLIT=4, SUBK_64=8>` + direct `conv_raw` read / last-step write for Gated DeltaProduct (`2.81×` faster, `-32` to `-64` launches/step).
+18. `0020` (`9289183d`): vectorized `uint4`+`fdot2` fp32 routing (`1.57×`). *(Its second half, `BC_Attention` QK-RMSNorm for NoPE layers, landed upstream in `e260c079`, #820, and was dropped on `62258151`.)*
+19. `0022` & `0024` (`5fa6fac3`, `982ad2fa`): single-launch fused-Hadamard GEMV (`-156` launches/step, split-K divisibility aligned for exact row-tile invariance), `vec4` `hgemm_narrow` (`2.22×`), `bs1` coop MoE, and 32-warp DFlash2 selector walk (`1.39×`).
+20. `0023` (`ed6bcc40`): fuse `routed_latent_norm` RMSNorm into `moe_split_collect_add_norm_flags` (`-28` launches/step; `660` total steady-state launches/iter).
+21. `0025`–`0028` (`996eb5d8`, `30083478`, `bf662a6b`, `cd55a37f`): Phase 5 hardening — packed 64-bit `(gen, nt)` atomic `StagePool`, separate `__shared__ float s_inv` + bit-exact `norm.cu` parity (`144/144` multi-row `torch.equal`), transactional prefill & stage ring, abort-gated flag publishes + CAS-max monotonic poison + CUDA-memops watchdog through `shutdown()` GPU stream drainage, single-expert `act=6` fallback, GDP direct-scan slot validation, unified/sanitized stats JSON loader, DS3 graph-capture fallback, and full-`iterate()` hot-poll cleanup.
 
 ### Vetted picks (`0029`–`0030`, 2026-12-24)
 
 Changes from open upstream PRs, reviewed three ways, fixed, tested and A/B benchmarked one at a time on `62258151`. Each is one commit under its author's name; the commit message lists what we changed. Numbers and the ones we dropped are in [the pick measurements](../notes/measurements.md#upstream-picks-on-62258151-2026-12-24).
 
-- `0029` (`f5d0c393`, [#835](https://github.com/turboderp-org/exllamav3/pull/835) by lazm0): post-norm, residual add and next pre-norm in one launch (Muse-Glimmer, about 100 launches a pass). Bit-identical; `EXL3_SANDWICH_NORM=0` turns it off. Fixed: a missing barrier between the kernel's two reductions, NaN after an fp16 residual overflow, fp32 norm weights reaching a kernel that rejects them (they now stay unfused), missing shape / device / contiguity checks, and the early CPU MoE issue reading an unfinished residual. Off under tensor parallelism.
-- `0030` (`11e306bf`, from [#834](https://github.com/turboderp-org/exllamav3/pull/834) by lazm0): 32-bit funnel-shift unpack for 3 bpw. Bit-identical. As proposed it slowed the 1-row and 32-row kernels by 4 to 6%, so it is used only in the 8- and 16-row WMMA tiles, where it saves 4 to 5% per projection. The rest of #834 is not included.
+- `0029` (`d2482cf1`, [#835](https://github.com/turboderp-org/exllamav3/pull/835) by lazm0): post-norm, residual add and next pre-norm in one launch (Muse-Glimmer, about 100 launches a pass). Bit-identical; `EXL3_SANDWICH_NORM=0` turns it off. Fixed: a missing barrier between the kernel's two reductions, NaN after an fp16 residual overflow, fp32 norm weights reaching a kernel that rejects them (they now stay unfused), missing shape / device / contiguity checks, and the early CPU MoE issue reading an unfinished residual. Off under tensor parallelism.
+- `0030` (`6b1cd7cb`, from [#834](https://github.com/turboderp-org/exllamav3/pull/834) by lazm0): 32-bit funnel-shift unpack for 3 bpw. Bit-identical. As proposed it slowed the 1-row and 32-row kernels by 4 to 6%, so it is used only in the 8- and 16-row WMMA tiles, where it saves 4 to 5% per projection. The rest of #834 is not included.
+
+### Native gfx12 Q4/Q8 KV Flash-Decoding & DFlash-2 Tree-16 (`0031`–`0032`, `2594f799`, 2026-12-25)
+
+Clean-room MIT implementations targeting Muse-Glimmer-1.5-30B (39 FP16 SWA + 13 Q4 global NoPE layers + DFlash-2) on RDNA4 (`gfx1201`), verified on `62258151` and rebased onto `2ebd5193`:
+
+- `0031` (`663b4c28`): native HIP `gfx12` wave32 WMMA split-decode kernel (`q_attn_kernels_rdna.cuh`, `q_attn_rdna.cu`) for packed Q4/Q8 paged KV caches (`head_dim=128`, `q_len=1..16`, `group_size<=16`, `page_size%64==0`, `compand_a==0.0`) with `+8`-half bank-conflict-free LDS padding (zero scratch spills across all 32 instantiations) and native ancestor tree-mask support in both `BC_Attention` (regime 3, frozen `Slot::used_hip` & `GP_attn_tree_mask`) and eager HIP/Triton paths. Default-on on `gfx12` (`EXL3_HIP_Q_ATTN=0` disables; gated off for QSA/DSA layers so dense+sparse paths stay consistent). Standalone (`62258151`): `2.04×` vs Triton Q4W at 245K `q16` (`777` vs `1,585 µs`), `6.41×` vs Triton Q8 (`795` vs `5,097 µs`). End-to-end Muse-Glimmer 245K decode (`62258151`): `+31.1%` (`3.5 bpw`) to `+37.3%` (`3.0 bpw`) with `< 3 MiB` VRAM delta.
+- `0032` (`2594f799`): clean-room DFlash-2 Tree-16 speculative decoding (`dflash2_selector_tree`, race-free `compact_kv_rows_batched`, `util/tree.py`, `generator.py`, `job.py`). Strict `__syncthreads()` bracketing, zero static raw scratch, exact serial visited-node stochastic sampling (0 RNG rewinds / 0 draw reuse for both seeded and unseeded sampling), deferred post-compaction page hashing, exception-safe rollback (caps/restores pages and target/draft recurrent states first using `rollback_capacity()`, rewinds each filter by its own `_journal` delta, restores `new_tokens`/RNG/`forced_ids`/`#850` deferred pages/checkpoint/held buffers, or cancels the job safely after capping pages when an irreversible rewind, `loop_detector`, filter mid-step error, or non-rewindable state occurs), exact EOS/stop-string/banned-string/page-state accounting, and strict single-sequence SWA+full-KV scope guard (`block_size == 16`). Opt-in via `EXL3_DFLASH2_TREE=1` (`EXL3_DFLASH2_TREE_MODE=bestfirst|spine10|spine11|spine8`, default `bestfirst`). End-to-end Muse-Glimmer (`62258151`, `+HIP + Tree-16 bestfirst` vs `62258151`+Q4W): `3.0 bpw` prose `+34.1%`, 245K `+75.4%`; `3.5 bpw` code `+29.0%`, prose `+43.6%`, 245K `+61.4%`.
 
 Dropped after benchmarking: [#791](https://github.com/turboderp-org/exllamav3/pull/791) (batched MoE reconstruct above 128 rows by default on gfx12). It only changes two defaults, and on this stack 16k prefill got 0.6 to 1.2% slower on NemoChonk and Qwen4; `0018`'s native tiles already cover those rows. To try it: `EXL3_MOE_BATCH_RECON=1 EXL3_MOE_FUSED_ROWS=128`. Not pulled in: #798, #755, #788, #813, #816, #821, #836, `EXL3_DFLASH2_PIN_CONV`, and bernardolsp's `exl3-glimmer-512k`, `exl3-nemo-next`, `exl3-tree16-gfx12` and `exl3-rope-asymkv-gfx12` patches.
 
 All fixes from the independent adversarial reviews are folded into the first 28 commits.
 
+### Moving expert cache & recurrent checkpoint staging (`0033`–`0035`, `912755cc`)
+
+- `0033` (`5bb78aa7`): take last-page recurrent checkpoints inside the prefill pass (`CheckpointTap`, `EXL3_RECURRENT_TAP=0` disables) and stage checkpoint stashes asynchronously via `StashWriter` (`EXL3_RECURRENT_ASYNC_STASH=0` restores synchronous copies), isolating OOM failures per job.
+- `0034` (`9b53b091`): pre-reserve page-locked recurrent checkpoint staging at `Generator` construction without allocating a recurrent state slot.
+- `0035` (`912755cc`): moving expert cache (`EXL3_MOE_EXPERT_CACHE=1`, off by default) via `ext.MoeExpertCache`, letting CPU-split MoE GPU slots track active text routing on low-priority background streams with batched `moe_promote_*` / `moe_writeback_*` layout conversion and 256 MiB pinned arena chunks.
+
+### RDNA4 MoE prefill, DPP Hadamard & `malloc_trim` (`0036`–`0040`, `946e8a2a`)
+
+- `0036` (`414ea633`): device-planned streamed MoE prefill (`exl3_moe_plan*`), upload-ahead VRAM ring (`moe_stream_ahead`, `moe_prefill_ahead`), direct banded trellis reads (`HAS_MOE_BANDED_ORDER`), row-at-a-time Hadamards (`exl3_moe_rows_rdna.cuh`), shape-aware expert groups (`moe_fused_groups`), and adaptive prefill chunk memory guard (`EXL3_PREFILL_CHUNK_AUTO`).
+- `0037` (`370408a4`): 128-row 2.5 bpw INT8 WMMA (`h2_n256_cb2_pipe_i8w`), `MoeCpuTuning.mtile` inheritance, `EXL3_MOE_STREAM_FUSED_ALL` / `EXL3_MOE_STREAM_RAW_BANDED` / `EXL3_MOE_RESIDENT_FUSED_ALL` with greedy 256-row M-tile-aligned sub-jobs (guarded inside `fused_ok` for non-EXL3/MXFP4 MoE layers), `routing_ds3` `ext.hgemm` WMMA, and `int32` split routing counts.
+- `0038` (`16de70df`): RDNA DPP Hadamard shuffles and warp max reductions (`hadamard_inner.cuh`, bit-identical across linear layers, MoE kernels, and decode).
+- `0039` (`1a684584`): specialized 2.5 bpw gateless `clamped_relu2` MoE kernels (`EXL3_ROCM_MOE_ACT=0` disables) and `(7, 6)` Padé `tanh` approximant on ROCm.
+- `0040` (`946e8a2a`): `malloc_trim()` in the CPU MoE worker after loading weights to return freed buffers to the OS.
+
+### Long-context QSA/DSA & Gated DeltaProduct prefill (`0041`–`0044`, `0e41a574`)
+
+- `0041` (`2f2fbd98`): QSA block union lists built in shared memory (`ext.qsa_union_build`, `EXL3_QSA_UNION_LIST_MB=40`) without `torch.sort` or VRAM bitmap scratch, keeping unwritten tail rows out of union attention.
+- `0042` (`8c751c6d`): running-threshold `dsa_topk_filter` for tiled DSA/QSA selection (`EXL3_DSA_TOPK_FILTER=0` restores per-tile radix merges; same indices in the same order).
+- `0043` (`584a63d5`): fused Triton `causal_conv1d_gdp_expand_qkv` (pure ExLlamaV3 + MIT FLA, bit-exact, removes `torch.cat` / `mixed_qkv`, `-132 MiB` VRAM, `2.39×` faster).
+- `0044` (`0e41a574`): last-step-only Gated DeltaProduct scan (`gdp_scan.py`, bit-exact, `EXL3_GDP_LAST_STEP=0` restores full scan).
+
+### Layer-streamed vision offload (`0045`, `4ad078c7`)
+
+- `0045` (`4ad078c7`): layer-streamed vision offload (`EXL3_VISION_STREAM=auto|1|0` in `config.py`, `model.py`, `model_ls.py`, plus `tests/loader/test_vision_stream.py`). Keeps 0 MiB idle RAM/pinned RAM/VRAM and streams one vision module at a time onto GPU during `get_image_embeddings()`, auto-activating when `vision_offload` (`vision_pinned`) is paired with CPU-split/offloaded MoE or `EXL3_MOE_EXPERT_CACHE=1`.
+
 ## Porting history
 
-Earlier bases are in this repo's git history: `603c31c4` (`v1.7.5`) before 2026-12-24, `7c6c5b1f` (`v1.7.4` + 77) before 2026-12-21, `889cdeb9` (v1.7.1 + 29) before 2026-12-20, `e900f844` (v1.7.1 + 10) before 2026-12-09, `ee128030` (v1.7.0 plus 15 commits) before 2026-12-08, `ba40190` (v1.6.9 plus 12 commits) before 2026-12-06, `b053208` (v1.6.9 plus one commit) before 2026-12-04, v1.6.7 (`8c593e4`) before 2026-12-03, v1.6.6 (`bd1f519`) before 2026-11-17, v1.6.5 (`cdc785d`) before 2026-11-02, and `dev` `0f685aa` (v1.6.1 plus two days) before 2026-10-27.
+Earlier bases are in this repo's git history: `a7c9ade2` (`v1.7.6+2`, PRs `#19`, `#20`, `#22`–`#25`) and `62258151` (`v1.7.5+53`) before 2026-12-26, `603c31c4` (`v1.7.5`) before 2026-12-24, `7c6c5b1f` (`v1.7.4` + 77) before 2026-12-21, `889cdeb9` (v1.7.1 + 29) before 2026-12-20, `e900f844` (v1.7.1 + 10) before 2026-12-09, `ee128030` (v1.7.0 plus 15 commits) before 2026-12-08, `ba40190` (v1.6.9 plus 12 commits) before 2026-12-06, `b053208` (v1.6.9 plus one commit) before 2026-12-04, v1.6.7 (`8c593e4`) before 2026-12-03, v1.6.6 (`bd1f519`) before 2026-11-17, v1.6.5 (`cdc785d`) before 2026-11-02, and `dev` `0f685aa` (v1.6.1 plus two days) before 2026-10-27.
+
+- **2ebd5193 (`dev`, `v1.7.6` + 11 commits, 2026-12-26).** Rebased all 45 commits (30-commit RDNA4 base + vetted picks, 2 clean-room Muse-Glimmer `gfx12` Q4/Q8 flash-decoding & Tree-16 commits `0031`–`0032`, and 13 NemoChonk prefill/moving-cache/vision-stream commits `0033`–`0045`) onto `2ebd5193` (upstream PRs `#797`, `#815`, `#843`, `#845`, `#847`, `#848`, `#849`, `#850`, `#851`). `git apply` and `git am` both reproduce tree `39b80bc0`. Key merge/interaction fixes:
+  - `0011`/`0012` (`block_sparse_mlp_routing.py`): **silent behavioral conflict with upstream `#845` (`routing_ds3_logit`)** — gated both fused single-group DS3 routing paths on `and not bias_on_logits` so logit-space router bias stays bit-exact (`0.000000` max diff vs `_routing_ds3_torch` at `bsz=1, 4, 32`).
+  - `0006` (`block_sparse_mlp.py`), `0025`/`0026` (`block_sparse_mlp_cpu.py`), `0036` (`bindings.cpp`): preserved upstream `#845` `latent_routed_cap`, `#847` long-run split decay (`_RECENT_WEIGHT`/`_LONG_DECAY`/`_split_profile`), `#849` load-friendly worker spin, and both `HAS_HIP_Q_ATTN` + `HAS_MOE_BANDED_ORDER`.
+  - `0031` (`bc_attn.py`, `common.py`, `dispatch.py`, `triton_paged.py`, `attn.py`, `test_hip_q_attn.py`): added `allow_hip_q_attn = self.qsa_indexer is None` (and `or self.qsa` in `bc_attn`) so `q_attn_split_hip` stays scoped to dense/SWA global layers and keeps QSA/DSA dense+hot-cache paths on the same Triton backend (`test_nemochonk_dsa_bc_attn_and_hot_cache` passes); replaced hardcoded model path in `test_hip_q_attn.py` with `EXL3_TEST_GLIMMER_MODEL`.
+  - `0032` (`generator.py`, `test_dflash2_tree16.py`): extended Tree-16 exception rollback to cap/restore pages and target+draft recurrent states first (using `rollback_capacity()`), rewind each filter by its own `_journal` delta, and restore `new_tokens`, RNG state, `forced_ids`, `#850` `deferred_pages`, checkpoint/held buffers, and `draft_stats` (or cancel the job safely after capping pages when an irreversible rewind, `loop_detector`, filter mid-step error, or non-rewindable state occurs).
+  - `0037` (`block_sparse_mlp.py`): moved `multi_gate.ptrs_trellis` / `split_res_jobs` / `run_fused` setup inside `if fused_ok and (expert_count_list is None or fused_total > 0):` so non-EXL3 (`fp16`/MXFP4) synthetic MoE layers no longer dereference `None`.
+  - Verified on `98574ce5` / `3cc0ca4e` / `4ad078c7`: kernel & generator regression suites (`#797`, `#815`, `#850`, `#851`, `0029`–`0045`: `732 passed, 6 skipped, 0 failed`), targeted post-fix suite (`test_hip_q_attn.py` with `EXL3_TEST_GLIMMER_MODEL`, `test_dflash2_tree16.py`, `test_routing_ds3_group.py`, `test_routing_ds3_fused.py`, `test_tier_dispatch.py`, `test_banned_strings.py`: `221 passed`, plus `24 passed` in `test_dflash2_tree16.py` on `4ad078c7`), plus `tests/moe_cpu/` + `test_nemochonk.py` (`461 passed, 51 skipped, 1 failed` including `test_hip_q_attn.py`/`test_dflash2_tree16.py`; the single failure in `test_nemochonk_sparse_dsa_and_packed_mxfp4` at `(0, 18, 110)` is a pre-existing upstream ROCm near-tie in the synthetic seed-42 DSA top-8 score that reproduces identically on `62258151`+30, plain upstream `62258151`, and `a7c9ade2`). See [`notes/measurements.md`](../notes/measurements.md#2ebd5193-since-2026-12-26).
+
+- **a7c9ade2 (`dev`, `v1.7.6` + 2 commits, 2026-12-25).** Rebased all 30 commits from `11e306bf` onto `a7c9ade2` (`e77abf88`) with zero conflicts (only `exllamav3/generator/generator.py` overlapped with upstream PR #842's per-step pinned `draft_step_seqlens` and PR #735's batch-error cancellation, auto-merged cleanly). `git apply` and `git am` both reproduce tree `462570b7`.
 
 - **62258151 (`dev`, `v1.7.5` + 53 commits, 2026-12-24).** Rebased all 28 commits onto `62258151` (`d3302a78`) and bumped TabbyAPI to `e0a192d8` (`tokenizers < 1`; the recipe already pinned `0.23.2`). No open upstream PRs are included. `git apply` and `git am` both reproduce tree `e9b453ea`. 23 commits changed only in context; five needed work:
   - `0001`: conflicted with `7b7998f0` (wide-row Triton decode, fp16 per-tile accumulation). Upstream's wide geometry applies to CUDA only (`decode_wide_config` returns `None` on ROCm), so gfx1201 keeps our `EXL3_DEC_GROUP` layout. `EXL3_DEC_*` still win over either geometry, `decode_split_target` takes the wide path's own multiplier, the launch pick is keyed on both sides' fields, and the Q4W kernel accepts (and ignores) `FP16_QK` / `FP16_PV` so both split kernels share one signature.
@@ -169,8 +212,8 @@ Enable it on the previous base with `WITH_PR423=1 setup/build_exllamav3.sh` (plu
 `setup/regen_patches.sh` generates the combined diff, per-commit files under `features/`, and mail patches from a local checkout carrying the work branch. The current files came from:
 
 ```bash
-setup/regen_patches.sh --repo "$WORK" 622581511f8c06dbf4392d07084910752101bb58 feat/rdna4-public-62258151
-setup/regen_patches.sh --features patches/features --repo "$WORK" 622581511f8c06dbf4392d07084910752101bb58 feat/rdna4-public-62258151
+setup/regen_patches.sh --repo "$WORK" 2ebd5193b936b4bee1851efd77520883f60919c2 pr/all-2ebd5193
+setup/regen_patches.sh --features patches/features --repo "$WORK" 2ebd5193b936b4bee1851efd77520883f60919c2 pr/all-2ebd5193
 ```
 
 After porting to a newer upstream commit, regenerate the patches and update `EXLLAMAV3_COMMIT` in `setup/versions.sh`.

@@ -1,7 +1,7 @@
-From d3302a7894e2291d1a4e1d784d44c5bf3a8c141d Mon Sep 17 00:00:00 2001
+From cd55a37ff53745a486cfe596a0f46dfce8a546b7 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 14:14:55 +0530
-Subject: [PATCH 28/30] Phase 5.3: harden _drain_gpu_streams() failure
+Subject: [PATCH 28/45] Phase 5.3: harden _drain_gpu_streams() failure
  handling, defer atexit unregister, and make wraparound test CUDA-portable
 
 - MoeCpuHost._drain_gpu_streams() (moe_cpu_host.py): discover all devices across range(device_count()) plus int/torch.device keys in stream maps and return drained: bool (False if any synchronize raises)
@@ -13,10 +13,10 @@ Subject: [PATCH 28/30] Phase 5.3: harden _drain_gpu_streams() failure
  2 files changed, 159 insertions(+), 63 deletions(-)
 
 diff --git a/exllamav3/model/moe_cpu_host.py b/exllamav3/model/moe_cpu_host.py
-index dedaba03..3583cb93 100644
+index a5c975c3..eb6ebb6b 100644
 --- a/exllamav3/model/moe_cpu_host.py
 +++ b/exllamav3/model/moe_cpu_host.py
-@@ -2893,21 +2893,29 @@ class MoeCpuHost:
+@@ -2895,21 +2895,29 @@ class MoeCpuHost:
          if self.live_layers == 0:
              self.shutdown()
  
@@ -52,7 +52,7 @@ index dedaba03..3583cb93 100644
                          devs.add(dev.index)
          aux = getattr(self, "aux", None)
          if isinstance(aux, dict):
-@@ -2918,11 +2926,13 @@ class MoeCpuHost:
+@@ -2920,11 +2928,13 @@ class MoeCpuHost:
                      t = v[0] if isinstance(v, (list, tuple)) and v else v
                      if isinstance(t, torch.Tensor) and t.is_cuda:
                          devs.add(t.device.index)
@@ -67,7 +67,7 @@ index dedaba03..3583cb93 100644
  
      def shutdown(self):
          import threading
-@@ -2930,31 +2940,42 @@ class MoeCpuHost:
+@@ -2932,31 +2942,42 @@ class MoeCpuHost:
          #    non-monotonic memop write that lowers a flag mid-drain is re-raised above
          #    following memop waits. If abort is already latched or the worker died,
          #    poison immediately before draining.
@@ -127,7 +127,7 @@ index dedaba03..3583cb93 100644
  
          if self.proc is not None:
              try:
-@@ -2979,24 +3000,25 @@ class MoeCpuHost:
+@@ -2981,24 +3002,25 @@ class MoeCpuHost:
              self.proc = None
          self._tier_synced = False
          # Full reset: a later re-registration must not resolve stale indices against a child
@@ -160,7 +160,7 @@ index dedaba03..3583cb93 100644
              try:
                  cuda_host_unregister(self.base_ptr)
              except Exception:
-@@ -3013,41 +3035,42 @@ class MoeCpuHost:
+@@ -3015,41 +3037,42 @@ class MoeCpuHost:
              self._flags_u32 = None
              import gc
              gc.collect()

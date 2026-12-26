@@ -1,0 +1,440 @@
+From 584a63d5f31c482607be588a63013eb0c8c2a3a3 Mon Sep 17 00:00:00 2001
+From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 20:59:54 +0530
+Subject: [PATCH 43/45] Gated DeltaProduct prefill: fused Triton
+ causal_conv1d_gdp_expand_qkv
+
+Read separate (q, k, v) projections directly, compute register-shift K=4 causal
+conv1d + SiLU, write expanded (q_exp, k_exp, v_exp), and update conv_state.
+Bit-exact (0.0 max diff), eliminates torch.cat + mixed_qkv (-132 MiB VRAM),
+and speeds conv1d+expand up 2.39x.
+---
+ exllamav3/modules/gated_delta_net.py          | 128 ++++++----
+ .../modules/gated_delta_net_fn/__init__.py    |   4 +-
+ .../modules/gated_delta_net_fn/conv1d.py      | 232 ++++++++++++++++++
+ 3 files changed, 310 insertions(+), 54 deletions(-)
+
+diff --git a/exllamav3/modules/gated_delta_net.py b/exllamav3/modules/gated_delta_net.py
+index 66a9ac93..76a9b27a 100644
+--- a/exllamav3/modules/gated_delta_net.py
++++ b/exllamav3/modules/gated_delta_net.py
+@@ -30,6 +30,8 @@ _proj_dtype = torch.float if os.environ.get("EXL3_GDN_PROJ_FP32", "0") != "0" el
+ _gate_dtype = torch.float if os.environ.get("EXL3_GDN_GATE_FP32", "1") != "0" else torch.half
+ # Prefill conv reads the projection output in place (token-major) instead of a transposed bf16 copy
+ _conv_token_major = os.environ.get("EXL3_GDN_CONV_TOKEN_MAJOR", "1") != "0"
++# Fuse conv1d(K=4)+SiLU with gdp_expand_qkv directly on separate (q, k, v) projections (no torch.cat / mixed_qkv)
++_fuse_conv_expand = os.environ.get("EXL3_GDN_FUSE_CONV_EXPAND", "1") != "0"
+ # Prefill internal sub-chunk size (tokens across batch) for bounding projection/conv/norm scratch
+ # on large chunks (e.g. 32k -> 8x4k); 0 disables
+ _gdn_sub_chunk = int(os.environ.get("EXL3_PREFILL_SUB_CHUNK", "4096"))
+@@ -46,7 +48,7 @@ def _row_blocks(rows: int, size: int, split: int = 0):
+         t = e
+     return out
+ from ..model.model_tp_shared import TPTensorWrapper
+-from .gated_delta_net_fn import causal_conv1d_update, gated_delta_rule_fn
++from .gated_delta_net_fn import causal_conv1d_update, causal_conv1d_gdp_expand_qkv, gated_delta_rule_fn
+ from ..cache.recurrent import (
+     mp_cache_recurrent_stash,
+     mp_cache_recurrent_unstash,
+@@ -1692,21 +1694,13 @@ class GatedDeltaNet(Module):
+         elif self.q_proj is not None:
+             P = self.num_householder
+             H = self.num_v_heads
+-            qkv = torch.cat((
+-                self.q_proj.forward(x, params, out_dtype = _proj_dtype),
+-                self.k_proj.forward(x, params, out_dtype = _proj_dtype),
+-                self.v_proj.forward(x, params, out_dtype = _proj_dtype),
+-            ), dim = -1)
++            q_out = self.q_proj.forward(x, params, out_dtype = _proj_dtype)
++            k_out = self.k_proj.forward(x, params, out_dtype = _proj_dtype)
++            v_out = self.v_proj.forward(x, params, out_dtype = _proj_dtype)
+             z = self.z_proj.forward(x, params).view(bsz, seqlen, H, self.v_head_dim)
+             b = self.b_proj.forward(x, params)
+             a = self.a_proj.forward(x, params)
+ 
+-            if _conv_token_major and bsz * seqlen > 32:
+-                mixed_qkv, conv_token_major = qkv, True
+-            else:
+-                mixed_qkv = qkv.transpose(1, 2).to(torch.bfloat16).contiguous()
+-            del qkv
+-
+             if not save_history and P > 1:
+                 beta = torch.empty((bsz, seqlen * P, H), dtype = torch.bfloat16, device = self.device)
+                 g = torch.empty((bsz, seqlen * P, H), dtype = torch.float, device = self.device)
+@@ -1716,6 +1710,35 @@ class GatedDeltaNet(Module):
+                 self.gate_lower_bound is not None, float(self.gate_lower_bound or 0.0),
+             )
+             del b, a
++
++            can_fuse_gdp = (
++                _fuse_conv_expand and _conv_token_major and
++                P > 1 and not save_history and not self.kda and
++                seqlen > 256 and seqlen * P >= H and
++                q_out.is_cuda and self.conv1d_weight_flat.shape[-1] == 4 and
++                (self.k_head_dim & (self.k_head_dim - 1)) == 0 and
++                (self.v_head_dim & (self.v_head_dim - 1)) == 0 and
++                self.k_head_dim >= 32 and self.v_head_dim >= 32
++            )
++            if can_fuse_gdp:
++                qkv_tuple = causal_conv1d_gdp_expand_qkv(
++                    q_out, k_out, v_out,
++                    conv_state, recurrent_slots,
++                    self.conv1d_weight_flat, self.conv1d_bias,
++                    self.num_k_heads, self.num_v_heads,
++                    self.k_head_dim, self.v_head_dim, P,
++                )
++                del q_out, k_out, v_out
++                mixed_qkv = None
++            else:
++                qkv = torch.cat((q_out, k_out, v_out), dim = -1)
++                del q_out, k_out, v_out
++                if _conv_token_major and bsz * seqlen > 32:
++                    mixed_qkv, conv_token_major = qkv, True
++                else:
++                    mixed_qkv = qkv.transpose(1, 2).to(torch.bfloat16).contiguous()
++                del qkv
++                qkv_tuple = None
+         elif self.kda:
+             qkv = self.qkv_proj.forward(x, params, out_dtype = _proj_dtype)
+             if _conv_token_major:
+@@ -1791,46 +1814,47 @@ class GatedDeltaNet(Module):
+                 self.beta_scale
+             )
+ 
+-        # Convolution
+-        mixed_qkv = causal_conv1d_update(
+-            mixed_qkv = mixed_qkv,
+-            conv_state = conv_state,
+-            recurrent_slots = recurrent_slots,
+-            conv1d_weight = self.conv1d_weight_flat,
+-            conv1d_bias = self.conv1d_bias,
+-            history = save_history,
+-            params = params,
+-            token_major = conv_token_major,
+-            incremental = bool(spec_step),
+-        )
+-        qkv_tuple = None
+-        if self.num_householder > 1:
+-            P = self.num_householder
+-            T_exp = seqlen * P
+-            if not save_history and T_exp >= self.num_v_heads and not self.kda:
+-                # Chunked FLA prefill path: expand directly into contiguous (q, k, v) tensors,
+-                # avoiding the packed mixed_qkv cat + split round-trip
+-                q_exp = torch.empty((bsz, T_exp, self.num_k_heads, self.k_head_dim), dtype = torch.bfloat16, device = self.device)
+-                k_exp = torch.empty((bsz, T_exp, self.num_k_heads, self.k_head_dim), dtype = torch.bfloat16, device = self.device)
+-                v_exp = torch.empty((bsz, T_exp, self.num_v_heads, self.v_head_dim), dtype = torch.bfloat16, device = self.device)
+-                ext.gdp_expand_qkv(
+-                    mixed_qkv, q_exp, k_exp, v_exp,
+-                    self.num_k_heads, self.num_v_heads, self.k_head_dim, self.v_head_dim, P,
+-                )
+-                del mixed_qkv
+-                mixed_qkv = None
+-                qkv_tuple = (q_exp, k_exp, v_exp)
+-            else:
+-                conv_exp = staged_conv if save_history else torch.empty(
+-                    (bsz, T_exp, self.step_qkv_dim), dtype = torch.bfloat16, device = self.device,
+-                )
+-                ext.gdp_expand_conv(
+-                    mixed_qkv, conv_exp,
+-                    self.num_k_heads, self.num_v_heads, self.k_head_dim, self.v_head_dim, P,
+-                )
+-                mixed_qkv = conv_exp
+-        elif save_history:
+-            mixed_qkv = staged_conv.copy_(mixed_qkv)
++        # Convolution (skipped when already fused into qkv_tuple above)
++        if self.q_proj is None or qkv_tuple is None:
++            mixed_qkv = causal_conv1d_update(
++                mixed_qkv = mixed_qkv,
++                conv_state = conv_state,
++                recurrent_slots = recurrent_slots,
++                conv1d_weight = self.conv1d_weight_flat,
++                conv1d_bias = self.conv1d_bias,
++                history = save_history,
++                params = params,
++                token_major = conv_token_major,
++                incremental = bool(spec_step),
++            )
++            qkv_tuple = None
++            if self.num_householder > 1:
++                P = self.num_householder
++                T_exp = seqlen * P
++                if not save_history and T_exp >= self.num_v_heads and not self.kda:
++                    # Chunked FLA prefill path: expand directly into contiguous (q, k, v) tensors,
++                    # avoiding the packed mixed_qkv cat + split round-trip
++                    q_exp = torch.empty((bsz, T_exp, self.num_k_heads, self.k_head_dim), dtype = torch.bfloat16, device = self.device)
++                    k_exp = torch.empty((bsz, T_exp, self.num_k_heads, self.k_head_dim), dtype = torch.bfloat16, device = self.device)
++                    v_exp = torch.empty((bsz, T_exp, self.num_v_heads, self.v_head_dim), dtype = torch.bfloat16, device = self.device)
++                    ext.gdp_expand_qkv(
++                        mixed_qkv, q_exp, k_exp, v_exp,
++                        self.num_k_heads, self.num_v_heads, self.k_head_dim, self.v_head_dim, P,
++                    )
++                    del mixed_qkv
++                    mixed_qkv = None
++                    qkv_tuple = (q_exp, k_exp, v_exp)
++                else:
++                    conv_exp = staged_conv if save_history else torch.empty(
++                        (bsz, T_exp, self.step_qkv_dim), dtype = torch.bfloat16, device = self.device,
++                    )
++                    ext.gdp_expand_conv(
++                        mixed_qkv, conv_exp,
++                        self.num_k_heads, self.num_v_heads, self.k_head_dim, self.v_head_dim, P,
++                    )
++                    mixed_qkv = conv_exp
++            elif save_history:
++                mixed_qkv = staged_conv.copy_(mixed_qkv)
+ 
+         # Delta rule
+         core_attn_out = gated_delta_rule_fn(
+diff --git a/exllamav3/modules/gated_delta_net_fn/__init__.py b/exllamav3/modules/gated_delta_net_fn/__init__.py
+index c902df6e..7de591b6 100644
+--- a/exllamav3/modules/gated_delta_net_fn/__init__.py
++++ b/exllamav3/modules/gated_delta_net_fn/__init__.py
+@@ -1,2 +1,2 @@
+-from .conv1d import causal_conv1d_update
+-from .gated_delta_rule import gated_delta_rule_fn
+\ No newline at end of file
++from .conv1d import causal_conv1d_update, causal_conv1d_gdp_expand_qkv
++from .gated_delta_rule import gated_delta_rule_fn
+diff --git a/exllamav3/modules/gated_delta_net_fn/conv1d.py b/exllamav3/modules/gated_delta_net_fn/conv1d.py
+index d9d97fa7..ae58ce5a 100644
+--- a/exllamav3/modules/gated_delta_net_fn/conv1d.py
++++ b/exllamav3/modules/gated_delta_net_fn/conv1d.py
+@@ -78,6 +78,238 @@ def _causal_conv1d_tm_stream_k4_kernel(
+         v2 = v3
+ 
+ 
++@triton.jit(do_not_specialize = ["seq_len"])
++def _causal_conv1d_gdp_q_k4_kernel(
++    q_in,
++    conv_state,
++    slots,
++    weight,
++    bias,
++    q_exp,
++    k_dim: tl.constexpr,
++    fdim: tl.constexpr,
++    seq_len,
++    state_size: tl.constexpr,
++    P: tl.constexpr,
++    has_bias: tl.constexpr,
++    BLOCK_D: tl.constexpr,
++    BLOCK_S: tl.constexpr,
++):
++    """Streaming register-shift conv1d(K=4)+SiLU on Q directly into zero-padded q_exp [B, S*P, k_dim]."""
++    pid_b = tl.program_id(0)
++    pid_d = tl.program_id(1)
++    pid_s = tl.program_id(2)
++
++    offs_d = pid_d * BLOCK_D + tl.arange(0, BLOCK_D)
++    mask_d = offs_d < k_dim
++    s0 = pid_s * BLOCK_S
++    s1 = tl.minimum(s0 + BLOCK_S, seq_len)
++    if s0 >= s1:
++        return
++
++    w_base = weight + offs_d * 4
++    w0 = tl.load(w_base + 0, mask = mask_d, other = 0.0).to(tl.float32)
++    w1 = tl.load(w_base + 1, mask = mask_d, other = 0.0).to(tl.float32)
++    w2 = tl.load(w_base + 2, mask = mask_d, other = 0.0).to(tl.float32)
++    w3 = tl.load(w_base + 3, mask = mask_d, other = 0.0).to(tl.float32)
++    if has_bias:
++        b = tl.load(bias + offs_d, mask = mask_d, other = 0.0).to(tl.float32)
++    else:
++        b = tl.zeros((BLOCK_D,), dtype = tl.float32)
++
++    x_b = q_in + pid_b.to(tl.int64) * seq_len * k_dim + offs_d
++    o_b = q_exp + pid_b.to(tl.int64) * seq_len * P * k_dim + offs_d
++
++    if pid_s == 0:
++        slot = tl.load(slots + pid_b)
++        st_b = conv_state + (slot.to(tl.int64) * fdim + offs_d) * state_size
++        v0 = tl.load(st_b + 1, mask = mask_d, other = 0.0).to(tl.float32)
++        v1 = tl.load(st_b + 2, mask = mask_d, other = 0.0).to(tl.float32)
++        v2 = tl.load(st_b + 3, mask = mask_d, other = 0.0).to(tl.float32)
++    else:
++        v0 = tl.load(x_b + (s0 - 3).to(tl.int64) * k_dim, mask = mask_d, other = 0.0).to(tl.float32)
++        v1 = tl.load(x_b + (s0 - 2).to(tl.int64) * k_dim, mask = mask_d, other = 0.0).to(tl.float32)
++        v2 = tl.load(x_b + (s0 - 1).to(tl.int64) * k_dim, mask = mask_d, other = 0.0).to(tl.float32)
++
++    zeros = tl.zeros((BLOCK_D,), dtype = tl.float32)
++    for s in range(s0, s1):
++        v3 = tl.load(x_b + s.to(tl.int64) * k_dim, mask = mask_d, other = 0.0).to(tl.float32)
++        acc = v0 * w0 + v1 * w1 + v2 * w2 + v3 * w3 + b
++        acc = acc * tl.sigmoid(acc)
++        sp = (s.to(tl.int64) * P) * k_dim
++        for p in tl.static_range(P - 1):
++            tl.store(o_b + sp + p * k_dim, zeros, mask = mask_d)
++        tl.store(o_b + sp + (P - 1) * k_dim, acc, mask = mask_d)
++        v0 = v1
++        v1 = v2
++        v2 = v3
++
++
++@triton.jit(do_not_specialize = ["seq_len"])
++def _causal_conv1d_gdp_kv_k4_kernel(
++    x_in,
++    conv_state,
++    slots,
++    weight,
++    bias,
++    x_exp,
++    state_ch_off: tl.constexpr,
++    num_heads: tl.constexpr,
++    head_dim: tl.constexpr,
++    fdim: tl.constexpr,
++    seq_len,
++    state_size: tl.constexpr,
++    P: tl.constexpr,
++    has_bias: tl.constexpr,
++    BLOCK_S: tl.constexpr,
++):
++    """Streaming register-shift conv1d(K=4)+SiLU on K or V [B, S, num_heads*P*head_dim] directly
++    into expanded [B, S*P, num_heads, head_dim] without torch.cat or gdp_expand_qkv."""
++    pid_b = tl.program_id(0)
++    pid_hp = tl.program_id(1)   # [0, num_heads * P)
++    pid_s = tl.program_id(2)
++
++    h = pid_hp // P
++    p = pid_hp - h * P
++    s0 = pid_s * BLOCK_S
++    s1 = tl.minimum(s0 + BLOCK_S, seq_len)
++    if s0 >= s1:
++        return
++
++    hd = tl.arange(0, head_dim)
++    in_dim: tl.constexpr = num_heads * P * head_dim
++    out_dim: tl.constexpr = num_heads * head_dim
++    ch_in = pid_hp * head_dim + hd
++    ch_st = state_ch_off + ch_in
++
++    w_base = weight + ch_st * 4
++    w0 = tl.load(w_base + 0).to(tl.float32)
++    w1 = tl.load(w_base + 1).to(tl.float32)
++    w2 = tl.load(w_base + 2).to(tl.float32)
++    w3 = tl.load(w_base + 3).to(tl.float32)
++    if has_bias:
++        b = tl.load(bias + ch_st).to(tl.float32)
++    else:
++        b = tl.zeros((head_dim,), dtype = tl.float32)
++
++    x_b = x_in + pid_b.to(tl.int64) * seq_len * in_dim + ch_in
++    o_b = x_exp + (pid_b.to(tl.int64) * seq_len * P + p) * out_dim + h * head_dim + hd
++
++    if pid_s == 0:
++        slot = tl.load(slots + pid_b)
++        st_b = conv_state + (slot.to(tl.int64) * fdim + ch_st) * state_size
++        v0 = tl.load(st_b + 1).to(tl.float32)
++        v1 = tl.load(st_b + 2).to(tl.float32)
++        v2 = tl.load(st_b + 3).to(tl.float32)
++    else:
++        v0 = tl.load(x_b + (s0 - 3).to(tl.int64) * in_dim).to(tl.float32)
++        v1 = tl.load(x_b + (s0 - 2).to(tl.int64) * in_dim).to(tl.float32)
++        v2 = tl.load(x_b + (s0 - 1).to(tl.int64) * in_dim).to(tl.float32)
++
++    o_stride: tl.constexpr = P * out_dim
++    for s in range(s0, s1):
++        v3 = tl.load(x_b + s.to(tl.int64) * in_dim).to(tl.float32)
++        acc = v0 * w0 + v1 * w1 + v2 * w2 + v3 * w3 + b
++        acc = acc * tl.sigmoid(acc)
++        tl.store(o_b + s.to(tl.int64) * o_stride, acc)
++        v0 = v1
++        v1 = v2
++        v2 = v3
++
++
++@triton.jit(do_not_specialize = ["seq_len"])
++def _causal_conv1d_gdp_state_k4_kernel(
++    x_in,
++    conv_state,
++    slots,
++    in_dim: tl.constexpr,
++    state_ch_off: tl.constexpr,
++    fdim: tl.constexpr,
++    seq_len,
++    state_size: tl.constexpr,
++    BLOCK_D: tl.constexpr,
++):
++    """Write the last 4 raw tokens of Q, K, or V [B, S, in_dim] into conv_state[slot, state_ch_off:, :4]."""
++    pid_b = tl.program_id(0)
++    pid_d = tl.program_id(1)
++    offs_d = pid_d * BLOCK_D + tl.arange(0, BLOCK_D)
++    mask_d = offs_d < in_dim
++    slot = tl.load(slots + pid_b)
++    b64 = pid_b.to(tl.int64)
++    st_b = conv_state + (slot.to(tl.int64) * fdim + state_ch_off + offs_d) * state_size
++    x_b = x_in + b64 * seq_len * in_dim + offs_d
++    for k in tl.static_range(4):
++        vals = tl.load(x_b + (seq_len - 4 + k).to(tl.int64) * in_dim, mask = mask_d, other = 0.0).to(tl.float32)
++        tl.store(st_b + k, vals, mask = mask_d)
++
++
++def causal_conv1d_gdp_expand_qkv(
++    q: torch.Tensor,
++    k: torch.Tensor,
++    v: torch.Tensor,
++    conv_state: torch.Tensor | None,
++    recurrent_slots: torch.Tensor | None,
++    conv1d_weight: torch.Tensor,
++    conv1d_bias: torch.Tensor | None,
++    num_k_heads: int,
++    num_v_heads: int,
++    k_head_dim: int,
++    v_head_dim: int,
++    num_householder: int,
++):
++    """Fused conv1d(K=4)+SiLU + gdp_expand_qkv reading separate contiguous (q, k, v) [B, S, dim]
++    and writing contiguous (q_exp, k_exp, v_exp) bf16 without torch.cat or intermediate mixed_qkv."""
++    bsz, seq_len, k_dim = q.shape
++    P = num_householder
++    v_dim = num_v_heads * v_head_dim
++    fdim = k_dim * (1 + P) + v_dim * P
++    if conv_state is None:
++        conv_state = torch.zeros((bsz, fdim, 4), dtype = torch.bfloat16, device = q.device)
++        slots = torch.arange(bsz, dtype = torch.int32, device = q.device)
++        update_state = False
++    else:
++        slots = recurrent_slots if recurrent_slots is not None else torch.arange(bsz, dtype = torch.int32, device = q.device)
++        update_state = True
++    state_size = conv_state.shape[-1]
++    T_exp = seq_len * P
++    q_exp = torch.empty((bsz, T_exp, num_k_heads, k_head_dim), dtype = torch.bfloat16, device = q.device)
++    k_exp = torch.empty((bsz, T_exp, num_k_heads, k_head_dim), dtype = torch.bfloat16, device = q.device)
++    v_exp = torch.empty((bsz, T_exp, num_v_heads, v_head_dim), dtype = torch.bfloat16, device = q.device)
++    bias_arg = conv1d_bias if conv1d_bias is not None else conv1d_weight
++    has_bias = conv1d_bias is not None
++    block_s = 64
++    n_s = triton.cdiv(seq_len, block_s)
++
++    with torch.cuda.device(q.device):
++        _causal_conv1d_gdp_q_k4_kernel[(bsz, triton.cdiv(k_dim, k_head_dim), n_s)](
++            q, conv_state, slots, conv1d_weight, bias_arg, q_exp,
++            k_dim, fdim, seq_len, state_size, P, has_bias,
++            BLOCK_D = k_head_dim, BLOCK_S = block_s, num_warps = 4,
++        )
++        _causal_conv1d_gdp_kv_k4_kernel[(bsz, num_k_heads * P, n_s)](
++            k, conv_state, slots, conv1d_weight, bias_arg, k_exp,
++            k_dim, num_k_heads, k_head_dim, fdim, seq_len, state_size, P, has_bias,
++            BLOCK_S = block_s, num_warps = 4,
++        )
++        _causal_conv1d_gdp_kv_k4_kernel[(bsz, num_v_heads * P, n_s)](
++            v, conv_state, slots, conv1d_weight, bias_arg, v_exp,
++            k_dim * (1 + P), num_v_heads, v_head_dim, fdim, seq_len, state_size, P, has_bias,
++            BLOCK_S = block_s, num_warps = 4,
++        )
++        if update_state:
++            sbd = 64
++            _causal_conv1d_gdp_state_k4_kernel[(bsz, triton.cdiv(k_dim, sbd))](
++                q, conv_state, slots, k_dim, 0, fdim, seq_len, state_size, BLOCK_D = sbd, num_warps = 4,
++            )
++            _causal_conv1d_gdp_state_k4_kernel[(bsz, triton.cdiv(k_dim * P, sbd))](
++                k, conv_state, slots, k_dim * P, k_dim, fdim, seq_len, state_size, BLOCK_D = sbd, num_warps = 4,
++            )
++            _causal_conv1d_gdp_state_k4_kernel[(bsz, triton.cdiv(v_dim * P, sbd))](
++                v, conv_state, slots, v_dim * P, k_dim * (1 + P), fdim, seq_len, state_size, BLOCK_D = sbd, num_warps = 4,
++            )
++    return q_exp, k_exp, v_exp
++
++
+ @triton.jit(do_not_specialize = ["seq_len"])
+ def _causal_conv1d_update_slotted_kernel(
+     x,

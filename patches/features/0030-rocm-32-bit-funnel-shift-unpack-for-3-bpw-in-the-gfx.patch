@@ -1,7 +1,7 @@
-From 11e306bf0e50b12693246394cfedf26e257ae5d5 Mon Sep 17 00:00:00 2001
+From 6b1cd7cb1241f17c6f74a889ffd01d33d10bcb05 Mon Sep 17 00:00:00 2001
 From: lazm0 <359418609+lazm0@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 15:37:21 +0530
-Subject: [PATCH 30/30] rocm: 32-bit funnel-shift unpack for 3 bpw in the gfx12
+Subject: [PATCH 30/45] rocm: 32-bit funnel-shift unpack for 3 bpw in the gfx12
  WMMA GEMV
 
 The K = 3 decode of upstream PR #834 by lazm0, without the rest of that PR

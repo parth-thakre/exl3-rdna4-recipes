@@ -1,0 +1,2172 @@
+From 912755cceaa83e8fa3d27f69d3200cc0abaa9030 Mon Sep 17 00:00:00 2001
+From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 20:25:36 +0530
+Subject: [PATCH 35/45] moe_cpu: moving expert cache (EXL3_MOE_EXPERT_CACHE,
+ off by default)
+
+Let GPU slots of CPU-split MoE layers follow the active text via ext.MoeExpertCache:
+- Scores routed experts by recent usage after each decode pass and swaps the hottest
+  outsiders with the coldest residents on low-priority background streams.
+- Batches promotion and writeback layout conversions through moe_promote_* and
+  moe_writeback_* so host memory holds each expert only once (256 MiB pinned arena
+  chunks when EXL3_MOE_EXPERT_CACHE=1).
+- Switches router->slot maps only at pass boundaries once copies land, drains and
+  stops the background thread cleanly on unload/shutdown, and falls back safely if
+  any split layer has heterogeneous expert layouts or a transfer fails.
+---
+ doc/env_vars.md                               |  29 +
+ exllamav3/exllamav3_ext/bindings.cpp          |  26 +
+ exllamav3/exllamav3_ext/moe_expert_cache.cu   | 481 +++++++++++++++++
+ exllamav3/exllamav3_ext/moe_expert_cache.cuh  | 110 ++++
+ exllamav3/exllamav3_ext/moe_unswizzle.cu      | 267 ++++++++-
+ exllamav3/exllamav3_ext/moe_unswizzle.cuh     |  43 ++
+ exllamav3/generator/generator.py              |   5 +
+ exllamav3/model/moe_cpu_host.py               |  25 +-
+ exllamav3/modules/block_sparse_mlp_cpu.py     |  27 +-
+ exllamav3/modules/moe_expert_cache.py         | 349 ++++++++++++
+ tests/moe_cpu/test_expert_cache.py            | 511 ++++++++++++++++++
+ .../moe_cpu/test_swap_sweep_inference_mode.py |   1 +
+ 12 files changed, 1867 insertions(+), 7 deletions(-)
+ create mode 100644 exllamav3/exllamav3_ext/moe_expert_cache.cu
+ create mode 100644 exllamav3/exllamav3_ext/moe_expert_cache.cuh
+ create mode 100644 exllamav3/modules/moe_expert_cache.py
+ create mode 100644 tests/moe_cpu/test_expert_cache.py
+
+diff --git a/doc/env_vars.md b/doc/env_vars.md
+index b142888c..56dbed80 100644
+--- a/doc/env_vars.md
++++ b/doc/env_vars.md
+@@ -917,6 +917,35 @@ recurrent decode kernels (Qwen3.5, Qwen3.8, GLM-5.3) reduce their per-slice part
+ products in a fixed order unconditionally (no switch, no cost), so greedy decode on those
+ models is reproducible as well.
+ 
++### `EXL3_MOE_EXPERT_CACHE` (default: `0`)
++
++`--moe_cpu_split`: let the GPU slots of the split layers follow the text. Which experts a text uses depends far
++more on the text than on the model, so a placement from a saved profile sends many of its picks to the CPU.
++With `1`, after every decode pass the experts are scored by how recently they were used, and the best ones
++without a slot trade places with the worst residents: the newcomer is copied from the worker's arena into a free
++GPU slot, the evicted one back into a free worker slot, in the background. An expert is served from where it was
++until its copy has landed, so no pass waits. Host memory still holds every expert only once.
++
++- `EXL3_MOE_EXPERT_CACHE_BUDGET` (default `30`): newcomers per pass over all layers, at most. `0` freezes the
++  placement.
++- `EXL3_MOE_EXPERT_CACHE_SPARES` (default `4`): spare worker slots per layer, and as many of the layer's GPU slots
++  kept out of the loaded placement; about half of them stay free. Costs this many experts per layer in host memory.
++- `EXL3_MOE_EXPERT_CACHE_DECAY` (default `0.98`), `_RATIO` (`1.5`), `_MARGIN` (`0.5`): a pass adds 1 to the score of
++  each expert it uses after all scores were multiplied by the decay; a newcomer must beat ratio * the resident's
++  score + margin.
++- `EXL3_MOE_EXPERT_CACHE_STAGING` (default `8`): experts per copy batch and direction; two buffers of this size
++  are kept in VRAM.
++- `EXL3_MOE_EXPERT_CACHE_PRIORITY` (default `1`, below normal): priority of the copies' two streams. On ROCm this
++  keeps them on hardware queues of their own; at `0` they can share one with the model and hold it up.
++
++Works on one GPU, for the text model, with experts of one shape, bitrate and codebook per layer and without biases;
++otherwise a line says why not and the placement stays as loaded. It page-locks the worker's arena (as
++`EXL3_MOE_PINNED_ARENA` does). It takes precedence over `EXL3_MOE_CPU_SWAP`, which chooses between a static and a swept
++placement for splits without it: with both set, the slots follow the text and no sweeps run. One thread may use the
++model; passes from a second one end the moves until the model is loaded again. The saved expert profile is where the
++placement starts from; it is not written in this mode. Where an expert is computed changes its result in the last
++bits, as with any split.
++
+ ### `EXL3_MOE_PINNED_ARENA` (default: `0`)
+ 
+ Default for `Config.infer_params.moe_cpu_pinned_arena` (`-mcpa` / `--moe_cpu_pinned_arena` in
+diff --git a/exllamav3/exllamav3_ext/bindings.cpp b/exllamav3/exllamav3_ext/bindings.cpp
+index 0f398922..032f74c9 100644
+--- a/exllamav3/exllamav3_ext/bindings.cpp
++++ b/exllamav3/exllamav3_ext/bindings.cpp
+@@ -48,6 +48,7 @@
+ #include "generator/rep_pen.cuh"
+ #include "generator/dry.cuh"
+ #include "moe_unswizzle.cuh"
++#include "moe_expert_cache.cuh"
+ #include "generator/cache.cuh"
+ 
+ #include "cache/q_cache.cuh"
+@@ -285,6 +286,31 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+     m.def("exl3_moe_host_poison_unblock", &exl3_moe_host_poison_unblock, "exl3_moe_host_poison_unblock");
+     m.def("exl3_moe_set_wait_timeout_ns", &exl3_moe_set_wait_timeout_ns, "exl3_moe_set_wait_timeout_ns");
+     m.def("exl3_moe_get_wait_timeout_ns", &exl3_moe_get_wait_timeout_ns, "exl3_moe_get_wait_timeout_ns");
++    py::class_<MoeExpertCache>(m, "MoeExpertCache")
++        .def(py::init<int, int, std::vector<std::vector<int>>, std::vector<std::vector<int>>, std::vector<std::vector<uintptr_t>>,
++                      std::vector<std::vector<int64_t>>, std::vector<std::vector<int64_t>>, std::vector<int>,
++                      std::vector<std::tuple<int64_t, std::vector<int64_t>, std::vector<int64_t>>>,
++                      at::Tensor, at::Tensor, at::Tensor, at::Tensor, at::Tensor, int>(),
++             py::arg("device"), py::arg("num_experts"), py::arg("holds_gpu"), py::arg("holds_cpu"), py::arg("blocks"), py::arg("slot_ptrs"),
++             py::arg("mirror_ptrs"), py::arg("layout_of"), py::arg("layouts"), py::arg("staging_up"), py::arg("staging_down"),
++             py::arg("table"), py::arg("table_dev"), py::arg("updates"), py::arg("priority") = 1)
++        .def("set_policy", &MoeExpertCache::set_policy, py::arg("budget"), py::arg("decay"), py::arg("ratio"), py::arg("margin"),
++             py::arg("keep"), py::call_guard<py::gil_scoped_release>())
++        .def("set_scores", &MoeExpertCache::set_scores, py::call_guard<py::gil_scoped_release>())
++        .def("set_cpus", &MoeExpertCache::set_cpus, py::call_guard<py::gil_scoped_release>())
++        .def("step", &MoeExpertCache::step, py::arg("snapshot"), py::arg("move") = true)
++        .def("land", &MoeExpertCache::land, py::arg("maps"), py::arg("wait") = false, py::call_guard<py::gil_scoped_release>())
++        .def("last_moves", &MoeExpertCache::last_moves)
++        .def("health", &MoeExpertCache::health)
++        .def("failure", &MoeExpertCache::failure)
++        .def("inject_failure", &MoeExpertCache::inject_failure)
++        .def("drain", &MoeExpertCache::drain, py::call_guard<py::gil_scoped_release>())
++        .def("close", &MoeExpertCache::close, py::call_guard<py::gil_scoped_release>())
++        .def("host_map", &MoeExpertCache::host_map)
++        .def("stats", &MoeExpertCache::stats, py::arg("reset") = true, py::call_guard<py::gil_scoped_release>())
++        .def_property_readonly_static("OK", [](py::object) { return (int) MoeExpertCache::OK; })
++        .def_property_readonly_static("FAILED", [](py::object) { return (int) MoeExpertCache::FAILED; })
++        .def_property_readonly_static("UNSURE", [](py::object) { return (int) MoeExpertCache::UNSURE; });
+     m.def("moe_unswizzle_trellis", &moe_unswizzle_trellis, "moe_unswizzle_trellis",
+           py::arg(), py::arg(), py::arg(), py::arg(), py::arg(), py::arg(), py::arg(), py::arg(),
+           py::arg("group") = 0, py::arg("planar") = 0);
+diff --git a/exllamav3/exllamav3_ext/moe_expert_cache.cu b/exllamav3/exllamav3_ext/moe_expert_cache.cu
+new file mode 100644
+index 00000000..e5dde11d
+--- /dev/null
++++ b/exllamav3/exllamav3_ext/moe_expert_cache.cu
+@@ -0,0 +1,481 @@
++#include "moe_expert_cache.cuh"
++#include <c10/cuda/CUDAGuard.h>
++#include <ATen/cuda/CUDAContext.h>
++#include <ATen/ATen.h>
++#include <algorithm>
++#include <chrono>
++#include <cmath>
++#include <cstring>
++#if defined(__linux__)
++#include <pthread.h>
++#include <sched.h>
++#endif
++#include "util.h"
++#include "util.cuh"
++
++// Parts of the map-update scratch: one is rewritten only after a decode pass has been waited for since it was used
++#define UPDATE_RING 8
++
++__global__ __launch_bounds__(256)
++void moe_expert_cache_map_kernel(int64_t* __restrict__ map, const int64_t* __restrict__ updates, const int n)
++{
++    const int i = blockIdx.x * 256 + threadIdx.x;
++    if (i < n) map[updates[2 * i]] = updates[2 * i + 1];
++}
++
++namespace {
++double us_since(std::chrono::steady_clock::time_point t0)
++{
++    return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
++}
++}
++
++MoeExpertCache::MoeExpertCache
++(
++    int device_, int num_experts, std::vector<std::vector<int>> holds_gpu, std::vector<std::vector<int>> holds_cpu,
++    std::vector<std::vector<uintptr_t>> blocks_, std::vector<std::vector<int64_t>> slot_ptrs_, std::vector<std::vector<int64_t>> mirror_ptrs_,
++    std::vector<int> layout_of_, std::vector<std::tuple<int64_t, std::vector<int64_t>, std::vector<int64_t>>> layouts_,
++    at::Tensor staging_up_, at::Tensor staging_down_, at::Tensor table_, at::Tensor table_dev_, at::Tensor updates_, int priority_
++) :
++    device(device_), priority(priority_), E(num_experts), L((int) holds_gpu.size()), gpu(std::move(holds_gpu)), cpu(std::move(holds_cpu)), blocks(std::move(blocks_)),
++    slot_ptrs(std::move(slot_ptrs_)), mirror_ptrs(std::move(mirror_ptrs_)), layout_of(std::move(layout_of_)),
++    staging_up(std::move(staging_up_)), staging_down(std::move(staging_down_)), table(std::move(table_)), table_dev(std::move(table_dev_)),
++    updates(std::move(updates_))
++{
++    TORCH_CHECK(L > 0 && E > 1 && (int) cpu.size() == L && (int) blocks.size() == L && (int) slot_ptrs.size() == L &&
++                (int) mirror_ptrs.size() == L && (int) layout_of.size() == L && !layouts_.empty(), "MoeExpertCache: inconsistent layer count");
++    size_t max_b = 0;
++    int max_row = 0;
++    for (auto& t : layouts_)
++    {
++        layouts.push_back(moe_promote_layout(std::get<0>(t), std::get<1>(t), std::get<2>(t)));
++        max_b = std::max(max_b, layouts.back().expert_stride_b);
++        max_row = std::max(max_row, layouts.back().stride_ptrs + layouts.back().num_aux);
++    }
++    where.assign((size_t) L * E, -1);
++    for (int l = 0; l < L; ++l)
++    {
++        TORCH_CHECK(layout_of[l] >= 0 && layout_of[l] < (int) layouts.size(), "MoeExpertCache: malformed layer ", l);
++        const MoePromoteLayout& lay = layouts[(size_t) layout_of[l]];
++        TORCH_CHECK(blocks[l].size() == cpu[l].size() && slot_ptrs[l].size() == gpu[l].size() * lay.stride_ptrs &&
++                    mirror_ptrs[l].size() == cpu[l].size() * lay.num_aux, "MoeExpertCache: malformed layer ", l);
++        const int F = (int) gpu[l].size();
++        auto place = [&](std::vector<int>& slots, int base)
++        {
++            for (size_t k = 0; k < slots.size(); ++k)
++            {
++                const int e = slots[k];
++                TORCH_CHECK(e < E && (e < 0 || where[(size_t) l * E + e] < 0), "MoeExpertCache: bad slot contents in layer ", l);
++                if (e < 0) slots[k] = FREE;
++                else where[(size_t) l * E + e] = base + (int64_t) k;
++            }
++        };
++        place(gpu[l], 0);
++        place(cpu[l], F);
++        for (int e = 0; e < E; ++e) TORCH_CHECK(where[(size_t) l * E + e] >= 0, "MoeExpertCache: expert ", e, " of layer ", l, " is nowhere");
++    }
++    auto ints = [](const at::Tensor& t, bool dev) { return t.is_cuda() == dev && t.scalar_type() == at::kLong && t.is_contiguous(); };
++    TORCH_CHECK(staging_up.is_cuda() && staging_down.is_cuda() && staging_up.is_contiguous() && staging_down.is_contiguous() &&
++                ints(table, false) && ints(table_dev, true) && ints(updates, false), "MoeExpertCache: bad buffers");
++    const int64_t room = std::min(staging_up.numel() * staging_up.element_size(), staging_down.numel() * staging_down.element_size());
++    batch = (int) std::min<int64_t>(room / (int64_t) max_b, std::min(table.numel(), table_dev.numel()) / (2 * max_row));
++    TORCH_CHECK(batch >= 1, "MoeExpertCache: buffers hold less than one expert");
++    score.assign((size_t) L * E, 0.0f);
++    prev.assign((size_t) L * E, 0.0f);
++    moving.assign((size_t) L * E, 0);
++    worker = std::thread([this] { run(); });
++}
++
++MoeExpertCache::~MoeExpertCache() { close(); }
++
++void MoeExpertCache::set_policy(int budget_, float decay_, float ratio_, float margin_, int keep_)
++{
++    settle();
++    // A batch changes one map entry per move in either direction
++    const int64_t cap = updates.numel() / (2 * UPDATE_RING);
++    budget = (int) std::min<int64_t>(std::max(budget_, 0), cap / 4);
++    decay = decay_; ratio = ratio_; margin = margin_; keep = std::max(keep_, 0);
++}
++
++void MoeExpertCache::set_scores(const at::Tensor& s)
++{
++    const at::Tensor a = s.to(at::kCPU, at::kFloat).contiguous();
++    settle();
++    TORCH_CHECK(a.numel() == (int64_t) L * E, "MoeExpertCache: scores must be [layers, experts]");
++    memcpy(score.data(), a.data_ptr(), score.size() * sizeof(float));
++}
++
++int MoeExpertCache::health() { return state.load(std::memory_order_acquire); }
++
++std::string MoeExpertCache::failure()
++{
++    std::lock_guard<std::mutex> lk(mtx);
++    return error;
++}
++
++void MoeExpertCache::inject_failure(int kind) { inject.store(kind); }
++
++bool MoeExpertCache::step(const at::Tensor& snapshot, bool move)
++{
++    TORCH_CHECK(!snapshot.is_cuda() && snapshot.scalar_type() == at::kFloat && snapshot.is_contiguous() &&
++                snapshot.numel() == (int64_t) prev.size(), "MoeExpertCache: snapshot must be a host float [layers, experts]");
++    // What the last batch frees is out of use only once the map has been switched and a pass queued after that has been
++    // waited for. The caller lands ahead of every pass, so a switch still to come means that has not happened
++    if (stopping.load() || busy || !changes.empty() || health() != OK) { s_skipped += 1; return false; }
++    job_counts = (const float*) snapshot.data_ptr();
++    job_move = move && budget > 0;
++    start(DECIDE);
++    return true;
++}
++
++int64_t MoeExpertCache::last_moves()
++{
++    await_decision();
++    return busy ? (int64_t) ups.size() : 0;
++}
++
++void MoeExpertCache::start(int what)
++{
++    busy = true;
++    decided.store(what != DECIDE, std::memory_order_relaxed);
++    landed.store(false, std::memory_order_relaxed);
++    { std::lock_guard<std::mutex> lk(mtx); work = what; }
++    cv.notify_all();
++}
++
++void MoeExpertCache::await_decision()
++{
++    if (decided.load(std::memory_order_acquire)) return;
++    const auto t0 = std::chrono::steady_clock::now();
++    while (!decided.load(std::memory_order_acquire)) std::this_thread::yield();
++    s_wait_us += us_since(t0);
++}
++
++void MoeExpertCache::decide(const float* cur, const bool pick)
++{
++    struct Pair { float gain; int l, in; };
++    std::vector<Pair> pairs;
++    std::vector<std::vector<std::pair<float, int>>> victims((size_t) L);
++    std::vector<std::pair<float, int>> cands;
++    ups.clear();
++    downs.clear();
++    for (int l = 0; l < L; ++l)
++    {
++        const size_t o = (size_t) l * E;
++        const int F = (int) gpu[l].size();
++        const float* c = cur + o;
++        float* p = prev.data() + o;
++        float* s = score.data() + o;
++        const int64_t* w = where.data() + o;
++        for (int e = 0; e < E; ++e)
++        {
++            const float k = c[e] - p[e];
++            s_picks += k;
++            if (k > 0.0f && w[e] >= F) { s_miss += k; s_reads += 1; }
++            s[e] = s[e] * decay + (k > 0.0f ? 1.0f : 0.0f);
++            p[e] = c[e];
++        }
++        if (!pick) continue;
++        const int room = (int) std::count(gpu[l].begin(), gpu[l].end(), (int) FREE);
++        if (!room && std::find(cpu[l].begin(), cpu[l].end(), (int) FREE) == cpu[l].end()) continue;
++        // The layer's best outsiders against its worst residents, one to one
++        cands.clear();
++        auto& v = victims[(size_t) l];
++        const int most = std::min<int>(F, (int) (gpu[l].size() + cpu[l].size()) - E + keep + 1);
++        for (int e = 0; e < E; ++e) if (!moving[o + e]) { if (w[e] >= F) { if (s[e] > margin) cands.emplace_back(-s[e], e); } else v.emplace_back(s[e], e); }
++        const size_t nc = std::min<size_t>(cands.size(), (size_t) room), nv = std::min<size_t>(v.size(), (size_t) most);
++        std::partial_sort(cands.begin(), cands.begin() + nc, cands.end());
++        std::partial_sort(v.begin(), v.begin() + nv, v.end());
++        v.resize(nv);
++        for (size_t i = 0; i < nc; ++i)
++        {
++            const float gain = -cands[i].first - (i < nv ? ratio * v[i].first : 0.0f) - margin;
++            if (gain <= 0.0f) break;
++            pairs.push_back({gain, l, cands[i].second});
++        }
++    }
++    s_steps += 1;
++    if (!pick) return;
++    std::stable_sort(pairs.begin(), pairs.end(), [](const Pair& a, const Pair& b) { return a.gain > b.gain; });
++    if ((int) pairs.size() > budget) pairs.resize((size_t) budget);
++    std::vector<int> taken((size_t) L, 0);
++    for (const Pair& p : pairs)
++    {
++        const int g = (int) (std::find(gpu[p.l].begin(), gpu[p.l].end(), (int) FREE) - gpu[p.l].begin());
++        gpu[p.l][g] = BUSY;
++        moving[(size_t) p.l * E + p.in] = 1;
++        ups.push_back({p.l, p.in, (int) where[(size_t) p.l * E + p.in] - (int) gpu[p.l].size(), g});
++        taken[(size_t) p.l]++;
++    }
++    // Residents leave for as long as the layer has fewer free slots than it should go back to
++    for (int l = 0; l < L; ++l)
++    {
++        int free_g = (int) std::count(gpu[l].begin(), gpu[l].end(), (int) FREE);
++        for (const auto& [sv, e] : victims[(size_t) l])
++        {
++            if (free_g >= keep) break;
++            const auto it = std::find(cpu[l].begin(), cpu[l].end(), (int) FREE);
++            if (it == cpu[l].end()) break;
++            *it = BUSY;
++            moving[(size_t) l * E + e] = 1;
++            downs.push_back({l, e, (int) where[(size_t) l * E + e], (int) (it - cpu[l].begin())});
++            free_g++;
++        }
++    }
++    // By layout, then by arena address, so that neighbours merge into one DMA
++    auto order = [this](std::vector<Move>& m, bool up)
++    {
++        std::sort(m.begin(), m.end(), [&](const Move& a, const Move& b) {
++            const int la = layout_of[a.layer], lb = layout_of[b.layer];
++            const uintptr_t x = blocks[a.layer][up ? a.from : a.to], y = blocks[b.layer][up ? b.from : b.to];
++            return la != lb ? la < lb : x < y; });
++    };
++    order(ups, true);
++    order(downs, false);
++    s_up += (double) ups.size();
++    s_down += (double) downs.size();
++}
++
++void MoeExpertCache::settle()
++{
++    if (!busy) return;
++    drain();
++    commit();
++}
++
++void MoeExpertCache::commit()
++{
++    // The only thing in here that can fail, ahead of the first change
++    changes.reserve(changes.size() + ups.size() + downs.size());
++    busy = false;
++    // A batch that failed never lands: its experts are where they were, its targets stay BUSY
++    if (health() == OK)
++    {
++        auto put = [this](const Move& m, int64_t at)
++        {
++            where[(size_t) m.layer * E + m.expert] = at;
++            moving[(size_t) m.layer * E + m.expert] = 0;
++            changes.emplace_back((int64_t) m.layer * E + m.expert, at);
++        };
++        for (const Move& m : ups)
++        {
++            gpu[m.layer][m.to] = m.expert;
++            cpu[m.layer][m.from] = FREE;
++            put(m, m.to);
++        }
++        for (const Move& m : downs)
++        {
++            cpu[m.layer][m.to] = m.expert;
++            gpu[m.layer][m.from] = FREE;
++            put(m, (int64_t) gpu[m.layer].size() + m.to);
++        }
++    }
++    ups.clear();
++    downs.clear();
++}
++
++int64_t MoeExpertCache::land(at::Tensor maps, bool wait)
++{
++    TORCH_CHECK(maps.is_cuda() && maps.scalar_type() == at::kLong && maps.is_contiguous() && maps.numel() == (int64_t) L * E,
++                "MoeExpertCache: maps must be a device int64 [layers, experts]");
++    const at::cuda::OptionalCUDAGuard guard(maps.device());
++    cudaStream_t stream = at::cuda::getCurrentCUDAStream(maps.get_device()).stream();
++    // Ahead of any change: a captured switch would be recorded, not made, and the map would stay behind for good
++    cudaStreamCaptureStatus capturing = cudaStreamCaptureStatusNone;
++    cuda_check(cudaStreamIsCapturing(stream, &capturing));
++    TORCH_CHECK(capturing == cudaStreamCaptureStatusNone, "MoeExpertCache: a pass over the expert cache cannot be captured into a graph");
++    if (busy)
++    {
++        await_decision();
++        if (wait) drain();
++        if (landed.load(std::memory_order_acquire)) commit();
++    }
++    const int64_t n = (int64_t) changes.size();
++    if (!n) return 0;
++    const int64_t cap = updates.numel() / (2 * UPDATE_RING);
++    TORCH_CHECK(n <= cap, "MoeExpertCache: more map changes than the scratch holds");
++    int64_t* u = (int64_t*) updates.data_ptr() + next_update * 2 * cap;
++    next_update = (next_update + 1) % UPDATE_RING;
++    for (int64_t i = 0; i < n; ++i) { u[2 * i] = changes[(size_t) i].first; u[2 * i + 1] = changes[(size_t) i].second; }
++    moe_expert_cache_map_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, stream>>>((int64_t*) maps.data_ptr(), u, (int) n);
++    cuda_check(cudaPeekAtLastError());
++    changes.clear();
++    return n;
++}
++
++void MoeExpertCache::copy(void* up_, void* down_, void* ev_up_, void* ev_down_)
++{
++    cudaStream_t up = (cudaStream_t) up_, down = (cudaStream_t) down_;
++    cudaEvent_t ev[2] = {(cudaEvent_t) ev_up_, (cudaEvent_t) ev_down_};
++    if (ups.empty() && downs.empty()) return;
++    const int bad = inject.exchange(0);
++    TORCH_CHECK(bad != 1, "injected failure before the copies");
++    const int64_t half = std::min(table.numel(), table_dev.numel()) / 2;
++    std::vector<uintptr_t> host;
++    std::vector<int64_t> dev, mirror;
++    // The staging buffers are reused in stream order. The host's pointer table is not (a queued copy still reads it), so
++    // each staging batch has a part of its own
++    size_t iu = 0, id = 0;
++    int64_t at[2] = {0, 0};
++    while (iu < ups.size() || id < downs.size())
++        for (int dir = 0; dir < 2; ++dir)
++        {
++            std::vector<Move>& m = dir ? downs : ups;
++            size_t& i = dir ? id : iu;
++            if (i >= m.size()) continue;
++            if (bad == 4 && (iu || id)) std::this_thread::sleep_for(std::chrono::milliseconds(100));
++            TORCH_CHECK(!stopping.load(), "closed with copies still to be made");
++            const int lid = layout_of[m[i].layer];
++            const MoePromoteLayout& lay = layouts[(size_t) lid];
++            host.clear(); dev.clear(); mirror.clear();
++            while (i < m.size() && (int) host.size() < batch && layout_of[m[i].layer] == lid)
++            {
++                const Move& x = m[i++];
++                const int g = dir ? x.from : x.to, c = dir ? x.to : x.from;
++                host.push_back(blocks[x.layer][c]);
++                const int64_t* d = slot_ptrs[x.layer].data() + (size_t) g * lay.stride_ptrs;
++                dev.insert(dev.end(), d, d + lay.stride_ptrs);
++                const int64_t* r = mirror_ptrs[x.layer].data() + (size_t) c * lay.num_aux;
++                if (dir) mirror.insert(mirror.end(), r, r + lay.num_aux);
++            }
++            cudaStream_t stream = dir ? down : up;
++            const int64_t need = (int64_t) host.size() * (lay.stride_ptrs + lay.num_aux);
++            if (at[dir] + need > half)
++            {
++                cuda_check(cudaStreamSynchronize(stream));
++                at[dir] = 0;
++            }
++            int64_t* th = (int64_t*) table.data_ptr() + dir * half + at[dir];
++            int64_t* td = (int64_t*) table_dev.data_ptr() + dir * half + at[dir];
++            at[dir] += need;
++            if (dir) moe_writeback_issue(stream, lay, (int) host.size(), dev.data(), mirror.data(), host.data(), (uint8_t*) staging_down.data_ptr(), th, td);
++            else moe_promote_issue(stream, lay, (int) host.size(), host.data(), dev.data(), (uint8_t*) staging_up.data_ptr(), th, td);
++        }
++    if (bad == 3) inject.store(-3);
++    TORCH_CHECK(bad != 2 && bad != 3, "injected failure after the copies");
++    for (int dir = 0; dir < 2; ++dir) cuda_check(cudaEventRecord(ev[dir], dir ? down : up));
++    for (int dir = 0; dir < 2; ++dir)
++        while (true)
++        {
++            const cudaError_t q = cudaEventQuery(ev[dir]);
++            if (q == cudaSuccess) break;
++            if (q != cudaErrorNotReady) cuda_check(q);
++            std::this_thread::sleep_for(std::chrono::microseconds(50));
++        }
++}
++
++void MoeExpertCache::run()
++{
++    cudaStream_t st[2] = {nullptr, nullptr};
++    cudaEvent_t ev[2] = {nullptr, nullptr};
++    // Nothing of a failed batch may still be running when the caller hears of it, or it has to be told so
++    auto fail = [&](const std::string& what)
++    {
++        bool drained = inject.exchange(0) != -3;
++        for (cudaStream_t s : st) if (s && cudaStreamSynchronize(s) != cudaSuccess) drained = false;
++        cudaGetLastError();
++        { std::lock_guard<std::mutex> lk(mtx); if (error.empty()) error = what; }
++        state.store(drained ? FAILED : UNSURE, std::memory_order_release);
++    };
++    try
++    {
++        cuda_check(cudaSetDevice(device));
++        for (int i = 0; i < 2; ++i)
++        {
++            // Not for the sake of the order: HIP hands out its few hardware queues per priority, and in one shared with the
++            // caller's stream every wait of a kernel for a DMA would hold up the pass as well
++            cuda_check(cudaStreamCreateWithPriority(&st[i], cudaStreamNonBlocking, priority));
++            cuda_check(cudaEventCreateWithFlags(&ev[i], cudaEventDisableTiming));
++        }
++    }
++    catch (const std::exception& e) { fail(e.what()); }
++    while (true)
++    {
++        int what;
++        {
++            std::unique_lock<std::mutex> lk(mtx);
++            cv.wait(lk, [this] { return work != NONE; });
++            what = work;
++            work = NONE;
++        }
++        if (what == QUIT) break;
++        if (what == CPUS)
++        {
++#if defined(__linux__)
++            cpu_set_t set;
++            CPU_ZERO(&set);
++            for (int c : job_cpus) if (c >= 0 && c < CPU_SETSIZE) CPU_SET(c, &set);
++            if (CPU_COUNT(&set)) pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
++#endif
++            landed.store(true, std::memory_order_release);
++            continue;
++        }
++        try
++        {
++            TORCH_CHECK(ev[1], "no stream");
++            auto t0 = std::chrono::steady_clock::now();
++            decide(job_counts, job_move);
++            s_decide_us += us_since(t0);
++            decided.store(true, std::memory_order_release);
++            t0 = std::chrono::steady_clock::now();
++            copy(st[0], st[1], ev[0], ev[1]);
++            s_copy_us += us_since(t0);
++        }
++        catch (const std::exception& e) { fail(e.what()); }
++        catch (...) { fail("unknown error"); }
++        decided.store(true, std::memory_order_release);
++        landed.store(true, std::memory_order_release);
++    }
++    // close() overtook a job
++    if (!landed.load(std::memory_order_acquire)) fail("closed ahead of a batch");
++    decided.store(true, std::memory_order_release);
++    landed.store(true, std::memory_order_release);
++    if (health() == UNSURE) return;         // the streams may still be at work: leave them to the process's end
++    for (int i = 0; i < 2; ++i)
++    {
++        if (ev[i]) cudaEventDestroy(ev[i]);
++        if (st[i]) cudaStreamDestroy(st[i]);
++    }
++}
++
++void MoeExpertCache::set_cpus(const std::vector<int>& cpus)
++{
++    settle();
++    job_cpus = cpus;
++    start(CPUS);
++    settle();
++}
++
++void MoeExpertCache::drain()
++{
++    while (busy && !landed.load(std::memory_order_acquire)) std::this_thread::sleep_for(std::chrono::microseconds(20));
++}
++
++void MoeExpertCache::close()
++{
++    if (!worker.joinable()) return;
++    stopping.store(true);
++    { std::lock_guard<std::mutex> lk(mtx); work = QUIT; }
++    cv.notify_all();
++    worker.join();
++}
++
++at::Tensor MoeExpertCache::host_map()
++{
++    await_decision();
++    at::Tensor t = at::empty({L, E}, at::kLong);
++    memcpy(t.data_ptr(), where.data(), where.size() * sizeof(int64_t));
++    return t;
++}
++
++std::map<std::string, double> MoeExpertCache::stats(bool reset)
++{
++    drain();                                // the counters are the thread's while it works
++    const double n = std::max(s_steps, 1.0);
++    std::map<std::string, double> r = {
++        {"steps", s_steps}, {"hit", s_picks > 0 ? 1.0 - s_miss / s_picks : 0.0}, {"reads", s_reads / n}, {"up", s_up / n}, {"down", s_down / n},
++        {"skipped", s_skipped / n}, {"decide_us", s_decide_us / n}, {"copy_us", s_copy_us / n}, {"wait_us", s_wait_us / n}
++    };
++    if (reset) s_steps = s_picks = s_miss = s_reads = s_up = s_down = s_skipped = s_decide_us = s_copy_us = s_wait_us = 0;
++    return r;
++}
+diff --git a/exllamav3/exllamav3_ext/moe_expert_cache.cuh b/exllamav3/exllamav3_ext/moe_expert_cache.cuh
+new file mode 100644
+index 00000000..06f7cfe3
+--- /dev/null
++++ b/exllamav3/exllamav3_ext/moe_expert_cache.cuh
+@@ -0,0 +1,110 @@
++#pragma once
++#include <ATen/Tensor.h>
++#include <atomic>
++#include <condition_variable>
++#include <map>
++#include <mutex>
++#include <string>
++#include <thread>
++#include <tuple>
++#include <vector>
++#include "moe_unswizzle.cuh"
++
++// GPU slots of a CPU/GPU split MoE as a cache over its experts, for models whose experts fit host memory only once.
++//
++// Every expert lives in exactly one place, a GPU slot or a worker slot in the page-locked arena, and each layer has a few
++// spare ones of either kind. A swap is two independent copies: the newcomer goes up into a free GPU slot, a resident goes
++// down into a free worker slot. Until its copy has landed an expert is served from where it was, so no pass ever waits for
++// a move or sees a slot that is being written.
++//
++// Per decode pass, after the caller has waited for it: step() hands the pass's routing counts to a thread, which scores
++// the experts, picks the swaps and copies them, one batch per direction on a stream of its own (PCIe carries both at
++// once). At the start of a later pass land() switches the map for the whole batch, on the caller's stream. What a batch
++// frees is written to only by the next one, which starts after another pass has been waited for: by then nothing that was
++// queued under the old map is left, on the device or at the worker.
++//
++// A failed copy is final. The thread waits for what it had queued, the batch never reaches the map (its experts are where
++// they were, its target slots stay out of use), and no further moves are made.
++class MoeExpertCache
++{
++public:
++    // holds_gpu[l][g], holds_cpu[l][c]: the expert in GPU slot g / worker slot c of layer l, -1 if it is free. blocks[l][c]: host address of
++    // worker slot c. slot_ptrs[l]: device pointers of each GPU slot, layout stride apiece (see MoePromoteLayout). mirror_ptrs[l]: per worker slot
++    // the device copies of its vectors (see moe_writeback_issue). staging_up / staging_down: device bytes for at least one expert each.
++    // table / table_dev: int64 for the pointers of both directions. updates: page-locked int64 scratch the map kernel reads. priority: of the
++    // copies' streams, 1 is below the default
++    MoeExpertCache
++    (
++        int device, int num_experts, std::vector<std::vector<int>> holds_gpu, std::vector<std::vector<int>> holds_cpu,
++        std::vector<std::vector<uintptr_t>> blocks, std::vector<std::vector<int64_t>> slot_ptrs, std::vector<std::vector<int64_t>> mirror_ptrs,
++        std::vector<int> layout_of, std::vector<std::tuple<int64_t, std::vector<int64_t>, std::vector<int64_t>>> layouts,
++        at::Tensor staging_up, at::Tensor staging_down, at::Tensor table, at::Tensor table_dev, at::Tensor updates, int priority
++    );
++    ~MoeExpertCache();
++    MoeExpertCache(const MoeExpertCache&) = delete;
++    MoeExpertCache& operator=(const MoeExpertCache&) = delete;
++
++    // budget: newcomers per pass over all layers. A newcomer must score more than ratio * the resident it displaces + margin. keep: free GPU
++    // slots a layer goes back to between bursts
++    void set_policy(int budget, float decay, float ratio, float margin, int keep);
++    void set_scores(const at::Tensor& score);           // [layers, experts] float
++    void set_cpus(const std::vector<int>& cpus);        // keep the thread to these logical CPUs
++    // snapshot: page-locked float [layers, experts], running totals of picks. To be called with every pass so far waited for. It must stay
++    // untouched until the next land(). False, with the pass counted in with the next one, while the last batch is still on its way
++    bool step(const at::Tensor& snapshot, bool move);
++    // Queue the map changes of a batch that has arrived; maps is the device int64 [layers, experts]: a GPU slot, or the
++    // layer's GPU slots + a worker slot. Returns how many entries changed
++    int64_t land(at::Tensor maps, bool wait);
++    int64_t last_moves();                               // newcomers of the last step(), once it has decided
++    enum { OK = 0, FAILED = 1, UNSURE = 2 };            // UNSURE: copies may still be running
++    int health();
++    std::string failure();
++    void inject_failure(int kind);                      // tests: the next batch fails before (1) or after (2) its copies, cannot be waited for (3), or is slow (4)
++    void drain();                                       // wait for the thread
++    void close();                                       // stop it, cutting short the batch it is at, and wait for what it had queued
++    at::Tensor host_map();
++    std::map<std::string, double> stats(bool reset);
++
++private:
++    struct Move { int layer, expert, from, to; };
++    enum { BUSY = -1, FREE = -2 };
++    void run();
++    void decide(const float* counts, bool move);
++    void copy(void* up, void* down, void* ev_up, void* ev_down);
++    void settle();
++    void commit();
++    void start(int what);
++    void await_decision();
++
++    const int device, priority, E, L;
++    std::vector<std::vector<int>> gpu, cpu;             // slot -> expert, BUSY or FREE
++    std::vector<std::vector<uintptr_t>> blocks;
++    std::vector<std::vector<int64_t>> slot_ptrs, mirror_ptrs;
++    std::vector<int> layout_of;
++    std::vector<MoePromoteLayout> layouts;
++    at::Tensor staging_up, staging_down, table, table_dev, updates;
++    int batch;                                          // experts per staging buffer
++
++    int budget = 30, keep = 2;
++    float decay = 0.98f, ratio = 1.5f, margin = 0.5f;
++    std::vector<float> score, prev;
++    std::vector<int64_t> where;                         // [layers, experts]: what the device map says after the next land()
++    std::vector<char> moving;
++    std::vector<std::pair<int64_t, int64_t>> changes;
++    int next_update = 0;
++    std::vector<Move> ups, downs;                       // the batch
++
++    bool busy = false;                                  // the thread has a job that has not been taken in (caller's view)
++    std::atomic<bool> decided{true}, landed{true}, stopping{false};
++    const float* job_counts = nullptr;
++    bool job_move = false;
++    std::thread worker;
++    std::mutex mtx;
++    std::condition_variable cv;
++    enum { NONE, DECIDE, CPUS, QUIT };
++    int work = NONE;
++    std::vector<int> job_cpus;
++    std::string error;
++    std::atomic<int> state{OK}, inject{0};
++    double s_steps = 0, s_picks = 0, s_miss = 0, s_reads = 0, s_up = 0, s_down = 0, s_skipped = 0, s_decide_us = 0, s_copy_us = 0, s_wait_us = 0;
++};
+diff --git a/exllamav3/exllamav3_ext/moe_unswizzle.cu b/exllamav3/exllamav3_ext/moe_unswizzle.cu
+index 801f29c6..4f1f9409 100644
+--- a/exllamav3/exllamav3_ext/moe_unswizzle.cu
++++ b/exllamav3/exllamav3_ext/moe_unswizzle.cu
+@@ -1,4 +1,5 @@
+ #include "moe_unswizzle.cuh"
++#include <cstring>
+ #include <c10/cuda/CUDAGuard.h>
+ #include <ATen/cuda/CUDAContext.h>
+ #include "util.h"
+@@ -193,4 +194,268 @@ void moe_unswizzle_trellis
+         (size_t) expert_stride_b, (size_t) proj_off_b, (int) tiles_k, (int) tiles_n, tile_b,
+         (int) group, (int) planar);
+     cuda_check(cudaPeekAtLastError());
+-}
+\ No newline at end of file
++}
++
++// ------------------------------------------------------------------------------------------------------------------
++// Batched promotion
++
++// Workgroups of a vector copy PROMOTE_AUX_B bytes each
++#define PROMOTE_AUX_B (NUM_THREADS * 4)
++
++// Native 8-tile run (kt, r) of a packed projection, as moe_unswizzle_kernel does it: `s` the projection's packed bytes,
++// `d` its native destination
++__device__ inline void promote_run
++(
++    const uint8_t* __restrict__ s,
++    uint8_t* __restrict__ d,
++    const int block,
++    const int tiles_k,
++    const int tiles_n,
++    const int tile_b,
++    const int group,
++    const int planar
++)
++{
++    const int runs = tiles_n / 8;
++    const int kt = block / runs;
++    const int r = block % runs;
++    const size_t run_off = ((size_t) kt * tiles_n + (size_t) r * 8) * tile_b;
++    uint32_t* dr = reinterpret_cast<uint32_t*>(d + run_off);
++    const int subs = group ? 8 / group : 1;
++    const size_t sub_b = (size_t) (group ? group : 8) * tile_b;
++    const int wd = tile_b / 4;
++    const int q = tile_b / 16;                  // fractional rates: halfword planes
++    const int bits = tile_b / 32;               // integer rates
++    for (int sb = 0; sb < subs; ++sb)
++    {
++        const size_t src_off = group ? ((size_t) (r * subs + sb) * tiles_k + kt) * sub_b : run_off;
++        const uint32_t* ss = reinterpret_cast<const uint32_t*>(s + src_off);
++        uint32_t* dd = dr + (size_t) sb * (sub_b / 4);
++        for (int i = threadIdx.x; i < (int) (sub_b / 4); i += NUM_THREADS)
++        {
++            if (!planar) { dd[i] = ss[i]; continue; }
++            const int w = i % wd;
++            const int tile0 = i - w;
++            if (tile_b % 32)
++            {
++                const int hl = 2 * w + 1, hh = 2 * w;
++                const int pl = 8 * (hl % q) + hl / q;
++                const int ph = 8 * (hh % q) + hh / q;
++                const uint32_t a = ss[tile0 + (pl >> 1)];
++                const uint32_t b = ss[tile0 + (ph >> 1)];
++                dd[i] = __byte_perm(a, b, ((pl & 1) ? 0x0032 : 0x0010) | ((ph & 1) ? 0x7600 : 0x5400));
++            }
++            else dd[i] = ss[tile0 + 8 * (w % bits) + w / bits];
++        }
++    }
++}
++
++__global__ __launch_bounds__(NUM_THREADS)
++void moe_promote_kernel
++(
++    const uint8_t* __restrict__ staging,
++    const int64_t* __restrict__ dst_ptrs,
++    const MoePromoteLayout lay
++)
++{
++    const int block = blockIdx.x;
++    const int parts = lay.num_projs + lay.num_aux;
++    int part = 0;
++    while (part + 1 < parts && block >= lay.first_block[part + 1]) part++;
++    const int b = block - lay.first_block[part];
++    const uint8_t* s = staging + (size_t) blockIdx.y * lay.expert_stride_b;
++    uint8_t* d = reinterpret_cast<uint8_t*>(dst_ptrs[(size_t) blockIdx.y * lay.stride_ptrs + part]);
++    if (!d) return;
++    if (part < lay.num_projs)
++    {
++        const auto& p = lay.proj[part];
++        promote_run(s + p.off_b, d, b, p.tiles_k, p.tiles_n, p.tile_b, p.group, p.planar);
++        return;
++    }
++    // Vectors are halfwords (fp16) and only guaranteed that alignment at their end
++    const auto& a = lay.aux[part - lay.num_projs];
++    const int off = b * PROMOTE_AUX_B + threadIdx.x * 4;
++    if (off + 4 <= a.bytes) *reinterpret_cast<uint32_t*>(d + off) = *reinterpret_cast<const uint32_t*>(s + a.off_b + off);
++    else if (off + 2 <= a.bytes) *reinterpret_cast<uint16_t*>(d + off) = *reinterpret_cast<const uint16_t*>(s + a.off_b + off);
++}
++
++MoePromoteLayout moe_promote_layout(int64_t expert_b, const std::vector<int64_t>& projs, const std::vector<int64_t>& auxs)
++{
++    MoePromoteLayout lay{};
++    TORCH_CHECK(projs.size() % 6 == 0 && auxs.size() % 2 == 0, "moe_promote_layout: malformed layout");
++    lay.num_projs = (int) (projs.size() / 6);
++    lay.num_aux = (int) (auxs.size() / 2);
++    TORCH_CHECK(lay.num_projs >= 1 && lay.num_projs <= PROMOTE_MAX_PROJS && lay.num_aux <= PROMOTE_MAX_AUX,
++                "moe_promote_layout: too many projections or vectors");
++    TORCH_CHECK(expert_b > 0 && expert_b % 16 == 0, "moe_promote_layout: expert size must be a multiple of 16");
++    lay.stride_ptrs = lay.num_projs + lay.num_aux;
++    lay.expert_stride_b = (size_t) expert_b;
++    int blocks = 0;
++    for (int i = 0; i < lay.num_projs; ++i)
++    {
++        const int64_t* p = projs.data() + i * 6;
++        TORCH_CHECK(p[0] >= 0 && p[0] % 16 == 0 && p[1] > 0 && p[2] > 0 && p[2] % 8 == 0 && p[3] > 0 && p[3] % 16 == 0 &&
++                    (p[4] == 0 || p[4] == 2 || p[4] == 8) && (!p[5] || p[4]) && (!p[5] || p[3] % 32 == 0 || p[4] == 2) &&
++                    p[0] + p[1] * p[2] * p[3] <= expert_b, "moe_promote_layout: bad projection layout");
++        lay.proj[i].off_b = (size_t) p[0];
++        lay.proj[i].tiles_k = (int) p[1];
++        lay.proj[i].tiles_n = (int) p[2];
++        lay.proj[i].tile_b = (int) p[3];
++        lay.proj[i].group = (int) p[4];
++        lay.proj[i].planar = (int) p[5];
++        lay.first_block[i] = blocks;
++        blocks += (int) (p[1] * (p[2] / 8));
++    }
++    for (int i = 0; i < lay.num_aux; ++i)
++    {
++        const int64_t off = auxs[i * 2], nb = auxs[i * 2 + 1];
++        TORCH_CHECK(off >= 0 && off % 4 == 0 && nb > 0 && nb % 2 == 0 && off + nb <= expert_b, "moe_promote_layout: bad vector layout");
++        lay.aux[i].off_b = (size_t) off;
++        lay.aux[i].bytes = (int) nb;
++        lay.first_block[lay.num_projs + i] = blocks;
++        blocks += (int) ((nb + PROMOTE_AUX_B - 1) / PROMOTE_AUX_B);
++    }
++    lay.first_block[lay.stride_ptrs] = lay.blocks = blocks;
++    return lay;
++}
++
++void moe_promote_issue
++(
++    void* stream_, const MoePromoteLayout& lay, int n, const uintptr_t* src_ptrs, const int64_t* dst_ptrs,
++    uint8_t* staging, int64_t* table, int64_t* table_dev
++)
++{
++    if (n <= 0) return;
++    cudaStream_t stream = (cudaStream_t) stream_;
++    const size_t eb = lay.expert_stride_b;
++    for (int i = 0; i < n; )
++    {
++        int run = 1;
++        while (i + run < n && src_ptrs[i + run] == src_ptrs[i] + (uintptr_t) run * eb) run++;
++        cuda_check(cudaMemcpyAsync(staging + i * eb, reinterpret_cast<const void*>(src_ptrs[i]), run * eb, cudaMemcpyHostToDevice, stream));
++        i += run;
++    }
++    const size_t tb = (size_t) n * lay.stride_ptrs * sizeof(int64_t);
++    memcpy(table, dst_ptrs, tb);
++    cuda_check(cudaMemcpyAsync(table_dev, table, tb, cudaMemcpyHostToDevice, stream));
++    moe_promote_kernel<<<dim3((unsigned) lay.blocks, (unsigned) n), NUM_THREADS, 0, stream>>>(staging, table_dev, lay);
++    cuda_check(cudaPeekAtLastError());
++}
++
++// ------------------------------------------------------------------------------------------------------------------
++// Batched write-back
++
++// The inverse of promote_run: native 8-tile run `block` of a projection (native bytes `s`) to its places in the packed
++// layout at `d`. A packed dword x of a tile holds native dword (x % 8) * bits + x / 8 at the integer rates; packed
++// halfword h holds native halfword ((h % 8) * q + h / 8) ^ 1 at the fractional ones
++__device__ inline void writeback_run
++(
++    const uint8_t* __restrict__ s,
++    uint8_t* __restrict__ d,
++    const int block,
++    const int tiles_k,
++    const int tiles_n,
++    const int tile_b,
++    const int group,
++    const int planar
++)
++{
++    const int runs = tiles_n / 8;
++    const int kt = block / runs;
++    const int r = block % runs;
++    const size_t run_off = ((size_t) kt * tiles_n + (size_t) r * 8) * tile_b;
++    const uint32_t* sr = reinterpret_cast<const uint32_t*>(s + run_off);
++    const int subs = group ? 8 / group : 1;
++    const size_t sub_b = (size_t) (group ? group : 8) * tile_b;
++    const int wd = tile_b / 4;
++    const int q = tile_b / 16;
++    const int bits = tile_b / 32;
++    for (int sb = 0; sb < subs; ++sb)
++    {
++        const size_t dst_off = group ? ((size_t) (r * subs + sb) * tiles_k + kt) * sub_b : run_off;
++        uint32_t* dd = reinterpret_cast<uint32_t*>(d + dst_off);
++        const uint32_t* ss = sr + (size_t) sb * (sub_b / 4);
++        for (int i = threadIdx.x; i < (int) (sub_b / 4); i += NUM_THREADS)
++        {
++            if (!planar) { dd[i] = ss[i]; continue; }
++            const int x = i % wd;
++            const int tile0 = i - x;
++            if (tile_b % 32)
++            {
++                const int pl = 2 * x, ph = 2 * x + 1;
++                const int hl = ((pl % 8) * q + pl / 8) ^ 1;
++                const int hh = ((ph % 8) * q + ph / 8) ^ 1;
++                const uint32_t a = ss[tile0 + (hl >> 1)];
++                const uint32_t b = ss[tile0 + (hh >> 1)];
++                dd[i] = __byte_perm(a, b, ((hl & 1) ? 0x0032 : 0x0010) | ((hh & 1) ? 0x7600 : 0x5400));
++            }
++            else dd[i] = ss[tile0 + (x % 8) * bits + x / 8];
++        }
++    }
++}
++
++__global__ __launch_bounds__(NUM_THREADS)
++void moe_writeback_kernel
++(
++    uint8_t* __restrict__ staging,
++    const int64_t* __restrict__ ptrs,
++    const MoePromoteLayout lay
++)
++{
++    const int block = blockIdx.x;
++    const int parts = lay.num_projs + lay.num_aux;
++    int part = 0;
++    while (part + 1 < parts && block >= lay.first_block[part + 1]) part++;
++    const int b = block - lay.first_block[part];
++    const int64_t* row = ptrs + (size_t) blockIdx.y * (lay.stride_ptrs + lay.num_aux);
++    uint8_t* d = staging + (size_t) blockIdx.y * lay.expert_stride_b;
++    const uint8_t* s = reinterpret_cast<const uint8_t*>(row[part]);
++    if (part < lay.num_projs)
++    {
++        const auto& p = lay.proj[part];
++        writeback_run(s, d + p.off_b, b, p.tiles_k, p.tiles_n, p.tile_b, p.group, p.planar);
++        return;
++    }
++    const auto& a = lay.aux[part - lay.num_projs];
++    uint8_t* m = reinterpret_cast<uint8_t*>(row[lay.stride_ptrs + part - lay.num_projs]);
++    const int off = b * PROMOTE_AUX_B + threadIdx.x * 4;
++    if (off + 4 <= a.bytes)
++    {
++        const uint32_t v = *reinterpret_cast<const uint32_t*>(s + off);
++        *reinterpret_cast<uint32_t*>(d + a.off_b + off) = v;
++        if (m) *reinterpret_cast<uint32_t*>(m + off) = v;
++    }
++    else if (off + 2 <= a.bytes)
++    {
++        const uint16_t v = *reinterpret_cast<const uint16_t*>(s + off);
++        *reinterpret_cast<uint16_t*>(d + a.off_b + off) = v;
++        if (m) *reinterpret_cast<uint16_t*>(m + off) = v;
++    }
++}
++
++void moe_writeback_issue
++(
++    void* stream_, const MoePromoteLayout& lay, int n, const int64_t* src_ptrs, const int64_t* mirror_ptrs, const uintptr_t* dst_ptrs,
++    uint8_t* staging, int64_t* table, int64_t* table_dev
++)
++{
++    if (n <= 0) return;
++    cudaStream_t stream = (cudaStream_t) stream_;
++    const size_t eb = lay.expert_stride_b;
++    const int row = lay.stride_ptrs + lay.num_aux;
++    for (int i = 0; i < n; ++i)
++    {
++        memcpy(table + (size_t) i * row, src_ptrs + (size_t) i * lay.stride_ptrs, lay.stride_ptrs * sizeof(int64_t));
++        memcpy(table + (size_t) i * row + lay.stride_ptrs, mirror_ptrs + (size_t) i * lay.num_aux, lay.num_aux * sizeof(int64_t));
++    }
++    cuda_check(cudaMemcpyAsync(table_dev, table, (size_t) n * row * sizeof(int64_t), cudaMemcpyHostToDevice, stream));
++    moe_writeback_kernel<<<dim3((unsigned) lay.blocks, (unsigned) n), NUM_THREADS, 0, stream>>>(staging, table_dev, lay);
++    cuda_check(cudaPeekAtLastError());
++    for (int i = 0; i < n; )
++    {
++        int run = 1;
++        while (i + run < n && dst_ptrs[i + run] == dst_ptrs[i] + (uintptr_t) run * eb) run++;
++        cuda_check(cudaMemcpyAsync(reinterpret_cast<void*>(dst_ptrs[i]), staging + i * eb, run * eb, cudaMemcpyDeviceToHost, stream));
++        i += run;
++    }
++}
+diff --git a/exllamav3/exllamav3_ext/moe_unswizzle.cuh b/exllamav3/exllamav3_ext/moe_unswizzle.cuh
+index edec8ad3..81859fbe 100644
+--- a/exllamav3/exllamav3_ext/moe_unswizzle.cuh
++++ b/exllamav3/exllamav3_ext/moe_unswizzle.cuh
+@@ -1,6 +1,8 @@
+ #pragma once
+ 
+ #include <ATen/Tensor.h>
++#include <cstdint>
++#include <vector>
+ 
+ void moe_unswizzle_trellis
+ (
+@@ -16,3 +18,44 @@ void moe_unswizzle_trellis
+                                   // 0: plain copy (e.g. never-swizzled projections)
+     int64_t planar = 0            // 1: invert planar dword/halfword order (exl3_moe_cpu_planar_layout)
+ );
++
++// Batched promotion of experts out of the page-locked CPU arena into GPU expert slots: one DMA per expert (adjacent ones
++// merged) into a staging buffer, then one kernel that restores every trellis to native order and copies the small
++// vectors straight into the slots' own tensors.
++#define PROMOTE_MAX_PROJS 3
++#define PROMOTE_MAX_AUX 9
++
++// An expert is one contiguous arena block: its projections' packed trellises back to back, then suh / svh / bias
++struct MoePromoteLayout
++{
++    int num_projs;
++    int num_aux;
++    int stride_ptrs;                            // destination pointers per expert: projections, then vectors
++    int blocks;                                 // workgroups per expert
++    size_t expert_stride_b;                     // block size, and expert to expert in the staging buffer
++    int first_block[PROMOTE_MAX_PROJS + PROMOTE_MAX_AUX + 1];
++    struct { size_t off_b; int tiles_k, tiles_n, tile_b, group, planar; } proj[PROMOTE_MAX_PROJS];
++    struct { size_t off_b; int bytes; } aux[PROMOTE_MAX_AUX];
++};
++
++// `projs` holds 6 values per projection: byte offset, tiles_k, tiles_n, tile bytes, packed tile group (0/2/8), planar
++// flag. `auxs` holds 2 per vector: byte offset, bytes
++MoePromoteLayout moe_promote_layout(int64_t expert_b, const std::vector<int64_t>& projs, const std::vector<int64_t>& auxs);
++
++// Queue one batch on `stream` (a cudaStream_t). `table` is page-locked host memory for n * lay.stride_ptrs device
++// pointers that must stay untouched until the batch has run, `table_dev` its device copy
++void moe_promote_issue
++(
++    void* stream, const MoePromoteLayout& lay, int n, const uintptr_t* src_ptrs, const int64_t* dst_ptrs,
++    uint8_t* staging, int64_t* table, int64_t* table_dev
++);
++
++// The way back: n experts out of their GPU slots into page-locked arena blocks. One kernel packs them into the staging
++// buffer, one DMA per run of neighbouring blocks follows. src_ptrs: lay.stride_ptrs device pointers per expert, as above.
++// mirror_ptrs: lay.num_aux per expert, device tensors that take a copy of each vector as well (0: none). dst_ptrs: the
++// blocks. `table` and `table_dev` hold n * (lay.stride_ptrs + lay.num_aux) int64
++void moe_writeback_issue
++(
++    void* stream, const MoePromoteLayout& lay, int n, const int64_t* src_ptrs, const int64_t* mirror_ptrs, const uintptr_t* dst_ptrs,
++    uint8_t* staging, int64_t* table, int64_t* table_dev
++);
+diff --git a/exllamav3/generator/generator.py b/exllamav3/generator/generator.py
+index 8c618c44..2c6f47a7 100644
+--- a/exllamav3/generator/generator.py
++++ b/exllamav3/generator/generator.py
+@@ -20,6 +20,7 @@ from .draft_confidence import DraftConfidenceCalibrator
+ from ..model.moe_cpu_host import set_moe_cpu_hot
+ from ..model.moe_cpu_affinity import sync_host_torch_threads
+ from ..modules.block_sparse_mlp_cpu import promote_tick
++from ..modules import moe_expert_cache as expert_cache
+ from .job import Job
+ from .pagetable import prev_ids
+ from .filter import Filter
+@@ -2100,9 +2101,13 @@ class Generator:
+         if handoff_hot:
+             set_moe_cpu_hot(config, text = False, draft = False)
+         promote_tick(config.infer_params)
++        if expert_cache.ENABLED:
++            expert_cache.cache_pass_queued(config.infer_params)
+         if getattr(self, "recurrent_cache", None) is not None:
+             self.recurrent_cache.finish_copies()
+         torch.cuda.current_stream(device).synchronize()
++        if expert_cache.ENABLED:
++            expert_cache.cache_pass_done(config.infer_params)
+         if hosts:
+             for h in hosts.values():
+                 if hasattr(h, "check_healthy"):
+diff --git a/exllamav3/model/moe_cpu_host.py b/exllamav3/model/moe_cpu_host.py
+index eb6ebb6b..f017b8d5 100644
+--- a/exllamav3/model/moe_cpu_host.py
++++ b/exllamav3/model/moe_cpu_host.py
+@@ -807,6 +807,10 @@ def _moe_cpu_child_main(conn, model_dir, threads, stage_threads, pinned = False,
+         cpu = torch.device("cpu")
+         # Pinned mode: memfd-backed chunks, published to the parent as they are created
+         arena = _HugeArena(shared = pinned, huge = huge, conn = conn if pinned else None)
++        if pinned and not huge and os.environ.get("EXL3_MOE_EXPERT_CACHE", "0") != "0":
++            # Shared chunks take their memory up front, used or not. The expert cache page-locks arenas that leave the
++            # machine little else: less than one small chunk stays empty instead of most of a GiB
++            arena.CHUNK_BYTES = 256 << 20
+ 
+         def fetch(keys):
+             out = []
+@@ -842,7 +846,9 @@ def _moe_cpu_child_main(conn, model_dir, threads, stage_threads, pinned = False,
+                 projs = ([g[e]] if g else []) + [u[e], d[e]]
+                 total = sum(nbytes(t[0]) for t in projs)
+                 assert all(nbytes(t[0]) % 64 == 0 for t in projs), "trellis size not 64-byte aligned"
+-                blocks.append(arena.reserve(total))
++                # In one chunk with its vectors: moving experts takes them for one block
++                small = sum((nbytes(a) + 63) & ~63 for t in projs for a in (t[1], t[2], t[3]) if a is not None)
++                blocks.append(arena.reserve(total + small))
+                 trellis = [rehome_trellis(t[0]) for t in projs]
+                 # The aux tensors' (chunk, offset, bytes) go to the parent with the block: a demotion
+                 # (promote-on-miss) writes an expert's suh/svh/bias into the arena from the GPU
+@@ -1154,11 +1160,13 @@ class MoeCpuHost:
+         self.wslot_prev_seq = [0] * MOE_MAX_WSLOTS
+         self.aux = {}
+         self._dev_bufs = {}      # per device: persistent streamed-prefill buffers (see _device_buffers)
++        self.placement_epoch = 0 # counts changes to which expert a worker slot holds
+         # Pinned arena (config.infer_params.moe_cpu_pinned_arena, EXL3_MOE_PINNED_ARENA its
+         # default): parent-side mappings of the worker's memfd chunks (mmap, int16 view) indexed
+         # like the worker's chunk list, and per layer the per-expert (chunk, byte offset) of its
+         # contiguous [gate | up | down] trellis block
+-        self.pinned = bool(getattr(config.infer_params, "moe_cpu_pinned_arena", TUNING.pinned_arena))
++        from ..modules.moe_expert_cache import cache_wanted
++        self.pinned = bool(getattr(config.infer_params, "moe_cpu_pinned_arena", TUNING.pinned_arena)) or cache_wanted(config.infer_params)
+         self.arena_maps = []
+         self.arena_views = []
+         # Chunks are registered in order; the first one the driver refuses for lack of page-locked
+@@ -2260,6 +2268,7 @@ class MoeCpuHost:
+                     t.copy_(lst[cpu_local], non_blocking = True)
+             ev = torch.cuda.Event()
+             ev.record(stream)
++            self.placement_epoch += 1
+         return ev
+ 
+ 
+@@ -2318,6 +2327,7 @@ class MoeCpuHost:
+         caller must have quiesced (full stream sync => job ring drained, worker idle) before
+         calling; blocks until the child acks the in-place arena copy."""
+         self._send_queue.put(("install", layer_idx, local_idx, keys))
++        self.placement_epoch += 1
+         msg = self.conn.recv()
+         if msg[0] != "ok":
+             raise RuntimeError(f"CPU MoE worker expert install failed: {msg[1] if len(msg) > 1 else msg}")
+@@ -2448,6 +2458,12 @@ class MoeCpuHost:
+         st["wslot_used"][ws] = True
+         return ws
+ 
++    def arena_direct(self, layer_idx):
++        """Whether every worker expert of the layer lies in page-locked arena chunks mapped here"""
++        if not self.pinned or layer_idx >= len(self.layer_blocks) or self.layer_blocks[layer_idx] is None:
++            return False
++        return self.arena_registered is None or all(b[0] < self.arena_registered for b in self.layer_blocks[layer_idx])
++
+     def submit_prefill(self, layer_idx, y, selected_experts, routing_weights, precomputed_counts = None):
+         """
+         Split the routed-expert workload by per-expert token count (synchronous single-call wrapper).
+@@ -2938,6 +2954,10 @@ class MoeCpuHost:
+ 
+     def shutdown(self):
+         import threading
++        # 0. The expert cache's thread first: it queues copies between the arena and the slots on its own. What passes
++        #    still read of the cache stays with it until the streams are drained
++        from ..modules import moe_expert_cache
++        cache = moe_expert_cache.cache_stop(getattr(getattr(self, "config", None), "infer_params", None), self)
+         # 1. Keep the watchdog alive throughout GPU stream drainage so any queued
+         #    non-monotonic memop write that lowers a flag mid-drain is re-raised above
+         #    following memop waits. If abort is already latched or the worker died,
+@@ -2950,6 +2970,7 @@ class MoeCpuHost:
+                 self.poison(getattr(self, "_poison_reason", None) or "shutdown after abort")
+             drained = bool(self._drain_gpu_streams())
+             if not drained:
++                moe_expert_cache.cache_keep(cache)
+                 # GPU completion could not be confirmed: keep host poisoned and keep
+                 # watchdog alive so queued memop waits cannot strand, and do not
+                 # unregister/close GPU-visible host-mapped shared memory.
+diff --git a/exllamav3/modules/block_sparse_mlp_cpu.py b/exllamav3/modules/block_sparse_mlp_cpu.py
+index 7eb3811a..d6efec93 100644
+--- a/exllamav3/modules/block_sparse_mlp_cpu.py
++++ b/exllamav3/modules/block_sparse_mlp_cpu.py
+@@ -2,6 +2,7 @@ from __future__ import annotations
+ import os
+ import torch
+ from ..ext import exllamav3_ext as ext
++from . import moe_expert_cache as expert_cache
+ 
+ # Kernel-fused issue/collect for decode-size split jobs (EXL3_MOE_SPLIT_FUSED=0 restores the
+ # cudaMemcpyAsync path for A/B testing)
+@@ -156,7 +157,7 @@ def save_expert_stats(infer_params):
+     counts themselves are decayed, so the threshold is in decode steps, not hits"""
+     import json, tempfile
+     reg = getattr(infer_params, "moe_cpu_swap_modules", None)
+-    if not reg or reg[0]._split_step_count < _STATS_MIN_STEPS:
++    if not reg or reg[0]._split_step_count < _STATS_MIN_STEPS or expert_cache.cache_owns(reg):
+         return
+     config = reg[0].config
+     # The profiles are per expert count, which a draft component sharing the config needn't share
+@@ -623,6 +624,8 @@ def plan_heterogeneous_cpu_split(config, modules):
+     spares_cfg = max(0, int(os.environ.get("EXL3_MOE_CPU_PROMOTE", 4))) if (
+         dynamic and getattr(ip, "moe_cpu_pinned_arena", False)
+     ) else 0
++    if expert_cache.cache_wanted(ip):
++        spares_cfg = expert_cache.SPARES
+     floor_env = max(0, int(os.environ.get("EXL3_MOE_SPLIT_MIN_GPU", 0)))
+ 
+     items = []  # (module, E, eff_split, bpe, sorted_expected_hits_per_tok, min_gpu)
+@@ -740,6 +743,7 @@ class BlockSparseMLP_CPU:
+ 
+     def _cpu_init_state(self):
+         self._split_spares = 0
++        self._split_cached = False     # the GPU slots follow the text, see moe_expert_cache
+         self._split_pending = None
+         self._split_submit_rows = 0
+         self.cpu_offload = False
+@@ -805,6 +809,7 @@ class BlockSparseMLP_CPU:
+                 self._cpu_skip_warn("split", reason)
+             elif self.load_cpu_split(device, split_k, **kwargs):
+                 ip.moe_cpu_split_assigned = getattr(ip, "moe_cpu_split_assigned", 0) + 1
++                self._split_assigned = True
+ 
+     def cpu_post_load(self):
+         """After the module's tensors load on a CUDA device: apply the split placement
+@@ -845,7 +850,7 @@ class BlockSparseMLP_CPU:
+             self._split_selcpu_t = None
+             self._swap_tick_count = 0      # steps since the last placement sweep (the sweep zeroes it)
+             self._split_step_count = 0     # steps since load: the profile save gates on this one
+-            if spares:
++            if spares and not getattr(self, "_split_cached", False):
+                 self._split_mp = mp
+                 self._split_free_gpu = list(range(first - spares, first))
+                 self._split_free_cpu = []
+@@ -854,10 +859,14 @@ class BlockSparseMLP_CPU:
+                 self._split_promo_n = 0
+                 self._split_demo_n = 0
+             register_split_module(self.config.infer_params, self)
++            if getattr(self, "_split_cached", False):
++                self.config.infer_params.moe_cpu_expert_cache_closed = False
+ 
+     def cpu_unload(self):
+         if self.cpu_split_first is not None:
+             host = getattr(self, "cpu_host", None)
++            if getattr(self, "_split_cached", False):
++                expert_cache.cache_close(self.config.infer_params)
+             if host is not None:
+                 # The generator waits on the compute stream only: a pass's transfers can still be running
+                 host.promo_drain()
+@@ -867,6 +876,10 @@ class BlockSparseMLP_CPU:
+             self._split_saved = None
+             self.cpu_split_first = None
+             self._split_prefill_gpu_counts = None
++            if getattr(self, "_split_assigned", False):
++                # A reload of the same config counts its split layers anew
++                self._split_assigned = False
++                self.config.infer_params.moe_cpu_split_assigned = max(0, getattr(self.config.infer_params, "moe_cpu_split_assigned", 0) - 1)
+             if self._split_map is not None:
+                 reg = getattr(self.config.infer_params, "moe_cpu_swap_modules", None)
+                 if reg is not None and self in reg:
+@@ -1245,7 +1258,8 @@ class BlockSparseMLP_CPU:
+         # both experts from the checkpoint: the promoted one into the GPU slot tensors in
+         # place (all baked pointers stay valid), the demoted one into the worker's arena
+         # via the install message (the child re-reads it from its own checkpoint handle)
+-        self._split_dynamic = os.environ.get("EXL3_MOE_CPU_SWAP", "1") != "0" \
++        self._split_cached = expert_cache.cache_layer(self.config.infer_params, self)
++        self._split_dynamic = (os.environ.get("EXL3_MOE_CPU_SWAP", "1") != "0" or self._split_cached) \
+             and not self.tid2eid_key
+         # Promote-on-miss (EXL3_MOE_CPU_PROMOTE = spare slots per layer, default 4, 0 off): with
+         # the pinned arena the parent moves experts between the GPU slots and the worker's arena
+@@ -1258,6 +1272,8 @@ class BlockSparseMLP_CPU:
+         spares = 0
+         if self._split_dynamic and getattr(self.config.infer_params, "moe_cpu_pinned_arena", False):
+             spares = max(0, int(os.environ.get("EXL3_MOE_CPU_PROMOTE", 4)))
++        if self._split_cached:
++            spares = expert_cache.SPARES
+         spares = min(spares, max(0, first - 1))
+         self._split_spares = spares
+         wfirst = first - spares
+@@ -1366,8 +1382,11 @@ class BlockSparseMLP_CPU:
+         if not is_prefill:
+             self._swap_tick_count += 1
+             self._split_step_count += 1
+-            if self._split_step_count % _STATS_SAVE_INTERVAL == 0:
++            if self._split_step_count % _STATS_SAVE_INTERVAL == 0 and not expert_cache.cache_owns(reg):
+                 save_expert_stats(ip)
++        if expert_cache.cache_owns(reg):
++            expert_cache.cache_begin_pass(ip, is_prefill)
++            return
+         if self._split_spares:
+             # Promote-on-miss replaces the sweep: the landed transfers take effect ahead of this pass's translates,
+             # and the pass is decided once its launches are queued (promote_tick)
+diff --git a/exllamav3/modules/moe_expert_cache.py b/exllamav3/modules/moe_expert_cache.py
+new file mode 100644
+index 00000000..8aa3bb41
+--- /dev/null
++++ b/exllamav3/modules/moe_expert_cache.py
+@@ -0,0 +1,349 @@
++from __future__ import annotations
++import os
++import threading
++import torch
++from ..ext import exllamav3_ext as ext
++
++"""
++Expert cache for the CPU/GPU expert split: the GPU slots of a split layer follow the text.
++
++Which experts a text uses is a property of the text far more than of the model. A placement from a saved profile serves
++well under half of the picks at 144 of 512 slots, the 144 a text keeps coming back to nearly nine in ten. So after every
++decode pass the experts are scored by how recently they were used, and the best outsiders trade places with the worst
++residents. Host memory holds every expert only once: what leaves the GPU is written back to the worker's arena.
++ext.MoeExpertCache (moe_expert_cache.cu) decides and copies on a thread and streams of its own, behind the pass; no pass
++waits for a move or sees a slot being written. Wiring, in the order of a round:
++
++    cache_begin_pass    ahead of a pass: switch the map for the batch that has arrived
++    cache_pass_queued   the decode pass is queued: queue the snapshot of its routing counts behind it
++    cache_pass_done     the pass has been waited for: decide, start the next batch
++
++One user at a time: the copies' order rests on the passes' order. A pass on another stream takes over after everything
++queued so far is through; one from another thread ends the moves for good (_State.enter).
++
++Off by default (EXL3_MOE_EXPERT_CACHE=1). It needs the worker's arena page-locked, which it asks for itself, and works on
++one GPU. The saved expert profile is where the placement starts from; it is not written in this mode.
++"""
++
++ENABLED = os.environ.get("EXL3_MOE_EXPERT_CACHE", "0") != "0" and os.name != "nt"
++
++def _setting(name, default):
++    """A variable of the cache's own: not looked at while the cache is off"""
++    return type(default)(os.environ.get("EXL3_MOE_EXPERT_CACHE_" + name, default)) if ENABLED else default
++
++
++# Spare places per layer: GPU slots kept free for newcomers and worker slots for those who leave
++SPARES = max(2, _setting("SPARES", 4))
++BUDGET = max(0, _setting("BUDGET", 30))         # newcomers per pass, all layers
++DECAY = _setting("DECAY", 0.98)                 # of the scores, per pass; a pass that uses an expert adds 1
++RATIO = _setting("RATIO", 1.5)                  # a newcomer must beat ratio * score + margin
++MARGIN = _setting("MARGIN", 0.5)
++STAGING_EXPERTS = max(1, _setting("STAGING", 8))        # per direction
++PRIORITY = _setting("PRIORITY", 1)              # of the copies' streams, 1 is below the default
++DEBUG = bool(os.environ.get("EXL3_MOE_CPU_SWAP_DEBUG"))
++_UPDATE_PAIRS = 512
++
++
++def cache_wanted(infer_params) -> bool:
++    """Whether the split being loaded is to run as a cache (the text model's only: a draft component keeps its placement)"""
++    return ENABLED and getattr(infer_params, "moe_cpu_component", "text") == "text"
++
++
++def cache_layer(infer_params, module) -> bool:
++    """While a layer is being split: whether its slots are to follow the text. All split layers of the model or none do: one
++    that cannot puts the cache off until the next load"""
++    ip, m = infer_params, module
++    if not cache_wanted(ip):
++        return False
++    if m.tid2eid_key or not cache_fits(m.config.stc, ([m.gates] if m.gated else []) + [m.ups, m.downs]):
++        cache_off(ip, f"the experts of {m.key} are not all of one kind")
++        return False
++    return True
++
++
++def cache_off(ip, reason: str):
++    """No cache for the loaded model: the placement stays as loaded, and nothing else moves experts either"""
++    if not getattr(ip, "moe_cpu_expert_cache_off", None):
++        ip.moe_cpu_expert_cache_off = reason
++        print(f" -- Expert cache off, placement as loaded: {reason}", flush = True)
++
++
++def cache_owns(modules) -> bool:
++    """Whether these split layers were set up for the cache, running or not: no promotions and no sweeps then"""
++    return ENABLED and any(getattr(m, "_split_cached", False) for m in modules)
++
++
++def cache_fits(stc, lists) -> bool:
++    """Whether any expert of the layer fits any slot, on the card and in the arena alike: each projection has one shape, one
++    bitrate and one codebook throughout. `lists`: the Linears per projection, by expert"""
++    for linears in lists:
++        kinds = set()
++        for l in linears:
++            info = stc.list_tensors(l.key).get(l.key + ".trellis")
++            books = tuple(l.key + "." + k in stc.tensor_file_map for k in ("mul1", "mcg", "bias"))
++            kinds.add((tuple(info["shape"]) if info else None, books))
++        if len(kinds) != 1 or None in next(iter(kinds)):
++            return False
++    return True
++
++
++def _helper_cpus() -> list:
++    """Logical CPUs for the thread: not the ones the host is confined to beside the worker's pool (it would share a core
++    with the thread that launches the drafter), but the pool's, which idles meanwhile"""
++    from ..model import moe_cpu_host as h
++    if h._HOST_ORIG_CPUS is None or not hasattr(os, "sched_getaffinity"):
++        return []
++    return sorted(set(h._HOST_ORIG_CPUS) - os.sched_getaffinity(0))
++
++
++def _layout(host, m):
++    """((block bytes, projections, vectors), [(name, attribute) per vector]) of the layer's experts in the arena, see
++    MoePromoteLayout. Raises ValueError where an expert is not one block of one shape throughout the layer"""
++    li = m.cpu_layer_idx
++    spec, blocks, auxloc = host.specs[li], host.layer_blocks[li], host.layer_auxloc[li]
++    packed, _ = host._stream_layout(spec)
++    lists = {"g": m.gates, "u": m.ups, "d": m.downs}
++    names, projs, off = [], [], 0
++    for pi, nm in enumerate(("g", "u", "d")):
++        if not spec["proj_dims"].get(nm):
++            continue
++        names.append(nm)
++        k, n, K = spec["proj_dims"][nm]
++        projs += [off, k // 16, n // 16, int(32 * K), int(packed[pi][0]), int(packed[pi][1])]
++        off += spec["proj_bytes"][pi]
++    if off != spec["expert_bytes"]:
++        raise ValueError("projections of different sizes")
++    _, off0 = blocks[0]
++    auxs, attrs, end = [], [], off
++    for pi, nm in enumerate(names):
++        for j, attr in enumerate(("suh", "svh", "bias")):
++            loc = auxloc[0][pi][j]
++            if getattr(lists[nm][0].inner, attr, None) is None:
++                continue
++            if loc is None or attr == "bias":
++                raise ValueError("experts with biases")
++            auxs += [loc[1] - off0, loc[2]]
++            attrs.append((pi, j, nm, attr))
++            end = max(end, loc[1] - off0 + loc[2])
++    for (c, o), locs in zip(blocks, auxloc):
++        if [x for pi, j, _, _ in attrs for x in (locs[pi][j][1] - o, locs[pi][j][2])] != auxs or any(locs[pi][j][0] != c for pi, j, _, _ in attrs):
++            raise ValueError("experts of different layouts")
++    return ((end + 63) & ~63, projs, auxs), attrs
++
++
++def _pointers(m, layout, attrs) -> tuple:
++    """Device pointers of the GPU slots, and of the vectors' device copies per worker slot (what the streamed prefill
++    computes the worker's experts with)"""
++    _, projs, auxs = layout
++    lists = {"g": m.gates, "u": m.ups, "d": m.downs}
++    names = [nm for nm in ("g", "u", "d") if nm != "g" or m.gated]
++    slots, mirrors = [], []
++    for g in range(m.cpu_split_first):
++        for j, nm in enumerate(names):
++            t = lists[nm][g].inner.trellis
++            if not t.is_contiguous() or t.numel() * t.element_size() != projs[6 * j + 1] * projs[6 * j + 2] * projs[6 * j + 3]:
++                raise ValueError("experts of different shapes")
++            slots.append(t.data_ptr())
++        for j, (_, _, nm, attr) in enumerate(attrs):
++            t = getattr(lists[nm][g].inner, attr)
++            if not t.is_contiguous() or t.numel() * t.element_size() != auxs[2 * j + 1]:
++                raise ValueError("vectors not in the arena's precision")
++            slots.append(t.data_ptr())
++    aux = m.cpu_host.aux[m.cpu_layer_idx] if m.cpu_layer_idx in m.cpu_host.aux else {}
++    for c in range(len(m.cpu_host.layer_blocks[m.cpu_layer_idx])):
++        for j, (_, _, nm, attr) in enumerate(attrs):
++            t = (aux.get(f"{attr}_{nm}") or {c: None})[c]
++            if t is not None and (not t.is_cuda or not t.is_contiguous() or t.numel() * t.element_size() != auxs[2 * j + 1]):
++                raise ValueError("vector copies not in the arena's precision")
++            mirrors.append(t.data_ptr() if t is not None else 0)
++    return slots, mirrors
++
++
++class _State:
++
++    def __init__(self, modules):
++        self.modules = modules
++        self.host = host = modules[0].cpu_host
++        self.dev = dev = torch.device(modules[0].device)
++        self.failed = self.snapped = self.frozen = self.sure = False
++        self.steps = 0
++        self.lock = threading.Lock()        # keeps a second thread out until it has been turned away, no more
++        self.user = self.caller()
++        from .moe_batch_recon import RECON_FOLDED
++        if not RECON_FOLDED:
++            raise ValueError("EXL3_MOE_RECON_FOLDED=0 keeps copies of the slots' vectors")
++        if len({torch.device(m.device).index or 0 for m in modules}) != 1 or len({m.num_experts for m in modules}) != 1:
++            raise ValueError("layers on several GPUs, or of different sizes")
++        if not all(host.arena_direct(m.cpu_layer_idx) for m in modules):
++            raise ValueError("the driver would not page-lock the arena")
++        kinds, layout_of, blocks, slot_ptrs, mirror_ptrs, on_gpu, on_cpu = {}, [], [], [], [], [], []
++        for m in modules:
++            lay, attrs = _layout(host, m)
++            layout_of.append(kinds.setdefault((lay[0], tuple(lay[1]), tuple(lay[2])), len(kinds)))
++            blocks.append([host.arena_views[c].data_ptr() + o for c, o in host.layer_blocks[m.cpu_layer_idx]])
++            s, r = _pointers(m, lay, attrs)
++            slot_ptrs.append(s)
++            mirror_ptrs.append(r)
++            # As loaded: the worker has the experts of the spare slots too, whose GPU copies nobody is mapped to
++            n = m.cpu_split_first - m._split_spares
++            on_gpu.append(list(range(n)) + [-1] * m._split_spares)
++            on_cpu.append(list(range(n, m.num_experts)))
++        size = STAGING_EXPERTS * max(b for b, _, _ in kinds)
++        nt = 2 * max(2 * BUDGET, STAGING_EXPERTS) * max(len(p) // 6 + len(a) for _, p, a in kinds)
++        n, e = len(modules), modules[0].num_experts
++        self.maps = torch.stack([m._split_map for m in modules])
++        self.counts = torch.zeros((n, e), dtype = torch.float, device = dev)
++        self.snap = torch.zeros((n, e), dtype = torch.float).pin_memory()
++        self.native = ext.MoeExpertCache(
++            device = dev.index or 0, num_experts = e, holds_gpu = on_gpu, holds_cpu = on_cpu, blocks = blocks, slot_ptrs = slot_ptrs,
++            mirror_ptrs = mirror_ptrs, layout_of = layout_of, layouts = list(kinds),
++            staging_up = torch.empty(size, dtype = torch.uint8, device = dev), staging_down = torch.empty(size, dtype = torch.uint8, device = dev),
++            table = torch.empty(nt, dtype = torch.long).pin_memory(), table_dev = torch.empty(nt, dtype = torch.long, device = dev),
++            updates = torch.empty(8 * 2 * _UPDATE_PAIRS, dtype = torch.long).pin_memory(), priority = PRIORITY,
++        )
++        self.native.set_policy(BUDGET, DECAY, RATIO, MARGIN, (modules[0]._split_spares + 1) // 2)
++        # Router order is hot to cold in the saved profile: until the text has spoken, the coldest leave first
++        self.native.set_scores((1e-3 * torch.arange(e, 0, -1, dtype = torch.float) / e).repeat(n, 1))
++        cpus = _helper_cpus()
++        if cpus:
++            self.native.set_cpus(cpus)
++        torch.cuda.synchronize(dev)         # whoever has used the model until now, on whatever stream
++        for i, m in enumerate(modules):
++            m._split_map, m._split_hist = self.maps[i], self.counts[i]
++
++    def caller(self) -> tuple:
++        return threading.get_ident(), torch.cuda.current_stream(self.dev).cuda_stream
++
++    def enter(self) -> bool:
++        """The start of a pass. Whoever is not the last pass's thread and stream may overtake passes that still read by the
++        old map: wait for them, and for the batch under way, before anything is given free again. From another thread not
++        even that is enough, since the first one may be in the middle of a pass: no more moves then"""
++        me = self.caller()
++        if self.frozen or me == self.user:
++            return not self.frozen
++        self.native.drain()
++        torch.cuda.synchronize(self.dev)
++        self.snapped = False
++        if me[0] != self.user[0]:
++            self.frozen = True
++            print(" !! Expert cache: a second thread uses the model, the placement stays as it is", flush = True)
++            return False
++        self.user = me
++        self.land(True)
++        return True
++
++    def moved(self):
++        """Worker slots change hands: what the prefill has uploaded ahead of its layer may be stale"""
++        self.host.placement_epoch += 1
++
++    def land(self, wait):
++        with torch.cuda.device(self.dev):
++            if self.native.land(self.maps, wait):
++                self.moved()
++        if not self.failed and self.native.health() != ext.MoeExpertCache.OK:
++            self.failed = True
++            self.settle()
++            print(f" !! Expert cache: a copy failed, the placement stays as it is ({self.native.failure().splitlines()[0]})", flush = True)
++
++
++    def settle(self):
++        """After a failure: where the thread could not wait for its copies, wait for the whole device. Without that nobody may
++        go on, since a prefill reads every worker slot, whatever the map says"""
++        if self.native.health() != ext.MoeExpertCache.UNSURE or self.sure:
++            return
++        try:
++            torch.cuda.synchronize(self.dev)
++        except Exception as e:
++            reason = "expert cache: a failed copy may still be writing, and the device cannot be waited for"
++            self.host.poison(reason)
++            raise RuntimeError(reason) from e
++        self.sure = True
++
++
++# States whose copies could not be waited for, with all the memory they may write to
++_QUARANTINE = []
++
++
++def _state(ip):
++    return getattr(ip, "moe_cpu_expert_cache", None)
++
++
++@torch.inference_mode()
++def cache_begin_pass(ip, prefill: bool):
++    """Ahead of the first split layer of every pass. A prefill pass reads worker slots whether or not the map leads
++    there, so nothing may be on its way into one"""
++    st = _state(ip)
++    if st is not None:
++        with st.lock:
++            if st.enter():
++                st.land(prefill)
++
++
++@torch.inference_mode()
++def cache_pass_queued(ip):
++    st = _state(ip)
++    if st is not None and not st.failed and not st.frozen and st.caller() == st.user:
++        with torch.cuda.device(st.dev):
++            st.snap.copy_(st.counts, non_blocking = True)
++        st.snapped = True
++
++
++@torch.inference_mode()
++def cache_pass_done(ip):
++    """The decode pass cache_pass_queued was called for has been waited for, and with it everything queued before"""
++    st = _state(ip)
++    if st is None:
++        mods = [m for m in getattr(ip, "moe_cpu_swap_modules", None) or () if getattr(m, "_split_cached", False)]
++        # Off for this model, or its layers are being unloaded and this pass's end comes late
++        if not mods or getattr(ip, "moe_cpu_expert_cache_off", None) or getattr(ip, "moe_cpu_expert_cache_closed", False):
++            return
++        try:
++            ip.moe_cpu_expert_cache = _State(mods)
++        except Exception as e:
++            # Nothing of the layers has changed yet, and a request is waiting for this pass's tokens
++            cache_off(ip, str(e).splitlines()[0] if str(e) else type(e).__name__)
++        return
++    with st.lock:
++        if not st.snapped or st.frozen or st.caller() != st.user:
++            return
++        st.snapped = False
++        # A promotion budget of 0 (EXL3_MOE_CPU_PROMOTE_BUDGET) freezes this placement as well
++        if st.native.step(st.snap, os.environ.get("EXL3_MOE_CPU_PROMOTE_BUDGET") != "0"):
++            st.moved()
++            st.steps += 1
++    if DEBUG and st.steps % 128 == 0:
++        s = st.native.stats()
++        print(f" -- expert cache: pass {st.steps}: {100 * s['hit']:.1f}% of picks on the GPU, {s['reads']:.1f} experts read by the CPU a pass, "
++              f"{s['up']:.1f} in and {s['down']:.1f} out (decide {s['decide_us']:.0f} us, copies {s['copy_us']:.0f} us), {100 * s['skipped']:.0f}% of passes skipped", flush = True)
++
++
++def cache_stop(ip, host = None):
++    """Ahead of releasing the slots or the arena (of `host` only, if given): take no more work, stop the thread, wait for the
++    copies it had queued. Returns the state: passes that are queued still read from it, so it has to outlive them"""
++    st = _state(ip)
++    if st is None or host is not None and st.host is not host:
++        return None
++    with st.lock:
++        ip.moe_cpu_expert_cache_closed = True
++        ip.moe_cpu_expert_cache = None
++        st.native.close()
++    if st.native.health() == ext.MoeExpertCache.UNSURE and not st.sure:
++        cache_keep(st)
++    return st
++
++
++def cache_keep(st):
++    """The device could not be waited for: nothing it may still use is ever released"""
++    if st is not None:
++        parts = [l.inner for m in st.modules for ls in (m.gates, m.ups, m.downs) for l in ls]
++        _QUARANTINE.append((st, parts, st.host.arena_maps, dict(st.host.aux)))
++
++
++def cache_close(ip):
++    st = cache_stop(ip)
++    ip.moe_cpu_expert_cache_off, ip.moe_cpu_expert_cache_closed = None, True
++    if st is not None:
++        try:
++            torch.cuda.synchronize(st.dev)
++        except Exception:
++            cache_keep(st)
+diff --git a/tests/moe_cpu/test_expert_cache.py b/tests/moe_cpu/test_expert_cache.py
+new file mode 100644
+index 00000000..72b7347a
+--- /dev/null
++++ b/tests/moe_cpu/test_expert_cache.py
+@@ -0,0 +1,511 @@
++"""
++ext.MoeExpertCache keeps every expert in exactly one place, a GPU slot or a worker slot of the page-locked arena, and moves
++them between passes. Whatever is on its way, the device's map must lead to the right bytes for every expert at every pass:
++native order in a GPU slot, the worker's packed order in the arena, and the vectors' device copies the prefill uses.
++"""
++
++import time
++from types import SimpleNamespace
++
++import pytest
++import torch
++
++from exllamav3.ext import exllamav3_ext as ext
++from exllamav3.model.moe_cpu_host import _copy_repacked
++
++L, E = 3, 24
++M = ext.MoeExpertCache
++
++
++class Rig:
++    def __init__(self, device, K = 2.5, group = 2, planar = 1, slots = (8, 10, 6), spares = 4, budget = 8, staging = 3, gated = False):
++        gen = torch.Generator().manual_seed(int(K * 10) + group)
++        dims = ([(128, 256)] if gated else []) + [(128, 256), (256, 128)]
++        ps = int(16 * K)
++        self.slots, self.shapes = list(slots), [(k // 16, n // 16, ps) for k, n in dims]
++        offs, projs, auxs, o = [], [], [], 0
++        for s in self.shapes:
++            offs.append(o)
++            projs += [o, s[0], s[1], ps * 2, group, planar]
++            o += s[0] * s[1] * ps * 2
++        sizes = [n for d in dims for n in d]
++        aoff = []
++        for n in sizes:
++            aoff.append(o)
++            auxs += [o, n * 2]
++            o = (o + n * 2 + 63) & ~63
++        self.bytes, self.aoff, self.sizes = o, aoff, sizes
++        # The truth: per expert its tensors in native order, and its block in the arena's
++        self.native, self.packed = {}, {}
++        for l in range(L):
++            for e in range(E):
++                b = torch.zeros(o, dtype = torch.uint8)
++                ts = []
++                for s, off in zip(self.shapes, offs):
++                    t = torch.randint(-32768, 32767, s, dtype = torch.int16, generator = gen)
++                    _copy_repacked(b[off : off + t.numel() * 2].view(torch.int16).view(s), t, group, planar)
++                    ts.append(t)
++                for n, off in zip(sizes, aoff):
++                    v = torch.randint(-32768, 32767, (n,), dtype = torch.int16, generator = gen)
++                    b[off : off + n * 2].view(torch.int16).copy_(v)
++                    ts.append(v)
++                self.native[l, e], self.packed[l, e] = ts, b
++        # As a load leaves it: the first experts on the GPU, the others with the worker, the last GPU slots free
++        self.first = [n - spares for n in slots]
++        self.workers = [E - n for n in self.first]
++        self.arena = [torch.zeros((n, o), dtype = torch.uint8).pin_memory() for n in self.workers]
++        self.gpu, self.mirror = [], []
++        for l in range(L):
++            self.gpu.append([[t.to(device) if g < self.first[l] else torch.zeros_like(t).to(device)
++                              for t in self.native[l, min(g, E - 1)]] for g in range(slots[l])])
++            for c in range(self.workers[l]):
++                self.arena[l][c].copy_(self.packed[l, self.first[l] + c])
++            self.mirror.append([[t.to(device) for t in self.native[l, self.first[l] + c][len(dims):]] for c in range(self.workers[l])])
++        rows = 2 * max(2 * budget, staging) * (len(dims) + 2 * len(sizes))
++        self.r = M(
++            device = torch.device(device).index or 0, num_experts = E,
++            holds_gpu = [list(range(f)) + [-1] * (n - f) for f, n in zip(self.first, slots)],
++            holds_cpu = [list(range(f, E)) for f in self.first],
++            blocks = [[a.data_ptr() + c * o for c in range(len(a))] for a in self.arena],
++            slot_ptrs = [[t.data_ptr() for g in layer for t in g] for layer in self.gpu],
++            mirror_ptrs = [[t.data_ptr() for c in layer for t in c] for layer in self.mirror],
++            layout_of = [0] * L, layouts = [(o, projs, auxs)],
++            staging_up = torch.empty(staging * o, dtype = torch.uint8, device = device),
++            staging_down = torch.empty(staging * o, dtype = torch.uint8, device = device),
++            table = torch.empty(rows, dtype = torch.long).pin_memory(), table_dev = torch.empty(rows, dtype = torch.long, device = device),
++            updates = torch.empty(8 * 2 * 128, dtype = torch.long).pin_memory())
++        self.r.set_policy(budget, 0.9, 1.5, 0.5, spares // 2)
++        self.maps = self.r.host_map().to(device)
++        self.snap = torch.zeros((L, E)).pin_memory()
++        self.nd = len(dims)
++
++    def check(self):
++        """What a pass that runs by the device's map would read"""
++        torch.cuda.synchronize()
++        m = self.maps.cpu()
++        for l in range(L):
++            assert len(set(m[l].tolist())) == E                 # one place each, and no two in one
++            for e in range(E):
++                s = int(m[l, e])
++                if s < self.slots[l]:
++                    for got, want in zip(self.gpu[l][s], self.native[l, e]):
++                        assert torch.equal(got.cpu(), want), f"layer {l} expert {e} in GPU slot {s}"
++                else:
++                    c = s - self.slots[l]
++                    assert torch.equal(self.arena[l][c], self.packed[l, e]), f"layer {l} expert {e} in worker slot {c}"
++                    for got, want in zip(self.mirror[l][c], self.native[l, e][self.nd:]):
++                        assert torch.equal(got.cpu(), want), f"layer {l} expert {e}: device copy of a vector"
++        return m
++
++    def on_gpu(self):
++        return (self.maps.cpu() < torch.tensor(self.slots)[:, None])
++
++
++@pytest.mark.parametrize("K,group,planar,gated", [(2.5, 2, 1, False), (3.5, 8, 0, True), (3, 2, 1, False), (1.5, 2, 1, True), (4, 0, 0, False)])
++@torch.inference_mode()
++def test_the_map_always_leads_to_the_right_bytes(device, K, group, planar, gated):
++    rig = Rig(device, K, group, planar, gated = gated)
++    r, rng = rig.r, torch.Generator().manual_seed(1)
++    ups = downs = 0
++    for step in range(120):
++        if step % 30 == 0:                                      # the text changes its subject
++            hot = torch.rand((L, E), generator = rng) < 0.25
++        if step == 60:
++            r.inject_failure(4)                                 # a batch that takes several passes
++        r.land(rig.maps, wait = False)
++        rig.check()                                             # the pass, with the last batch perhaps still under way
++        rig.snap += ((torch.rand((L, E), generator = rng) < 0.7) & hot) * 2.0 + (torch.rand((L, E), generator = rng) < 0.03) * 1.0
++        r.step(rig.snap)
++        if step % 3:
++            r.drain()
++    r.drain()
++    r.land(rig.maps, wait = True)
++    rig.check()
++    s = r.stats()
++    assert s["up"] * s["steps"] > 40 and s["down"] * s["steps"] > 40 and s["skipped"] > 0
++    assert r.health() == M.OK
++    # At rest a layer keeps half its spares free on the GPU, and what the text uses sits there
++    assert (rig.on_gpu().sum(1) >= torch.tensor(rig.first)).all()
++    assert s["hit"] > 0.6
++    r.close()
++
++
++@torch.inference_mode()
++def test_the_text_gets_the_slots(device):
++    rig = Rig(device, slots = (12, 12, 12), budget = 6)
++    r = rig.r
++    use = torch.zeros((L, E), dtype = torch.bool)
++    use[:, [9, 11, 13, 15, 17, 19, 21, 23]] = True              # all but one with the worker at first
++    seen = []
++    for step in range(30):
++        r.land(rig.maps, wait = True)
++        seen.append(int((rig.on_gpu() & use).sum()))
++        rig.snap += use * 1.0
++        assert r.step(rig.snap)
++        assert r.last_moves() <= 6                              # the budget, over all layers
++    assert seen[0] == 0 and seen[-1] == 8 * L and seen == sorted(seen)
++    # It stays that way: nothing moves for an expert that comes up once
++    r.land(rig.maps, wait = True)
++    r.stats()
++    for step in range(10):
++        rig.snap += use * 1.0
++        rig.snap[0, step] += 1.0
++        r.step(rig.snap)
++        r.land(rig.maps, wait = True)
++    assert r.stats()["up"] <= 0.2
++    # A budget of nothing, or a caller that says so, freezes it
++    before = r.host_map()
++    for step in range(5):
++        rig.snap[:, :8] += 5.0
++        r.step(rig.snap, False)
++        r.land(rig.maps, wait = True)
++    assert torch.equal(before, r.host_map())
++    r.close()
++
++
++@torch.inference_mode()
++def test_no_batch_starts_before_the_last_one_is_on_the_map(device):
++    """What a batch frees may still be read by the pass that is out; only a switch and another pass make it free"""
++    rig = Rig(device)
++    r = rig.r
++    rig.snap[:, 12] = 1.0
++    assert r.step(rig.snap) and r.last_moves() == L
++    r.drain()
++    rig.snap[:, 13] = 1.0
++    assert not r.step(rig.snap)                                 # arrived, but nobody has switched the map
++    r.set_policy(8, 0.9, 1.5, 0.5, 2)                           # takes the batch in on the host's side only
++    assert not r.step(rig.snap)
++    rig.check()
++    assert r.land(rig.maps) >= L
++    assert (rig.check()[:, 12] < torch.tensor(rig.slots)).all()
++    assert r.step(rig.snap) and r.last_moves() == L             # nothing was lost: the skipped pass counts now
++    r.close()
++
++
++@pytest.mark.parametrize("kind", [1, 2, 3])
++@torch.inference_mode()
++def test_a_failed_batch_never_reaches_the_map(device, kind):
++    rig = Rig(device)
++    r = rig.r
++    rig.snap[:, 12] = 1.0
++    r.step(rig.snap)
++    r.land(rig.maps, wait = True)
++    before = rig.check()
++    rig.snap[:, 13:16] = 1.0
++    r.inject_failure(kind)
++    assert r.step(rig.snap)
++    r.land(rig.maps, wait = True)
++    assert r.health() == (M.UNSURE if kind == 3 else M.FAILED) and "injected" in r.failure()
++    assert torch.equal(rig.check(), before) and torch.equal(r.host_map(), before)
++    for _ in range(3):
++        rig.snap[:, 16:20] += 9.0
++        assert not r.step(rig.snap)
++        assert r.land(rig.maps, wait = True) == 0
++    assert torch.equal(rig.check(), before)
++    r.close()
++
++
++@torch.inference_mode()
++def test_closing_cuts_a_batch_short(device):
++    rig = Rig(device, staging = 1)
++    r = rig.r
++    before = rig.check()
++    rig.snap[:, 12:20] = 1.0
++    r.inject_failure(4)                                         # 100 ms from one expert to the next
++    assert r.step(rig.snap) and r.last_moves() == 8
++    t0 = time.perf_counter()
++    r.close()
++    assert time.perf_counter() - t0 < 0.5
++    everything = lambda: [t.clone() for l in rig.gpu for g in l for t in g] + [a.clone() for a in rig.arena]
++    then = everything()
++    time.sleep(0.3)
++    torch.cuda.synchronize()
++    assert all(torch.equal(a, b) for a, b in zip(then, everything()))       # nothing is written any more
++    r.land(rig.maps, wait = True)
++    assert torch.equal(rig.check(), before) and not r.step(rig.snap)
++    r.close()
++
++
++@torch.inference_mode()
++def test_a_captured_pass_is_refused_and_changes_nothing(device):
++    """A captured switch is recorded, not made: the device's map would stay behind the host's for good"""
++    rig = Rig(device)
++    r = rig.r
++    rig.snap[:, 12:14] = 1.0
++    assert r.step(rig.snap)
++    r.drain()
++    graph, stream = torch.cuda.CUDAGraph(), torch.cuda.Stream(device = device)
++    torch.cuda.synchronize()
++    with torch.cuda.stream(stream):
++        graph.capture_begin()
++        try:
++            with pytest.raises(RuntimeError, match = "cannot be captured"):
++                r.land(rig.maps, wait = True)
++        finally:
++            graph.capture_end()
++    del graph
++    before = rig.check()
++    assert (before[:, 12] >= torch.tensor(rig.slots)).all()
++    assert r.land(rig.maps, wait = True) >= 2 * L               # the ordinary pass after it makes the switch
++    after = rig.check()
++    assert (after[:, 12:14] < torch.tensor(rig.slots)[:, None]).all() and torch.equal(after, r.host_map())
++    for e in range(14, 24):                                     # and what it freed is used again without harm
++        rig.snap[:, e] += 9.0
++        r.step(rig.snap)
++        r.land(rig.maps, wait = True)
++        assert torch.equal(rig.check(), r.host_map())
++    r.close()
++
++
++def _wired(rig, device):
++    """The Python side over a rig: the state the hooks work with, and a config that has it"""
++    from exllamav3.modules import moe_expert_cache as mc
++    st = object.__new__(mc._State)
++    st.modules, st.host, st.dev, st.native = [], SimpleNamespace(placement_epoch = 0, arena_maps = [], aux = {}), torch.device(device), rig.r
++    st.maps, st.counts, st.snap = rig.maps, rig.snap.to(device), torch.zeros((L, E)).pin_memory()
++    st.failed = st.snapped = st.frozen = st.sure = False
++    st.steps, st.lock = 0, __import__("threading").Lock()
++    st.user = st.caller()
++    return mc, st, SimpleNamespace(moe_cpu_expert_cache = st)
++
++
++def _pass(mc, st, ip, use):
++    """A decode pass of a generator, routing to the experts in `use`"""
++    mc.cache_begin_pass(ip, False)
++    st.counts[:, use] += 1.0
++    mc.cache_pass_queued(ip)
++    torch.cuda.current_stream(st.dev).synchronize()
++    mc.cache_pass_done(ip)
++
++
++@torch.inference_mode()
++def test_a_slow_reader_on_another_stream_keeps_its_slots(device):
++    """A pass still running by the old map on one stream, the next passes on another: what the old map leads to must not be
++    written before the slow one is through"""
++    rig = Rig(device, slots = (8, 8, 8), budget = 6)
++    mc, st, ip = _wired(rig, device)
++    for _ in range(4):
++        _pass(mc, st, ip, [12, 13])
++    slow, m = torch.cuda.Stream(device = device), None
++    big = torch.randn((3000, 3000), device = device)
++    with torch.cuda.stream(slow):
++        mc.cache_begin_pass(ip, False)
++        torch.cuda.synchronize()
++        m = rig.maps.cpu()
++        assert torch.equal(m, rig.r.host_map())
++        for _ in range(120):                                    # some hundred ms ahead of the reads
++            big = big @ big
++            big /= big.abs().max()
++        late = {(l, e): [t.clone() for t in rig.gpu[l][int(m[l, e])]] for l in range(L) for e in range(E) if int(m[l, e]) < rig.slots[l]}
++        event = slow.record_event()
++    waited = not event.query()
++    for k in range(12):                                         # another subject, on the default stream: every slot changes hands
++        _pass(mc, st, ip, [15 + k % 8, 16 + k % 7, 17 + k % 6])
++        rig.r.drain()
++    assert waited and event.query()
++    slow.synchronize()
++    for (l, e), got in late.items():
++        assert all(torch.equal(a.cpu(), b) for a, b in zip(got, rig.native[l, e])), f"layer {l} expert {e} was overwritten under a reader"
++    assert not torch.equal(rig.check(), m) and not st.frozen
++    mc.cache_close(ip)
++
++
++@torch.inference_mode()
++def test_a_second_thread_ends_the_moves(device, capfd):
++    import threading
++    rig = Rig(device)
++    mc, st, ip = _wired(rig, device)
++    for _ in range(3):
++        _pass(mc, st, ip, [12, 13])
++    def _other():
++        with torch.inference_mode():
++            _pass(mc, st, ip, [14, 15])
++    t = threading.Thread(target = _other)
++    t.start()
++    t.join()
++    assert st.frozen and "second thread" in capfd.readouterr().out
++    before = rig.check()
++    for _ in range(5):
++        _pass(mc, st, ip, [16, 17, 18])
++    assert torch.equal(rig.check(), before) and capfd.readouterr().out == ""
++    mc.cache_close(ip)
++
++
++@torch.inference_mode()
++def test_closing_with_a_batch_and_a_pass_under_way(device):
++    rig = Rig(device, staging = 1)
++    mc, st, ip = _wired(rig, device)
++    for _ in range(3):
++        _pass(mc, st, ip, [12, 13])
++    rig.r.inject_failure(4)
++    _pass(mc, st, ip, [14, 15, 16])
++    native, host = st.native, st.host
++    assert mc.cache_stop(ip, SimpleNamespace()) is None and ip.moe_cpu_expert_cache is st         # another worker's shutdown
++    assert mc.cache_stop(ip, host) is st and ip.moe_cpu_expert_cache is None
++    assert not native.step(rig.snap)                            # nothing is taken on after the end
++    native.drain()                                              # and nothing hangs
++    then = [a.clone() for a in rig.arena]
++    time.sleep(0.25)
++    assert all(torch.equal(a, b) for a, b in zip(then, rig.arena))
++    mc.cache_begin_pass(ip, False); mc.cache_pass_queued(ip); mc.cache_close(ip)                # hooks after the end
++    assert not mc._QUARANTINE
++
++
++@torch.inference_mode()
++def test_bad_contents_are_refused(device):
++    rig = Rig(device)
++    kw = dict(device = 0, num_experts = E, blocks = [[1] * n for n in rig.workers], slot_ptrs = [[1] * (6 * n) for n in rig.slots],
++              mirror_ptrs = [[0] * (4 * n) for n in rig.workers], layout_of = [0] * L, layouts = [(rig.bytes, [0, 8, 16, 80, 2, 1, 10240, 16, 8, 80, 2, 1], [])],
++              staging_up = torch.empty(rig.bytes, dtype = torch.uint8, device = device), staging_down = torch.empty(rig.bytes, dtype = torch.uint8, device = device),
++              table = torch.empty(64, dtype = torch.long), table_dev = torch.empty(64, dtype = torch.long, device = device),
++              updates = torch.empty(2048, dtype = torch.long))
++    kw["slot_ptrs"], kw["mirror_ptrs"] = [[1] * (2 * n) for n in rig.slots], [[] for _ in rig.workers]
++    good = dict(holds_gpu = [list(range(f)) + [-1] * (n - f) for f, n in zip(rig.first, rig.slots)], holds_cpu = [list(range(f, E)) for f in rig.first])
++    M(**kw, **good).close()
++    twice = [list(h) for h in good["holds_gpu"]]
++    twice[1][-1] = E - 1
++    with pytest.raises(RuntimeError, match = "bad slot contents"):
++        M(**kw, **{**good, "holds_gpu": twice})
++    gone = [list(h) for h in good["holds_cpu"]]
++    gone[2][3] = -1
++    with pytest.raises(RuntimeError, match = "nowhere"):
++        M(**kw, **{**good, "holds_cpu": gone})
++    rig.r.close()
++
++
++# ---------------------------------------------------------------------------------------------------------------------
++# Wiring
++
++@pytest.mark.nogpu
++def test_off_by_default_and_for_the_text_model_only(monkeypatch):
++    from exllamav3.modules import moe_expert_cache as mc
++    ip = SimpleNamespace(moe_cpu_component = "text")
++    assert not mc.cache_wanted(ip)
++    monkeypatch.setattr(mc, "ENABLED", True)
++    assert mc.cache_wanted(ip) and not mc.cache_wanted(SimpleNamespace(moe_cpu_component = "mtp"))
++
++
++@pytest.mark.nogpu
++def test_the_saved_profile_is_not_written(monkeypatch, tmp_path):
++    from exllamav3.modules import block_sparse_mlp_cpu as bsc
++    monkeypatch.setattr(bsc.expert_cache, "ENABLED", True)
++    monkeypatch.setattr(bsc, "EXPERT_STATS_DIR", str(tmp_path))
++    mod = SimpleNamespace(_split_step_count = 10 ** 6, _split_cached = True)
++    bsc.save_expert_stats(SimpleNamespace(moe_cpu_swap_modules = [mod]))
++    assert list(tmp_path.iterdir()) == []
++
++
++@pytest.mark.nogpu
++@pytest.mark.parametrize("error", [ValueError("experts of different layouts"), RuntimeError("different layouts, says the driver")])
++def test_a_split_that_does_not_fit_keeps_its_placement(monkeypatch, capsys, error):
++    from exllamav3.modules import moe_expert_cache as mc
++    def no(mods): raise error
++    monkeypatch.setattr(mc, "_State", no)
++    ip = SimpleNamespace(moe_cpu_swap_modules = [SimpleNamespace(_split_cached = True)])
++    for _ in range(3):
++        mc.cache_begin_pass(ip, False)
++        mc.cache_pass_queued(ip)
++        mc.cache_pass_done(ip)
++    assert capsys.readouterr().out.count("different layouts") == 1 and getattr(ip, "moe_cpu_expert_cache", None) is None
++    mc.cache_pass_done(SimpleNamespace())                       # no split at all
++    mc.cache_close(ip)
++    assert ip.moe_cpu_expert_cache_off is None
++
++
++@pytest.mark.nogpu
++def test_experts_of_two_kinds_in_a_layer_are_refused():
++    from exllamav3.modules import moe_expert_cache as mc
++    shapes = {"a": [8, 8, 40], "b": [8, 8, 40], "c": [8, 8, 40]}
++    books = {k + ".mul1" for k in shapes}
++    stc = SimpleNamespace(tensor_file_map = books, list_tensors = lambda k: {k + ".trellis": {"shape": shapes[k]}} if k in shapes else {})
++    linears = lambda *ks: [SimpleNamespace(key = k) for k in ks]
++    assert mc.cache_fits(stc, [linears("a", "b"), linears("c", "a")])
++    shapes["b"] = [8, 8, 64]                                    # another bitrate, though the expert may be as large in all
++    assert not mc.cache_fits(stc, [linears("c", "a"), linears("a", "b")])
++    shapes["b"] = [8, 8, 40]
++    books.remove("b.mul1"); books.add("b.mcg")                  # another codebook
++    assert not mc.cache_fits(stc, [linears("a", "b")])
++    assert not mc.cache_fits(stc, [linears("x")])               # not a quantized expert
++
++
++@pytest.mark.nogpu
++@pytest.mark.parametrize("on,rc", [("0", 0), ("1", 1)])
++def test_settings_are_only_read_when_it_is_on(on, rc):
++    import os, subprocess, sys
++    env = {**os.environ, "EXL3_MOE_EXPERT_CACHE": on, "EXL3_MOE_EXPERT_CACHE_BUDGET": "many"}
++    assert subprocess.run([sys.executable, "-c", "import exllamav3.modules.moe_expert_cache"], env = env, capture_output = True).returncode == rc
++
++
++@pytest.mark.nogpu
++@pytest.mark.parametrize("odd", [0, 2])
++def test_one_layer_that_cannot_take_part_puts_it_off_for_all(monkeypatch, capsys, odd):
++    """The first layer, which drives the per-pass hook, or a later one: nothing moves then, by any of the ways"""
++    from exllamav3.modules import block_sparse_mlp_cpu as bsc
++    from exllamav3.modules import moe_expert_cache as mc
++    monkeypatch.setattr(mc, "ENABLED", True)
++    monkeypatch.setattr(mc, "_State", lambda mods: pytest.fail("a cache over some of the layers"))
++    monkeypatch.setattr(bsc, "_split_promote_land", lambda *a: pytest.fail("a promotion"))
++    monkeypatch.setenv("EXL3_MOE_CPU_SWAP_INTERVAL", "1")
++    shape = lambda k: [8, 8, 64] if k == f"{odd}.up1" else [8, 8, 40]
++    stc = SimpleNamespace(tensor_file_map = {}, list_tensors = lambda k: {k + ".trellis": {"shape": shape(k)}})
++    ip = SimpleNamespace(moe_cpu_component = "text", moe_cpu_swap_modules = [])
++    for i in range(3):
++        linears = lambda nm: [SimpleNamespace(key = f"{i}.{nm}{e}") for e in range(4)]
++        m = SimpleNamespace(key = str(i), tid2eid_key = None, gated = False, gates = [], ups = linears("up"), downs = linears("down"), _split_spares = 4,
++                            config = SimpleNamespace(infer_params = ip, stc = stc), cpu_host = SimpleNamespace(stream_min_rows = 16),
++                            _swap_tick_count = 0, _split_step_count = 0, _split_submit_rows = 1)
++        m._split_cached = mc.cache_layer(ip, m)
++        ip.moe_cpu_swap_modules.append(m)
++    assert [m._split_cached for m in ip.moe_cpu_swap_modules] == [i != odd for i in range(3)]
++    for _ in range(40):
++        for m in ip.moe_cpu_swap_modules:
++            bsc.BlockSparseMLP_CPU._split_swap_tick(m)
++        mc.cache_pass_queued(ip)
++        mc.cache_pass_done(ip)
++    assert capsys.readouterr().out.count("Expert cache off") == 1 and not getattr(ip, "moe_cpu_swap_pending", False)
++
++
++@pytest.mark.nogpu
++def test_copies_nobody_can_vouch_for(monkeypatch):
++    """A failed batch that could not be waited for: the whole device is, and where that fails the run ends"""
++    from exllamav3.modules import moe_expert_cache as mc
++    said = []
++    native = SimpleNamespace(health = lambda: M.UNSURE, land = lambda *a: 0, failure = lambda: "a test", close = lambda: None)
++    def state():
++        st = object.__new__(mc._State)
++        st.native, st.dev, st.maps, st.modules = native, None, None, []
++        st.failed = st.sure = st.frozen = st.snapped = False
++        st.host = SimpleNamespace(poison = said.append, arena_maps = [], aux = {})
++        st.lock = __import__("threading").Lock()
++        return st
++    monkeypatch.setattr(torch.cuda, "device", lambda d: __import__("contextlib").nullcontext())
++    monkeypatch.setattr(torch.cuda, "synchronize", lambda *a: said.append("waited"))
++    st = state()
++    st.land(True)
++    st.land(True)
++    assert said == ["waited"] and st.failed and st.sure
++    assert mc.cache_stop(SimpleNamespace(moe_cpu_expert_cache = st)) is st and not mc._QUARANTINE         # all accounted for
++    said.clear()
++    def dead(*a): raise RuntimeError("the device is gone")
++    monkeypatch.setattr(torch.cuda, "synchronize", dead)
++    st = state()
++    with pytest.raises(RuntimeError, match = "cannot be waited for"):
++        st.land(True)
++    assert len(said) == 1 and "may still be writing" in said[0]
++    mc.cache_stop(SimpleNamespace(moe_cpu_expert_cache = st))
++    assert len(mc._QUARANTINE) == 1
++    mc._QUARANTINE.clear()
++
++
++@pytest.mark.nogpu
++def test_a_late_pass_does_not_bring_it_back(monkeypatch):
++    from exllamav3.modules import moe_expert_cache as mc
++    made = []
++    monkeypatch.setattr(mc, "_State", lambda mods: made.append(1) or SimpleNamespace(snapped = False))
++    ip = SimpleNamespace(moe_cpu_swap_modules = [SimpleNamespace(_split_cached = True)])
++    mc.cache_close(ip)                                          # the layers are going
++    mc.cache_pass_done(ip)
++    assert not made
++    ip.moe_cpu_expert_cache_closed = False                      # the next load has registered its layers
++    mc.cache_pass_done(ip)
++    assert made == [1]
+diff --git a/tests/moe_cpu/test_swap_sweep_inference_mode.py b/tests/moe_cpu/test_swap_sweep_inference_mode.py
+index 657b295f..89f0bcad 100644
+--- a/tests/moe_cpu/test_swap_sweep_inference_mode.py
++++ b/tests/moe_cpu/test_swap_sweep_inference_mode.py
+@@ -57,6 +57,7 @@ def test_queue_drained_hook_enters_inference_mode():
+         pipeline = None
+         recurrent_cache = None
+         disk_page_cache = None
++        _clear_moe_cpu_hot = lambda self: None
+         pagetable = SimpleNamespace(defrag = lambda: seen.append(torch.is_inference_mode_enabled()))
+         model = SimpleNamespace(config = SimpleNamespace(infer_params = SimpleNamespace(moe_cpu_swap_pending = False)))
+ 

@@ -1,0 +1,136 @@
+From 16de70df3d5d9eb037dcac5d96974d694fd89dae Mon Sep 17 00:00:00 2001
+From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 20:28:33 +0530
+Subject: [PATCH 38/45] RDNA: Hadamard shuffles and warp max reductions on DPP
+ (bit-identical)
+
+__shfl_xor_sync lowers to ds_bpermute (an LDS round trip) five deep in every
+128-value Hadamard transform and warp max reduction. Use the RDNA DPP forms
+(hc_xor16 / hc_permlanex16) to move the same lanes in the VALU. Bit-identical
+across EXL3 linear layers, MoE kernels, and decode.
+---
+ .../exllamav3_ext/quant/hadamard_inner.cuh    | 69 +++++++++++++------
+ .../rocm/quant/exl3_moe_inner_i8_rdna.cuh     |  4 +-
+ .../rocm/quant/exl3_moe_rows_rdna.cuh         |  3 +-
+ 3 files changed, 49 insertions(+), 27 deletions(-)
+
+diff --git a/exllamav3/exllamav3_ext/quant/hadamard_inner.cuh b/exllamav3/exllamav3_ext/quant/hadamard_inner.cuh
+index 76028741..370e911b 100644
+--- a/exllamav3/exllamav3_ext/quant/hadamard_inner.cuh
++++ b/exllamav3/exllamav3_ext/quant/hadamard_inner.cuh
+@@ -19,39 +19,64 @@ __device__ inline half hreduce(half2 x)
+     return __hadd(__low2half(x), __high2half(x));
+ }
+ 
+-__device__ inline void shuffle_had_f4x32(float& h0, float& h1, float& h2, float& h3, const int lane_id)
++#if defined(USE_ROCM)
++#include "../rocm/hc_dpp_rdna.cuh"
++#endif
++
++// __shfl_xor_sync over the whole warp for I = 1, 2, 4, 8, 16. On RDNA it lowers to ds_bpermute, an LDS round trip, five
++// deep per transform. The DPP forms move the same lanes in the VALU, so the results are bit-identical
++template <int I>
++__device__ __forceinline__ float had_xor(const float v)
+ {
+-    #pragma unroll
+-    for (int i = 1; i < 32; i <<= 1)
++#if defined(USE_ROCM)
++    if constexpr (I == 16) return hc_permlanex16(v);
++    else return hc_xor16<I>(v);
++#else
++    return __shfl_xor_sync(0xffffffffu, v, I);
++#endif
++}
++
++template <int I, int N>
++__device__ __forceinline__ void shuffle_had_steps(float (&h)[N], const int lane_id)
++{
++    if constexpr (I < 32)
+     {
+-        const float sign = (lane_id & i) ? -1.0f : 1.0f;
+-        h0 = fmaf(h0, sign, __shfl_xor_sync(0xffffffffu, h0, i));
+-        h1 = fmaf(h1, sign, __shfl_xor_sync(0xffffffffu, h1, i));
+-        h2 = fmaf(h2, sign, __shfl_xor_sync(0xffffffffu, h2, i));
+-        h3 = fmaf(h3, sign, __shfl_xor_sync(0xffffffffu, h3, i));
++        const float sign = (lane_id & I) ? -1.0f : 1.0f;
++        #pragma unroll
++        for (int j = 0; j < N; ++j) h[j] = fmaf(h[j], sign, had_xor<I>(h[j]));
++        shuffle_had_steps<I * 2, N>(h, lane_id);
+     }
+ }
+ 
++__device__ inline void shuffle_had_f4x32(float& h0, float& h1, float& h2, float& h3, const int lane_id)
++{
++    float h[4] = { h0, h1, h2, h3 };
++    shuffle_had_steps<1, 4>(h, lane_id);
++    h0 = h[0]; h1 = h[1]; h2 = h[2]; h3 = h[3];
++}
++
+ __device__ inline void shuffle_had_f2x32(float& v, float& w, const int lane_id)
+ {
+-    #pragma unroll
+-    for (int i = 1; i < 32; i <<= 1)
+-    {
+-        const float sign = (lane_id & i) ? -1.0f : 1.0f;
+-        v = fmaf(v, sign, __shfl_xor_sync(0xffffffffu, v, i));
+-        w = fmaf(w, sign, __shfl_xor_sync(0xffffffffu, w, i));
+-    }
++    float h[2] = { v, w };
++    shuffle_had_steps<1, 2>(h, lane_id);
++    v = h[0]; w = h[1];
+ }
+ 
+ __device__ inline float shuffle_had_fx32(float v, const int lane_id)
+ {
+-    #pragma unroll
+-    for (int i = 1; i < 32; i <<= 1)
+-    {
+-        const float sign = (lane_id & i) ? -1.0f : 1.0f;
+-        v = fmaf(v, sign, __shfl_xor_sync(0xffffffffu, v, i));
+-    }
+-    return v;
++    float h[1] = { v };
++    shuffle_had_steps<1, 1>(h, lane_id);
++    return h[0];
++}
++
++// Largest value of the warp, in every lane
++__device__ __forceinline__ float had_warp_max(float v)
++{
++    v = fmaxf(v, had_xor<16>(v));
++    v = fmaxf(v, had_xor<8>(v));
++    v = fmaxf(v, had_xor<4>(v));
++    v = fmaxf(v, had_xor<2>(v));
++    return fmaxf(v, had_xor<1>(v));
+ }
+ 
+ #if !defined(USE_ROCM) && (!defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 800)
+diff --git a/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_inner_i8_rdna.cuh b/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_inner_i8_rdna.cuh
+index c2b5ed9c..5ccb6642 100644
+--- a/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_inner_i8_rdna.cuh
++++ b/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_inner_i8_rdna.cuh
+@@ -96,9 +96,7 @@ constexpr int smem_launch_bytes()
+ // in-place into [0..cols) int8 + float scale at byte offset `cols`.
+ __device__ __forceinline__ void quantize_row_inplace_wave(half* row_h, int cols, float local_amax, int lane)
+ {
+-    #pragma unroll
+-    for (int d = 16; d >= 1; d >>= 1)
+-        local_amax = fmaxf(local_amax, __shfl_xor_sync(0xFFFFFFFFu, local_amax, d));
++    local_amax = had_warp_max(local_amax);
+ 
+     const float row_scale = local_amax * (1.0f / 127.0f);
+     const float inv_scale = (local_amax > 0.0f) ? (127.0f / local_amax) : 0.0f;
+diff --git a/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_rows_rdna.cuh b/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_rows_rdna.cuh
+index bdb7516b..a2883d2c 100644
+--- a/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_rows_rdna.cuh
++++ b/exllamav3/exllamav3_ext/rocm/quant/exl3_moe_rows_rdna.cuh
+@@ -54,8 +54,7 @@ __device__ __forceinline__ void store_row(const half4 (&v)[MOE_ROW_BLOCKS], half
+ {
+     if constexpr (I8)
+     {
+-        #pragma unroll
+-        for (int d = 16; d >= 1; d >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, d));
++        amax = had_warp_max(amax);
+         const float inv = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
+         #pragma unroll
+         for (int c = 0; c < MOE_ROW_BLOCKS; ++c)

@@ -2,15 +2,15 @@
   "meta": {
     "repo": "parth-thakre/exl3-rdna4-recipes",
     "repo_url": "https://github.com/parth-thakre/exl3-rdna4-recipes",
-    "updated_date": "2026-12-24",
-    "exllamav3_commit": "622581511f8c06dbf4392d07084910752101bb58",
-    "exllamav3_short": "62258151",
-    "exllamav3_version": "v1.7.5+53",
-    "patch_commit_count": 30,
+    "updated_date": "2026-12-26",
+    "exllamav3_commit": "2ebd5193b936b4bee1851efd77520883f60919c2",
+    "exllamav3_short": "2ebd5193",
+    "exllamav3_version": "v1.7.6+11",
+    "patch_commit_count": 45,
     "tabby_commit": "e0a192d84d636be6ed29437994440dcd1c3649f1",
     "tabby_short": "e0a192d8",
     "endpoint_default": "http://127.0.0.1:8096/v1",
-    "note": "Every numeric benchmark value in this file is measured on Parth's RX 9070 XT (gfx1201, 16,304 MiB) + Ryzen 7 9700X (avx512-vbmi) + 32 GB DDR5 on native Fedora 45 Linux. Each dataset cites its exact repo/log source and notes where separate runs or harnesses differ. The recipe ships ExLlamaV3 62258151 (v1.7.5 + 53 commits) with 30 patches; figures from earlier bases name the base they were measured on."
+    "note": "Every numeric benchmark value in this file is measured on Parth's RX 9070 XT (gfx1201, 16,304 MiB) + Ryzen 7 9700X (avx512-vbmi) + 32 GB DDR5 on native Fedora 45 Linux. Each dataset cites its exact repo/log source and notes where separate runs or harnesses differ. The recipe ships ExLlamaV3 2ebd5193 (v1.7.6 + 11 commits) with 45 patches; figures from earlier bases name the base they were measured on."
   },
   "hardware": {
     "gpu": "AMD Radeon RX 9070 XT (16 GB, gfx1201, 16,304 MiB)",
@@ -300,14 +300,14 @@
       "context_tokens": 262144,
       "max_seq_len": 261888,
       "kv_cache": "Q4 (4-bit)",
-      "chunk_size": 2048,
+      "chunk_size": 12288,
       "max_batch_size": 2,
       "drafter": "Built-in MTP head (3 tokens, 16 rows, adaptive)",
-      "cpu_split": "SPLIT=368 (368/512 experts on CPU, PINNED=0, avx512-vbmi)",
+      "cpu_split": "SPLIT=380 (380/512 experts on CPU, EXL3_MOE_EXPERT_CACHE=1, avx512-vbmi)",
       "vision": true,
       "tools": true,
-      "vram_after_load_mib": 15072,
-      "vram_peak_mib": 16136,
+      "vram_after_load_mib": 14095,
+      "vram_peak_mib": 16237,
       "min_ram_gb": 32,
       "max_desktop_vram_gb": 0.1,
       "disk_gb": 34.1,
@@ -318,27 +318,28 @@
         "vision"
       ],
       "metrics": {
-        "code_1x_tps": 117.4,
-        "code_1x_range": "103.0 / 120.1 / 129.0 live at 256k; 118–120 with CTX=128k SPLIT=352",
+        "code_1x_tps": 115.1,
+        "code_1x_range": "115.1 client / 114.2 server (400-tok Python LRU cache run on 3cc0ca4e + TabbyAPI e0a192d8 at 256k; 7.3% below a7c9ade2/88e237f, unattributed); 94.9–117.8 T/s server across 8k–250k depth",
         "code_max_batch_tps": 139.6,
-        "code_max_batch_range": "139.6 (2x, 256k); 142–150 with CTX=128k SPLIT=352; 99.8 in the container check",
-        "prose_tps": "not measured",
-        "prefill_tps": "1,730–1,742 @ 32k–128k (MTP); up to 2,682 without a drafter and CHUNK=8192",
+        "code_max_batch_range": "139.6 (2x, 256k, v1.7.5); 142–150 with CTX=128k SPLIT=352 (v1.7.5); 99.8 in the v1.7.5 container check",
+        "prose_tps": "122.2 (400-tok B-tree explanation run on 3cc0ca4e + TabbyAPI e0a192d8)",
+        "prefill_tps": "4,182–4,471 @ 8k–250k (3cc0ca4e, TabbyAPI e0a192d8, CHUNK=12288, SPLIT=380, EXL3_ROCM_GDN_PREFILL=0)",
         "prefill_252k_tps": null,
-        "alloc_retries": "0"
+        "alloc_retries": "0 on single-stream 8k–250k; 1 recovered during 2-slot 20k+30k (3cc0ca4e, TabbyAPI e0a192d8)"
       },
-      "summary": "Scored highest of the 15 model and effort combinations in this repo's evaluation (8.87/10 at low effort). Keeps 368 of 512 experts per layer in system RAM.",
+      "summary": "Scored highest of the 15 model and effort combinations in this repo's evaluation (8.87/10 at low effort). On the ExLlamaV3 2ebd5193 45-commit stack (benchmarked 3cc0ca4e) + pinned TabbyAPI e0a192d8 with moving expert cache and layer-streamed Pixtral vision (0 MiB idle RAM/VRAM), cold prefill reaches 4,182–4,471 tok/s across 8k–250k (4/4 needles) with 115.1 tok/s coding and 122.2 tok/s explanation solo decode.",
       "caveats": [
-        "Uses 24.0–28.5 GiB of RAM: close browsers and IDEs first on a 32 GB machine, or set VISION=0 to save about 1.2 GiB.",
-        "Needs a free card (peak 16,136 MiB). Raise SPLIT to 384–400 or lower CTX next to a desktop.",
-        "Keep reasoning effort at low, the default here. Load VRAM is from a direct ExLlamaV3 run without vision."
+        "Keeps 380 of 512 experts per layer in host RAM with NOSWAP=1 on host (close browsers/IDEs on 32 GB machines; CHUNK=8192 SPLIT=368 saves ~660 MB; pair CTX=128k SPLIT=352 CHUNK=8192 at 128k — smoke-checked to 64k only on a7c9ade2).",
+        "Needs a free card (14,095 MiB after load, 16,214 MiB 50 ms single-stream peak across 8k–250k, 16,237 MiB 50 ms peak during 2-slot 20k+30k with 1 recovered retry). Raise SPLIT to 384–400 with CHUNK=8192 or lower CTX next to a desktop.",
+        "2ebd5193 depth sweep ran on pinned TabbyAPI e0a192d8 with setup/env.sh + run_tabby_nemochonk.sh defaults (EXL3_GEMV_WMMA=1, EXL3_DEC_Q4W=0) and pre-seeded ~/.cache/exllamav3/expert_stats; on a fresh machine, run one warmup session with EXL3_MOE_EXPERT_CACHE=0 EXL3_MOE_CPU_SWAP=1 to save a profile.",
+        "Keep reasoning effort at low, the default here. Vision stays on by default via EXL3_VISION_STREAM=auto (0 MiB idle RAM/VRAM)."
       ],
       "commands": {
         "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=nemochonk bash",
         "container": "MODEL=nemochonk container/run.sh",
         "host": "serve/run_tabby_nemochonk.sh"
       },
-      "source": "docs/nemochonk.md#benchmarks, notes/measurements.md#nemochonk-nano-95b-a7b-2026-12-21, container/README.md#tested-configurations, logs/nemochonk_neon_turbo/nc_s368_mtp_dyn3_sh64k.json"
+      "source": "docs/nemochonk.md#benchmarks, notes/measurements.md#2ebd5193-since-2026-12-26, notes/measurements.md#nemochonk-nano-95b-a7b-v176-prefill--vision-2026-12-25, notes/measurements.md#nemochonk-nano-95b-a7b-2026-12-21, container/README.md#tested-configurations"
     },
     {
       "id": "glimmer-256k",
@@ -1202,7 +1203,7 @@
         "category": "hardware",
         "severity": "info",
         "symptom": "Qwen4 decode is noticeably slower than the 158–180 tok/s Ryzen 7 9700X reference.",
-        "cause": "128/256 experts (240/256 at 1M) run on the CPU, and 368/512 for NemoChonk. Zen 4/5 CPUs select avx512-vbmi (~75 GB/s in ExLlamaV3's tier benchmark); AVX2-only CPUs fall back to ~26 GB/s.",
+        "cause": "128/256 experts (240/256 at 1M) run on the CPU, and 380/512 for NemoChonk. Zen 4/5 CPUs select avx512-vbmi (~75 GB/s in ExLlamaV3's tier benchmark); AVX2-only CPUs fall back to ~26 GB/s.",
         "fix": "Verify your CPU flag and check which kernel ExLlamaV3 selected in the server log. If your CPU lacks AVX-512, Muse-Glimmer, Qwen3.8-27B or Inkling 2 Mini (100% GPU) will run much faster.",
         "command": "grep -m1 -oE 'avx512vbmi|avx512_vbmi|avx512f|avx2' /proc/cpuinfo | sort -u",
         "groups": [

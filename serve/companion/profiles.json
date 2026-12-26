@@ -207,20 +207,20 @@
       "env": {"MODEL": "nemochonk"},
       "requires": {"ram_gib": 28, "available_gib": 25.2, "avx2": true},
       "modes": {
-        "desktop": {"max_held_mib": 1100, "fit": "tight", "available_gib": 27, "env": {"SPLIT": "400"}, "speed_tps": null, "note": "Keeps 400 of 512 experts per layer in RAM to leave room for your desktop. That needs more RAM than most 32 GB computers have free"},
-        "full_gpu": {"max_held_mib": 100, "fit": "tight", "env": {"SPLIT": "368"}, "note": "Keeps 368 of 512 experts per layer in RAM and fills the card, so keep other apps closed"}
+        "desktop": {"max_held_mib": 1100, "fit": "tight", "available_gib": 27, "env": {"SPLIT": "400", "CHUNK": "8192"}, "speed_tps": null, "note": "Keeps 400 of 512 experts per layer in RAM to leave room for your desktop. That needs more RAM than most 32 GB computers have free"},
+        "full_gpu": {"max_held_mib": 100, "fit": "tight", "env": {"SPLIT": "368", "CHUNK": "8192"}, "note": "Keeps 368 of 512 experts per layer in RAM with 8,192-token prefill chunks (~660 MB less host RAM) and fills the card, so keep other apps closed"}
       },
       "overrides": {
         "SPLIT": {"label": "Experts per layer in RAM", "min": 352, "max": 511},
         "CTX": {"label": "Context", "values": ["64k", "128k", "256k"]},
         "BATCH": {"label": "Requests at once", "min": 1, "max": 2},
-        "CHUNK": {"label": "Prompt chunk size", "values": ["1024", "2048", "4096"]},
+        "CHUNK": {"label": "Prompt chunk size", "values": ["1024", "2048", "4096", "8192", "12288"]},
         "VISION": {"label": "Image input", "values": ["0", "1"]},
         "DRAFT": {"label": "Speculative decoding", "values": ["mtp", "mtp-d2", "mtp-d1", "none"]}
       },
       "presets": [
-        {"id": "fast", "name": "Faster, with 128k context", "overrides": {"CTX": "128k", "SPLIT": "352"}},
-        {"id": "less-ram", "name": "Less RAM, no image input", "overrides": {"VISION": "0"}}
+        {"id": "fast", "name": "128k context, more GPU experts", "overrides": {"CTX": "128k", "SPLIT": "352", "CHUNK": "8192"}},
+        {"id": "less-ram", "name": "Disable image input", "overrides": {"VISION": "0"}}
       ],
       "files": [
         {"dir": "NemoChonk-Nano-95B-A7B-EXL3-SC2.60bpw", "bytes": 34100000000, "marker": "turboderp/NemoChonk-Nano-95B-A7B-Preview-exl3@e92fe3db7ecb052d952d619c8f533dbe530f6a40", "needs": ["config.json"]}

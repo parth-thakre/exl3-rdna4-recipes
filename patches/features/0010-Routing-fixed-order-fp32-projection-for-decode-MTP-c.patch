@@ -1,7 +1,7 @@
-From 0247cea9445f0d3c589b020a2d4901648a0f0ee1 Mon Sep 17 00:00:00 2001
+From 409c072911650ac2b7e7f85ef7c8047c8b19da01 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 00:17:39 +0530
-Subject: [PATCH 10/30] Routing: fixed-order fp32 projection for
+Subject: [PATCH 10/45] Routing: fixed-order fp32 projection for
  decode/MTP-class rows of DS3 routers
 
 routing_ds3 projected every multi-row call with torch.matmul on an fp32 copy
@@ -22,11 +22,11 @@ tok/s), bs2 step 29.96 -> 28.32 ms.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- exllamav3/modules/block_sparse_mlp_routing.py | 17 +++++++++++++++--
- 1 file changed, 15 insertions(+), 2 deletions(-)
+ exllamav3/modules/block_sparse_mlp_routing.py | 20 +++++++++++++++----
+ 1 file changed, 16 insertions(+), 4 deletions(-)
 
 diff --git a/exllamav3/modules/block_sparse_mlp_routing.py b/exllamav3/modules/block_sparse_mlp_routing.py
-index 552352aa..154710c1 100644
+index 641f93f3..73db5fe8 100644
 --- a/exllamav3/modules/block_sparse_mlp_routing.py
 +++ b/exllamav3/modules/block_sparse_mlp_routing.py
 @@ -22,6 +22,10 @@ ROUTING_CACHE_ROWS = 128
@@ -40,19 +40,22 @@ index 552352aa..154710c1 100644
  
  def _use_fast_f32(bsz, cfg, y, params) -> bool:
      return (
-@@ -214,8 +218,9 @@ def routing_ds3(bsz, cfg, y, params):
+@@ -214,10 +218,10 @@ def routing_ds3(bsz, cfg, y, params, bias_on_logits: bool = False):
      """Group-limited DS3 routing (n_group > 1): fp32 logits (the reference gate's precision;
      with hundreds of experts the selection margins sit below fp16 resolution), group scores
-     from each group's two best biased scores, the topk_group best groups eligible, top-K over
--    those, weights from the unbiased scores. Single rows project with the fixed-order fp32
--    GEMV, other row counts with an fp32 matmul; selection and weights run in one kernel
-+    those, weights from the unbiased scores. Up to _ROUTING_F32_FAST_MIN_R rows project with the
-+    fixed-order fp32 GEMV (the same bits per row for any row count), prefill-sized calls with an fp32
-+    matmul; selection and weights run in one kernel
-     (routing_ds3_group). The torch composition stays for the all-experts calibration pass."""
+     from each group's two best biased keys (score-space or logit-space), the topk_group best
+-    groups eligible, top-K over those, weights from the unbiased scores. Single rows project
+-    with the fixed-order fp32 GEMV, other row counts with an fp32 matmul; selection and
+-    weights run in one kernel (routing_ds3_group). The torch composition stays for the
+-    all-experts calibration pass."""
++    groups eligible, top-K over those, weights from the unbiased scores. Up to
++    _ROUTING_F32_FAST_MIN_R rows project with the fixed-order fp32 GEMV (the same bits per row
++    for any row count), prefill-sized calls with an fp32 matmul; selection and weights run in
++    one kernel (routing_ds3_group). The torch composition stays for the all-experts calibration pass."""
      if params.get("activate_all_experts"):
-         return _routing_ds3_torch(bsz, cfg, y, params)
-@@ -229,6 +234,14 @@ def routing_ds3(bsz, cfg, y, params):
+         return _routing_ds3_torch(bsz, cfg, y, params, bias_on_logits = bias_on_logits)
+     E = cfg.num_experts
+@@ -230,6 +234,14 @@ def routing_ds3(bsz, cfg, y, params, bias_on_logits: bool = False):
          logits = cfg.router_logits_f32_bsz1
          ext.routing_gemv_f32(y.view(-1), cfg.gate_tensor_t, logits.view(-1))
          selected_experts, routing_weights = cfg.selected_experts_bsz1, cfg.routing_weights_bsz1

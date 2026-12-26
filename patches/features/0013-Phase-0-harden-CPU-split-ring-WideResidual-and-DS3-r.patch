@@ -1,7 +1,7 @@
-From e07a8caf2cf94f662fee9cccad3315639e3bb3ee Mon Sep 17 00:00:00 2001
+From 88c4ed2b1880731640b43142fc288f8a7f68d32e Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 02:31:53 +0530
-Subject: [PATCH 13/30] Phase 0: harden CPU split ring, WideResidual, and DS3
+Subject: [PATCH 13/45] Phase 0: harden CPU split ring, WideResidual, and DS3
  routing (P0/P1 audit fixes)
 
 Fixes every P0 and P1 finding from the 1bec38bf..118c7d3c audit:
@@ -57,10 +57,10 @@ Fixes every P0 and P1 finding from the 1bec38bf..118c7d3c audit:
  create mode 100644 tests/moe_cpu/test_moe_split_safety.py
 
 diff --git a/exllamav3/exllamav3_ext/bindings.cpp b/exllamav3/exllamav3_ext/bindings.cpp
-index b47679a8..2a35316e 100644
+index 061020c5..07747498 100644
 --- a/exllamav3/exllamav3_ext/bindings.cpp
 +++ b/exllamav3/exllamav3_ext/bindings.cpp
-@@ -137,7 +137,9 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+@@ -139,7 +139,9 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
      m.def("routing_sel_norm", &routing_sel_norm, "routing_sel_norm");
      m.def("moe_split_map", &moe_split_map, "moe_split_map");
      m.def("moe_split_issue", &moe_split_issue, "moe_split_issue");
@@ -71,7 +71,7 @@ index b47679a8..2a35316e 100644
      m.def("dsv4_compress", &dsv4_compress, "dsv4_compress");
      m.def("dsv4_pool_quant_scatter", &dsv4_pool_quant_scatter, "dsv4_pool_quant_scatter");
      m.def("dsv4_ring_append", &dsv4_ring_append, "dsv4_ring_append");
-@@ -261,6 +263,10 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+@@ -263,6 +265,10 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
      m.def("exl3_moe_flag_wait", &exl3_moe_flag_wait, "exl3_moe_flag_wait");
      m.def("exl3_moe_split_issue_fused", &exl3_moe_split_issue_fused, "exl3_moe_split_issue_fused");
      m.def("exl3_moe_split_collect_fused", &exl3_moe_split_collect_fused, "exl3_moe_split_collect_fused");
@@ -653,10 +653,10 @@ index fae4b739..68e8c19f 100644
  }
  
 diff --git a/exllamav3/exllamav3_ext/routing.cu b/exllamav3/exllamav3_ext/routing.cu
-index ef73ccf1..3812c104 100644
+index fcf5f9ce..0de76a2b 100644
 --- a/exllamav3/exllamav3_ext/routing.cu
 +++ b/exllamav3/exllamav3_ext/routing.cu
-@@ -974,14 +974,15 @@ void routing_gemv_f32_kernel
+@@ -976,14 +976,15 @@ void routing_gemv_f32_kernel
  }
  
  
@@ -680,7 +680,7 @@ index ef73ccf1..3812c104 100644
  template <int ACT, int RT>
  __global__ __launch_bounds__(RGEMV_WARPS * 32)
  void routing_ds3_fused_kernel
-@@ -1034,21 +1035,27 @@ void routing_ds3_fused_kernel
+@@ -1036,21 +1037,27 @@ void routing_ds3_fused_kernel
          }
      }
  
@@ -713,7 +713,7 @@ index ef73ccf1..3812c104 100644
              sh_key[i][t] = bias ? act + bias[t] : act;
              sh_payload[i][t] = act;
          }
-@@ -1066,8 +1073,11 @@ void routing_ds3_fused_kernel
+@@ -1068,8 +1075,11 @@ void routing_ds3_fused_kernel
              topk_weights[(size_t) warp * K + lane] = __float2half_rn(o * scaling_factor / sum);
          }
      }
@@ -726,7 +726,7 @@ index ef73ccf1..3812c104 100644
  
  
  // Multi-row fp32 router projection: scores (R, E) = x (R, k) @ gate_t (E, k)^T. Every (row, expert)
-@@ -1156,7 +1166,6 @@ void routing_gemm_f32_kernel
+@@ -1158,7 +1168,6 @@ void routing_gemm_f32_kernel
  // R <= RGEMV_ROWS_MAX rows at once, so every (row, expert) sum is the GEMV's per-lane FMA chain and shuffle
  // tree, bit-identical to routing_gemv_f32_kernel and routing_gemm_f32_kernel. routing_gemm_f32_kernel's
  // 16-expert warps leave a 256-expert router at 16 blocks; this one launches E / RGEMV_WARPS
@@ -734,7 +734,7 @@ index ef73ccf1..3812c104 100644
  
  template <int RT>
  __global__ __launch_bounds__(RGEMV_WARPS * 32)
-@@ -1397,8 +1406,17 @@ void routing_ds3_bsz1_fused
+@@ -1404,8 +1413,17 @@ void routing_ds3_bsz1_fused
      at::Tensor counter
  )
  {
@@ -753,7 +753,7 @@ index ef73ccf1..3812c104 100644
      TORCH_CHECK_DTYPE(hidden, kHalf);
      TORCH_CHECK_DTYPE(gate_t, kHalf);
      TORCH_CHECK_DTYPE(scores, kFloat);
-@@ -1409,19 +1427,29 @@ void routing_ds3_bsz1_fused
+@@ -1416,19 +1434,29 @@ void routing_ds3_bsz1_fused
      TORCH_CHECK(gate_t.dim() == 2, "routing_ds3_bsz1_fused: gate_t must be (E, k)");
      int E = (int) gate_t.size(0);
      int k = (int) gate_t.size(1);
@@ -788,7 +788,7 @@ index ef73ccf1..3812c104 100644
      decltype(&routing_ds3_fused_kernel<ROUTING_ACT_SIGMOID, 1>) kernel = nullptr;
      #define __(_R) case _R: kernel = act_fn == ROUTING_ACT_SQRTSP ? routing_ds3_fused_kernel<ROUTING_ACT_SQRTSP, _R> \
                                                              : routing_ds3_fused_kernel<ROUTING_ACT_SIGMOID, _R>; break;
-@@ -1440,6 +1468,15 @@ void routing_ds3_bsz1_fused
+@@ -1447,6 +1475,15 @@ void routing_ds3_bsz1_fused
          (unsigned int*) counter.data_ptr()
      );
      cuda_check(cudaPeekAtLastError());
@@ -804,7 +804,7 @@ index ef73ccf1..3812c104 100644
  }
  
  
-@@ -1702,26 +1739,33 @@ void moe_split_map
+@@ -1709,26 +1746,33 @@ void moe_split_map
  // dynamic-placement duties of moe_split_map)
  // Flag-kernel mode of the CPU split handoff (ROCm, where the stream memops are off): the flag wait and
  // write that otherwise run as their own one-thread kernels around the issue and collect launches fold into
@@ -853,7 +853,7 @@ index ef73ccf1..3812c104 100644
      }
  }
  
-@@ -1755,19 +1799,26 @@ __global__ void moe_split_issue_kernel
+@@ -1762,19 +1806,26 @@ __global__ void moe_split_issue_kernel
      const uint64_t prev_seq,
      uint64_t* ready_flag,
      const uint64_t seq,
@@ -886,7 +886,7 @@ index ef73ccf1..3812c104 100644
  
      int any = 0;
      for (int i = t; i < n; i += blockDim.x)
-@@ -1797,9 +1848,9 @@ __global__ void moe_split_issue_kernel
+@@ -1804,9 +1855,9 @@ __global__ void moe_split_issue_kernel
          h_w[i] = w[i];
  
      // Activations, zero-padded to the quantized input width. Vectorized when both widths
@@ -898,7 +898,7 @@ index ef73ccf1..3812c104 100644
      {
          const int h8 = h_ >> 3, hi8 = hi >> 3;
          const int4* y4 = reinterpret_cast<const int4*>(y);
-@@ -1845,21 +1896,31 @@ void moe_split_issue_flags
+@@ -1852,21 +1903,31 @@ void moe_split_issue_flags
      int64_t prev_seq,
      uintptr_t ready_flag,
      int64_t seq,
@@ -933,7 +933,7 @@ index ef73ccf1..3812c104 100644
      int n = (int) sel.numel();
      int rows = (int) y.size(0);
      int h_ = (int) y.size(1);
-@@ -1879,7 +1940,8 @@ void moe_split_issue_flags
+@@ -1886,7 +1947,8 @@ void moe_split_issue_flags
          n, rows, h_, (int) hi, (int) first_cpu, (int) slot_idx,
          consumed_flag ? reinterpret_cast<uint64_t*>(consumed_flag) : nullptr, (uint64_t) prev_seq,
          ready_flag ? reinterpret_cast<uint64_t*>(ready_flag) : nullptr, (uint64_t) seq,
@@ -943,7 +943,7 @@ index ef73ccf1..3812c104 100644
      );
      cuda_check(cudaPeekAtLastError());
  }
-@@ -1901,7 +1963,7 @@ void moe_split_issue
+@@ -1908,7 +1970,7 @@ void moe_split_issue
  )
  {
      moe_split_issue_flags(sel, map, hist, y, w, h_sel_ptr, h_x_ptr, h_w_ptr, dev_count, slot_idx, hi, first_cpu,
@@ -952,7 +952,7 @@ index ef73ccf1..3812c104 100644
  }
  
  // Fused collect for the split path: fold the worker's partial into the routed sum straight
-@@ -1916,10 +1978,15 @@ __global__ void moe_split_collect_add_vec4_kernel
+@@ -1923,10 +1985,15 @@ __global__ void moe_split_collect_add_vec4_kernel
      const int total4,                    // rows * (h_ / 4)
      const int h4,
      const int ho4,
@@ -970,7 +970,7 @@ index ef73ccf1..3812c104 100644
      const int i = blockIdx.x * blockDim.x + threadIdx.x;
      if (i >= total4) return;
      const int row = i / h4;
-@@ -1947,10 +2014,15 @@ __global__ void moe_split_collect_add_kernel
+@@ -1954,10 +2021,15 @@ __global__ void moe_split_collect_add_kernel
      const int total,                     // rows * h_
      const int h_,
      const int ho,
@@ -988,7 +988,7 @@ index ef73ccf1..3812c104 100644
      const int i = blockIdx.x * blockDim.x + threadIdx.x;
      if (i >= total) return;
      const int row = i / h_;
-@@ -1960,7 +2032,8 @@ __global__ void moe_split_collect_add_kernel
+@@ -1967,7 +2039,8 @@ __global__ void moe_split_collect_add_kernel
  }
  
  // Flag-kernel mode collect (see moe_split_flag_wait): one block waits for the worker's done flag, folds the
@@ -998,7 +998,7 @@ index ef73ccf1..3812c104 100644
  __global__ void moe_split_collect_add_flags_kernel
  (
      float* __restrict__ final_out,       // (rows, h_) device, contiguous
-@@ -1974,11 +2047,21 @@ __global__ void moe_split_collect_add_flags_kernel
+@@ -1981,11 +2054,21 @@ __global__ void moe_split_collect_add_flags_kernel
      const uint64_t seq,
      uint64_t* consumed_flag,
      uint32_t* abort_flag,
@@ -1021,7 +1021,7 @@ index ef73ccf1..3812c104 100644
      if (dev_count[slot_idx] != 0)
      {
          if (vec4)
-@@ -2024,14 +2107,20 @@ void moe_split_collect_add_flags
+@@ -2031,14 +2114,20 @@ void moe_split_collect_add_flags
      uintptr_t done_flag,
      int64_t seq,
      uintptr_t consumed_flag,
@@ -1044,7 +1044,7 @@ index ef73ccf1..3812c104 100644
      int rows = (int) final_out.size(0);
      int h_ = (int) final_out.size(1);
      void* out_p = final_out.data_ptr();
-@@ -2048,6 +2137,7 @@ void moe_split_collect_add_flags
+@@ -2055,6 +2144,7 @@ void moe_split_collect_add_flags
          rows, h_, (int) ho, (int) slot_idx,
          reinterpret_cast<const uint64_t*>(done_flag), (uint64_t) seq,
          reinterpret_cast<uint64_t*>(consumed_flag), reinterpret_cast<uint32_t*>(abort_flag),
@@ -1052,7 +1052,7 @@ index ef73ccf1..3812c104 100644
          vec4
      );
      cuda_check(cudaPeekAtLastError());
-@@ -2059,14 +2149,19 @@ void moe_split_collect_add
+@@ -2066,14 +2156,19 @@ void moe_split_collect_add
      int64_t h_out_ptr,
      const at::Tensor& dev_count,
      const int64_t slot_idx,
@@ -1074,7 +1074,7 @@ index ef73ccf1..3812c104 100644
      int rows = (int) final_out.size(0);
      int h_ = (int) final_out.size(1);
      int total = rows * h_;
-@@ -2074,6 +2169,7 @@ void moe_split_collect_add
+@@ -2081,6 +2176,7 @@ void moe_split_collect_add
      void* out_p = final_out.data_ptr();
      const bool can_vec4 = ((h_ & 3) == 0) && ((ho & 3) == 0) &&
                            (((reinterpret_cast<uintptr_t>(out_p) | static_cast<uintptr_t>(h_out_ptr)) & 15u) == 0);
@@ -1082,7 +1082,7 @@ index ef73ccf1..3812c104 100644
      if (can_vec4)
      {
          int total4 = total >> 2;
-@@ -2084,7 +2180,7 @@ void moe_split_collect_add
+@@ -2091,7 +2187,7 @@ void moe_split_collect_add
              reinterpret_cast<float4*>(out_p),
              reinterpret_cast<const float4*>(h_out_ptr),
              (const int32_t*) dev_count.data_ptr(),
@@ -1091,7 +1091,7 @@ index ef73ccf1..3812c104 100644
          );
      }
      else
-@@ -2096,7 +2192,7 @@ void moe_split_collect_add
+@@ -2103,7 +2199,7 @@ void moe_split_collect_add
              (float*) out_p,
              reinterpret_cast<const float*>(h_out_ptr),
              (const int32_t*) dev_count.data_ptr(),
@@ -1101,10 +1101,10 @@ index ef73ccf1..3812c104 100644
      }
      cuda_check(cudaPeekAtLastError());
 diff --git a/exllamav3/exllamav3_ext/routing.cuh b/exllamav3/exllamav3_ext/routing.cuh
-index 0a886da5..d830be0a 100644
+index 93896c19..31fffb55 100644
 --- a/exllamav3/exllamav3_ext/routing.cuh
 +++ b/exllamav3/exllamav3_ext/routing.cuh
-@@ -88,7 +88,8 @@ void moe_split_collect_add
+@@ -89,7 +89,8 @@ void moe_split_collect_add
      int64_t h_out_ptr,
      const at::Tensor& dev_count,
      const int64_t slot_idx,
@@ -1114,7 +1114,7 @@ index 0a886da5..d830be0a 100644
  );
  
  // Flag-kernel mode (C++ only, used by cpu/moe_handoff.cu): the handoff's flag wait / publish folded into
-@@ -111,7 +112,8 @@ void moe_split_issue_flags
+@@ -112,7 +113,8 @@ void moe_split_issue_flags
      int64_t prev_seq,
      uintptr_t ready_flag,
      int64_t seq,
@@ -1124,7 +1124,7 @@ index 0a886da5..d830be0a 100644
  );
  
  void moe_split_collect_add_flags
-@@ -124,7 +126,8 @@ void moe_split_collect_add_flags
+@@ -125,7 +127,8 @@ void moe_split_collect_add_flags
      uintptr_t done_flag,
      int64_t seq,
      uintptr_t consumed_flag,
@@ -1135,10 +1135,10 @@ index 0a886da5..d830be0a 100644
  
  void routing_sel_norm
 diff --git a/exllamav3/generator/generator.py b/exllamav3/generator/generator.py
-index 9f73c742..6c207dd9 100644
+index 3006cff7..92085095 100644
 --- a/exllamav3/generator/generator.py
 +++ b/exllamav3/generator/generator.py
-@@ -1924,6 +1924,9 @@ class Generator:
+@@ -1931,6 +1931,9 @@ class Generator:
              set_moe_cpu_hot(config, text = False, draft = False)
          promote_tick(config.infer_params)
          torch.cuda.current_stream(device).synchronize()
@@ -1170,10 +1170,10 @@ index b585d0ef..5d3f9f6e 100644
          return x
  
 diff --git a/exllamav3/model/moe_cpu_host.py b/exllamav3/model/moe_cpu_host.py
-index ac6e9455..4f3bbef4 100644
+index 5e5dbb0d..c5a1a6fc 100644
 --- a/exllamav3/model/moe_cpu_host.py
 +++ b/exllamav3/model/moe_cpu_host.py
-@@ -1119,6 +1119,8 @@ class MoeCpuHost:
+@@ -1121,6 +1121,8 @@ class MoeCpuHost:
          self.live_layers = 0
          self.acked = 0
          self.started = False
@@ -1182,7 +1182,7 @@ index ac6e9455..4f3bbef4 100644
          self._affinity_counted = False
          self.shm = None
          self.proc = None
-@@ -1567,12 +1569,42 @@ class MoeCpuHost:
+@@ -1569,12 +1571,42 @@ class MoeCpuHost:
          # The worker was spawned before this and pins its own threads; keep the host off them
          self._affinity_counted = _apply_host_affinity(self.threads, TUNING.host_cores)
  
@@ -1228,7 +1228,7 @@ index ac6e9455..4f3bbef4 100644
          """
          import threading, time
  
-@@ -1581,21 +1613,7 @@ class MoeCpuHost:
+@@ -1583,21 +1615,7 @@ class MoeCpuHost:
                  if not self.started or self.proc is None:
                      return
                  if not self.proc.is_alive():
@@ -1251,7 +1251,7 @@ index ac6e9455..4f3bbef4 100644
                      return
                  time.sleep(0.5)
  
-@@ -1607,16 +1625,22 @@ class MoeCpuHost:
+@@ -1609,16 +1627,22 @@ class MoeCpuHost:
              self.ensure_started()
          if not self.started:
              return
@@ -1276,7 +1276,7 @@ index ac6e9455..4f3bbef4 100644
          # Device guard: the flag kernels launch on the *current* device's current stream, which
          # need not match the layer's device (e.g. a model loaded entirely on cuda:1)
          with torch.cuda.device(y.device):
-@@ -1630,7 +1654,11 @@ class MoeCpuHost:
+@@ -1632,7 +1656,11 @@ class MoeCpuHost:
                  ev1 = torch.cuda.Event(enable_timing = True)
                  ev0.record()
                  jobs, rtmp = self._issue_compute(layer_idx, y, selected_experts, routing_weights, spec, out, h)
@@ -1289,7 +1289,7 @@ index ac6e9455..4f3bbef4 100644
                  ev1.record()
                  self._prof_ev.append((ev0, ev1))
                  if len(self._prof_ev) >= 64:
-@@ -1644,31 +1672,63 @@ class MoeCpuHost:
+@@ -1646,31 +1674,63 @@ class MoeCpuHost:
                      self._prof_ev = self._prof_ev[-1:]
              else:
                  jobs, rtmp = self._issue_compute(layer_idx, y, selected_experts, routing_weights, spec, out, h)
@@ -1359,7 +1359,7 @@ index ac6e9455..4f3bbef4 100644
      def submit_issue_fused(self, layer_idx, y, selected_experts, routing_weights,
                             split_map, split_hist, first_cpu):
          """
-@@ -1684,6 +1744,7 @@ class MoeCpuHost:
+@@ -1686,6 +1746,7 @@ class MoeCpuHost:
          back to the copy path). selected_experts must hold RAW router ids here; translation
          (dynamic map or static tail offset) happens inside the kernel.
          """
@@ -1367,7 +1367,7 @@ index ac6e9455..4f3bbef4 100644
          rows = y.shape[0]
          spec = self.specs[layer_idx]
          if rows > self.cap_rows or not (y.is_contiguous() and routing_weights.is_contiguous()):
-@@ -1695,14 +1756,11 @@ class MoeCpuHost:
+@@ -1697,14 +1758,11 @@ class MoeCpuHost:
              counts = self.dev_count[dev] = \
                  torch.zeros((self.num_slots,), dtype = torch.int32, device = dev)
          slot_idx = self.next_slot
@@ -1386,7 +1386,7 @@ index ac6e9455..4f3bbef4 100644
          args = (self.base_ptr, seq, layer_idx, rows, spec["topk"], slot_idx, self.slot_last_seq[slot_idx],
                  selected_experts.view(-1), split_map, split_hist, y, routing_weights,
                  slot["sel_dev"], slot["x_dev"], slot["w_dev"], counts, spec["hi"], first_cpu,
-@@ -1710,22 +1768,59 @@ class MoeCpuHost:
+@@ -1712,22 +1770,59 @@ class MoeCpuHost:
          if not ext.exl3_moe_split_issue_fused(*args):
              import time
              while int(self.v_jobs_tail[0]) - int(self.v_jobs_head[0]) >= MOE_JOB_RING - 4:
@@ -1454,7 +1454,7 @@ index ac6e9455..4f3bbef4 100644
  
      def _issue_compute(self, layer_idx, y, selected_experts, routing_weights, spec, out, h):
          """
-@@ -1750,48 +1845,60 @@ class MoeCpuHost:
+@@ -1752,48 +1847,60 @@ class MoeCpuHost:
          rtmp = torch.empty((min(self.cap_rows, rows), ho), dtype = torch.float, device = y.device) \
              if ho != h_ else None
          jobs = []
@@ -1557,7 +1557,7 @@ index ac6e9455..4f3bbef4 100644
          return jobs, rtmp
  
      def _collect_one(self, job, out, rtmp, h):
-@@ -2266,6 +2373,7 @@ class MoeCpuHost:
+@@ -2268,6 +2375,7 @@ class MoeCpuHost:
          GPU-resident experts overlap the initial H2D latency. Call `finish_prefill(state)`
          after GPU-resident work completes to consume all streamed batches and collect tail.
          """
@@ -1565,7 +1565,7 @@ index ac6e9455..4f3bbef4 100644
          spec = self.specs[layer_idx]
          rows = y.shape[0]
          if (rows < self.stream_min_rows or spec.get("expert_bytes") is None
-@@ -2455,6 +2563,9 @@ class MoeCpuHost:
+@@ -2457,6 +2565,9 @@ class MoeCpuHost:
      def finish_prefill(self, state, out_ext = None):
          """Phase 2 of overlapped streamed prefill. When `out_ext` ((rows + 1, h) fp32) is
          provided, accumulates directly into it instead of allocating a separate output buffer."""
@@ -1575,7 +1575,7 @@ index ac6e9455..4f3bbef4 100644
          from ..modules.moe_batch_recon import RECON_ROWS
          layer_idx = state["layer_idx"]
          y = state["y"]
-@@ -2760,6 +2871,8 @@ class MoeCpuHost:
+@@ -2762,6 +2873,8 @@ class MoeCpuHost:
                  pass
              self.shm = None
          self.started = False
@@ -1585,10 +1585,10 @@ index ac6e9455..4f3bbef4 100644
          # Last counted host out releases the process-wide placement: restore the mask
          # saved at apply time so processes spawned afterwards (and a later load, which
 diff --git a/exllamav3/modules/block_sparse_mlp.py b/exllamav3/modules/block_sparse_mlp.py
-index 372c50b7..38d69932 100644
+index ce7a2e6a..5d2da070 100644
 --- a/exllamav3/modules/block_sparse_mlp.py
 +++ b/exllamav3/modules/block_sparse_mlp.py
-@@ -1455,9 +1455,25 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -1459,9 +1459,25 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
          params: dict,
          out_dtype: torch.dtype | None = None
      ) -> torch.Tensor:
@@ -1616,7 +1616,7 @@ index 372c50b7..38d69932 100644
  
          if self.alt_residual_channel:
              y = params["residual"].view(-1, self.hidden_size)
-@@ -1615,6 +1631,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -1632,6 +1648,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
                      )
                  if not params.get("autosplit_measure"):
                      cpu_partial, cpu_pending = self.cpu_split_submit(y, bsz, selected_experts, routing_weights)
@@ -1624,7 +1624,7 @@ index 372c50b7..38d69932 100644
  
          fhs_ext = None
          if self.cpu_offload:
-@@ -1625,6 +1642,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -1642,6 +1659,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
                  )
              final_hidden_states, cpu_pending = self.cpu_offload_issue(
                  eshape, y, selected_experts, routing_weights, params)
@@ -1632,7 +1632,7 @@ index 372c50b7..38d69932 100644
  
          # Empty slice
          elif self.intermediate_size == 0 or self.num_local_experts == 0:
-@@ -2093,6 +2111,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -2144,6 +2162,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
              final_hidden_states = self.cpu_split_combine(
                  final_hidden_states, cpu_partial, cpu_pending, eshape
              )
@@ -1641,10 +1641,10 @@ index 372c50b7..38d69932 100644
          # Latent MoE: optional RMSNorm on the routed latent sum before projecting back to residual width
          latent_reduced = False
 diff --git a/exllamav3/modules/block_sparse_mlp_cpu.py b/exllamav3/modules/block_sparse_mlp_cpu.py
-index 128e4def..0177638d 100644
+index 7ddff081..dbf01cd8 100644
 --- a/exllamav3/modules/block_sparse_mlp_cpu.py
 +++ b/exllamav3/modules/block_sparse_mlp_cpu.py
-@@ -784,6 +784,18 @@ class BlockSparseMLP_CPU:
+@@ -804,6 +804,18 @@ class BlockSparseMLP_CPU:
          final_hidden_states, cpu_pending = self.cpu_offload_issue(shape, y, selected_experts, routing_weights, params)
          return self.cpu_split_combine(final_hidden_states, None, cpu_pending, shape)
  
@@ -1664,7 +1664,7 @@ index 128e4def..0177638d 100644
          """Fold the CPU tail partial into the routed sum (stream-ordered: the collect
          enqueues a flag wait ahead of the readback, so the add consumes the worker's output
 diff --git a/exllamav3/modules/block_sparse_mlp_routing.py b/exllamav3/modules/block_sparse_mlp_routing.py
-index d263fbd0..e04ac226 100644
+index c417eaf1..1864b694 100644
 --- a/exllamav3/modules/block_sparse_mlp_routing.py
 +++ b/exllamav3/modules/block_sparse_mlp_routing.py
 @@ -10,6 +10,7 @@ import torch
@@ -1719,7 +1719,7 @@ index d263fbd0..e04ac226 100644
  def _gate_t(cfg):
      """Transposed (E, K) half gate for the single-row GEMV, plus the int8 hi/lo slices and row
      scales for the deterministic multi-row projection (ext.routing_gemm_det), both built lazily
-@@ -234,18 +254,22 @@ def routing_ds3(bsz, cfg, y, params):
+@@ -234,18 +254,22 @@ def routing_ds3(bsz, cfg, y, params, bias_on_logits: bool = False):
          cfg.e_score_bias_f32 = cfg.e_score_correction_bias.float().contiguous()
      if bsz == 1:
          _gate_t(cfg)
@@ -1749,7 +1749,7 @@ index d263fbd0..e04ac226 100644
              )
              return selected_experts, routing_weights
          ext.routing_gemv_f32(y.view(-1), cfg.gate_tensor_t, logits.view(-1))
-@@ -259,11 +283,9 @@ def routing_ds3(bsz, cfg, y, params):
+@@ -259,11 +283,9 @@ def routing_ds3(bsz, cfg, y, params, bias_on_logits: bool = False):
          y2 = y2 if y2.is_contiguous() else y2.contiguous()
          if _ds3_bsz1_fused and bsz <= _DS3_FUSED_MAX_ROWS and cfg.n_group == 1 and cfg.topk_group == 1:
              # Verify windows / small batches: projection + selection in one launch (see the bsz-1 path)

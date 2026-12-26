@@ -9,6 +9,7 @@ The detail behind the main [`README.md`](../README.md): how each profile and pat
   - [What 128k needs, and what lowers it (2026-10-14)](#what-128k-needs-and-what-lowers-it-2026-10-14)
 - [Recommended request settings](#recommended-request-settings)
 - [Results](#results)
+  - [NemoChonk-Nano-95B-A7B v1.7.6+ prefill & vision (2026-12-25)](#nemochonk-nano-95b-a7b-v176-prefill--vision-2026-12-25)
   - [Muse-Glimmer-1.5-30B (2026-12-24)](#muse-glimmer-15-30b-2026-12-24)
   - [NemoChonk-Nano-95B-A7B (2026-12-21)](#nemochonk-nano-95b-a7b-2026-12-21)
   - [Windows 11 WSL2 (2026-12-20)](#windows-11-wsl2-2026-12-20)
@@ -156,9 +157,94 @@ and the rows marked SC H4. SC H4 is the Qwen3.8 default and ran about 3% slower 
 
 The batching section, the self-calibrated comparison and rows
 marked "new base" are on exllamav3 0662fac + our patches (the previous base) and TabbyAPI 2fd6cc7; "Current base"
-tracks each move from 9cc3bd1 through v1.6.5, v1.6.6, v1.6.7, `b053208`, `ba40190`, `ee128030`, `e900f844`, `889cdeb9`, `7c6c5b1f`, and `603c31c4` (`v1.7.5`) to the current base `62258151`; the rest are on the old base (exllamav3 f1cf869 + the single-request
+tracks each move from 9cc3bd1 through v1.6.5, v1.6.6, v1.6.7, `b053208`, `ba40190`, `ee128030`, `e900f844`, `889cdeb9`, `7c6c5b1f`, `603c31c4` (`v1.7.5`), `62258151`, and `a7c9ade2` (`v1.7.6+2`) to the current base `2ebd5193` (`v1.7.6+11`); the rest are on the old base (exllamav3 f1cf869 + the single-request
 patches, TabbyAPI f07131c). Context sizes like "80k" mean the server's `max_seq_len`/`cache_size` (80k = 81,920
 tokens).
+
+### NemoChonk-Nano-95B-A7B v1.7.6+ prefill & vision (2026-12-25)
+
+Live TabbyAPI verification on Parth's RX 9070 XT (`gfx1201`, ROCm 7.2) + Ryzen 7 9700X (32 GB DDR5) with the shipped
+ExLlamaV3 `v1.7.6+` (`a7c9ade2`) 43-commit public stack (`35cba8d0`, tree `417855c6`; final tip `d1953fbb` adds only
+`self.prefill_transient = None` in `Model.unload()` and two test cleanups; pure ExLlamaV3 + MIT FLA,
+`EXL3_ROCM_GDN_PREFILL=0`, zero Radiance code). The `pr-v176-*` depth sweeps below ran via `depth/run.py` on
+TabbyAPI `tabby-v175-new` (`88e237f`, `d6c644d` + 1 local commit); the shipped `serve/run_tabby_nemochonk.sh` launcher
+and other models were separately smoke-checked on pinned TabbyAPI `e0a192d8` (see
+[`a7c9ade2 (since 2026-12-25)`](#a7c9ade2-since-2026-12-25)). Default settings: `256k` Q4 KV cache, 2 slots,
+`CHUNK=12288`, `SPLIT=380`, `NOSWAP=1` (`systemd-run --user --scope -q -p MemorySwapMax=0`), `VISION=1`
+(`EXL3_VISION_STREAM=auto`), `EXL3_MOE_EXPERT_CACHE=1`, `EXL3_EMBED_STREAM=1`, pre-seeded `~/.cache/exllamav3/expert_stats`,
+adaptive MTP (`dyn3 c=0.55 + sparse_draft_head: 65536`), `reasoning_effort="low"`.
+
+Key engine additions over the 30-commit `62258151` stack (`0031`–`0043`):
+- Moving expert cache (`EXL3_MOE_EXPERT_CACHE=1`) + startup pre-reserved recurrent checkpoint staging.
+- Device-planned streamed MoE prefill, 128-row 2.5 bpw INT8 WMMA (`h2_n256_cb2_pipe_i8w`), raw banded fused streaming
+  with greedy 256-row M-tile-aligned sub-jobs, `ext.hgemm` WMMA DS3 routing (`43×`), RDNA DPP Hadamard shuffles
+  (bit-identical), specialized 2.5 bpw gateless `clamped_relu2` MoE kernels + Padé `tanh`, and worker `malloc_trim()`.
+  (Note: the `moe_stream_ahead` upload ring has a 384 MiB layer cap, so it benefits smaller MoE layers rather than
+  NemoChonk's ~690 MiB layers.)
+- Shared-memory `qsa_union_build` (0 VRAM bitmap, `EXL3_QSA_UNION_LIST_MB=40`), running-threshold `dsa_topk_filter`
+  (`1,043 → ~350 ms` per 8k chunk at 224k, exact index order), fused Triton `causal_conv1d_gdp_expand_qkv`
+  (bit-exact, `2.39×`, `-132 MiB` VRAM), and last-step-only `gdp_scan.py` (bit-exact, `168 → 150 ms`).
+- Layer-streamed vision offload (`EXL3_VISION_STREAM=auto`): `0 MiB` idle RAM/pinned RAM/VRAM; streams one vision
+  module at a time on GPU during `get_image_embeddings()`.
+
+#### Previous 43-commit `a7c9ade2` stack (`35cba8d0`, tree `417855c6`) live TabbyAPI sweep (`pr-v176-main`, TabbyAPI `88e237f`)
+
+Real code/docs prompts, fresh (0% prefix reuse), needle at a random depth, pre-seeded `expert_stats`. **6/6** needles
+recalled verbatim, **0** server errors, **0** allocator retries across single-stream `8k–250k` (**1** recovered
+`211.8 MB` `HIPCachingAllocator` OOM warning during the 2-concurrent `20k+30k` check in `pr-v176-main.server.log:191`,
+which reported `16,178 MiB` occupied = `17,095,983,104 - 132,120,576` bytes), and Pixtral image OCR (`"CHONK-7319-LIME"`),
+tool calling, JSON schema, 2 concurrent prompts, and prefix reuse (`0.144 s`) all passed. Note that `depth/run.py`
+samples VRAM once after each request completes (max post-request sample `16,098 MiB`), not via continuous 50 ms peak
+polling. The two 400-token decode prompts are one Python coding prompt (LRU cache with TTL & tests: **`124.2 tok/s`**)
+and one explanatory prose prompt (B-tree node splitting: **`134.8 tok/s`**; `129.5 tok/s` mixed mean):
+
+| Prompt depth (`35cba8d0`, `CHUNK=12288`, `SPLIT=380`, `256k`) | Cold prefill (`tok/s`) | TTFT | Decode (`tok/s`) | Post-req VRAM | Notes |
+|---:|---:|---:|---:|---:|---|
+| 8k (`8,168` tok) | 4,397 | 1.86 s | 108.7 | 15,751 MiB | Needle PASS, 303 W |
+| 32k (`32,746` tok) | 4,468 | 7.33 s | 109.2 | 15,948 MiB | Needle PASS, 303 W |
+| 64k (`65,497` tok) | **4,630** | 14.15 s | 106.7 | 16,092 MiB | Needle PASS, 303 W |
+| 128k (`131,013` tok) | **4,508** | 29.06 s | 115.2 | 16,094 MiB | Needle PASS, 303 W |
+| 192k (`196,537` tok) | 4,179 | 47.03 s | 119.7 | 16,098 MiB | Needle PASS, 304 W |
+| 250k (`255,331` tok) | **4,024** | 63.45 s | 118.7 | **16,098 MiB** | Needle PASS, 303 W (`16,178 MiB` mid-2-slot retry) |
+| Solo decode (1 code + 1 prose, 400 tok each) | — | 0.20 s | **124.2** code / **134.8** prose (129.5 mean) | 16,098 MiB | 59% / 64% MTP accept |
+
+Alternate preset smoke checks on `35cba8d0` (`depth/run.py`, TabbyAPI `88e237f`, 8k + 64k needle + 1 code + 1 prose
+200-tok decode, `NOSWAP=1`, `VISION=1`; prompts above 64k, images, and 2 concurrent slots were not run on these two
+presets):
+
+| Preset | 8k prefill | 64k prefill | Solo decode (code / prose, 200 tok) | Max post-req VRAM | Server errors / retries |
+|:---|---:|---:|---:|---:|:---|
+| `CTX=128k SPLIT=352 CHUNK=8192` (`pr-v176-128k-s352`) | 3,700 tok/s (2.21 s) | 3,881 tok/s (16.87 s) | 132.0 / 111.1 tok/s | 16,248 MiB | 0 errors / **0** retries |
+| `CTX=256k SPLIT=368 CHUNK=8192` (`pr-v176-256k-s368`) | 3,899 tok/s (2.10 s) | 4,298 tok/s (15.23 s) | 114.4 / 117.7 tok/s | 16,130 MiB | 0 errors / **1** recovered retry |
+
+#### Historical experimental development sweeps (local dev builds, NOT the shipped 43-commit stack)
+
+During development prior to extracting the clean 43-commit public stack, a 3-rep `1k–250k` sweep compared two local
+experimental builds — private `v1.7.5` prefill branch `3fd23d7f` (already carrying most of the prefill rewrites; NOT
+the public 28-commit `ba2aaf4c` or 30-commit `11e306bf` stack) vs `wt-nemo-v176` (`e610e3a5`, which also carried
+unshipped decode changes from `wt-swarm-rel` and lacked picks `0029`/`0030`; `EXL3_ROCM_GDN_PREFILL=0`). Across
+`v176-{a,b,c,d,short}` on `e610e3a5`: **23/23** needles passed, peak VRAM reached **`16,125 MiB`** at 250k
+(`v176-d.json`; `16,008 MiB` at 192k), and `v176-a.server.log:191-192` logged **2** recovered `HIPCachingAllocator`
+OOM retries (`172 MB` and `233 MB`) during the 2-concurrent-prompts check:
+
+| Prompt depth (experimental dev builds) | Private `v1.7.5` dev (`3fd23d7f`) | Local `wt-nemo-v176` (`e610e3a5`) | `e610e3a5` TTFT | Notes |
+|---:|---|---|---:|---|
+| 1k / 2k / 4k (first run) | 1,691 / 2,613 / 3,335 | 886 / 2,628 / 3,435 | 1.16 / 0.77 / 1.19 s | Cold 1k; warm short sweep: `1,597 / 2,453 / 3,105` |
+| 8k / 16k / 32k | 4,387 / 4,274 / 4,491 | 4,398 / 4,091 / 4,556 | 1.86 / 4.00 / 7.18 s | 16k hit 660 ms KFD eviction |
+| 64k (3 reps) | 4,465, 4,379, 4,423 | 4,398, 4,441, 4,400 | 14.84 s med | Card pinned at 303–304 W cap |
+| 128k (3 reps) | 4,364, 4,447, 4,401 | 4,333, 4,411, 4,470 | 29.71 s med | Decode `122.7–126.9` vs `117.8–122.8` |
+| 192k (3 reps) | 4,184, 4,173, 4,267 | 4,155, 4,266, 4,194 | 46.88 s med | `16,008 MiB` VRAM at 192k |
+| 250k (3 reps) | 4,079, 4,050, 4,095 | 4,000, 4,048, 4,105 | 63.08 s med | Best `62.20 s`; peak `16,125 MiB` (`v176-d`) |
+| Decode (`2×400` tok) | 123.8, 130.6 (mean 127.2) | 129.7, 134.3 (mean 132.0) | — | Includes unshipped `e610e3a5` decode work |
+
+Earlier 16k direct-generator development progression (`256k` Q4 KV, `EXL3_ROCM_GDN_PREFILL=0`, local `wt-nemo-fast`
+worktree):
+- Public `11e306bf` (`CHUNK=2048` / `4096`): `1,782` / `2,293 tok/s` prefill, `102.3` / `103.2 tok/s` code median.
+- Moving expert cache (`CHUNK=4096`): `2,711 tok/s` prefill, `114.3 tok/s` code median.
+- Phase 1 MoE prefill rewrite (`CHUNK=8192`, commit `bd43b6e3`): `4,065 tok/s` prefill (4.03 s TTFT), `130.5` median / `138.6` pooled code decode, `16,100 MiB` peak VRAM; FP16 control parity passed and INT8 MoE hit `top1|conf=1.0000`, `|dNLL| <= 0.0013`.
+- Phase 2 fused GDP conv1d+expand + aligned 256-row sub-jobs + `EXL3_VISION_STREAM=auto` (`wt-nemo-fast`, `CHUNK=8192`, `VISION=1`): `4,280 tok/s` mean (`4,468` peak, `3.84 s` TTFT), `126.8` median / `138.8` pooled code decode; vision layer-streaming measured bit-exact (`0.0` max diff), `8×` faster startup (`1.66 s → 0.21 s`), `3.2×` faster image encode (`0.93 s → 0.29 s`), and live TabbyAPI 256k E2E Pixtral OCR (`"EXL3-9070XT-4280"`), tools, and JSON at `15,267 MiB` VRAM.
+- 18-cell Needle-in-a-Haystack (`8k–250k × 10%/50%/90%` depth, `wt-nemo-fast`, 256k Q4 KV, `VISION=1`): **18/18 (100%)** up to `255,892` tokens at `16,174 MiB` peak VRAM.
+- Swap & KFD evictions at 97k (`wt-nemo-fast`, `CHUNK=12288`, `SPLIT=380`): `6,356 ms` evicted / `3,880 tok/s` with swap allowed vs `42–1,959 ms` evicted / `4,084–4,353 tok/s` with `NOSWAP=1`.
 
 ### NemoChonk-Nano-95B-A7B (2026-12-21)
 
@@ -945,6 +1031,35 @@ on a self-generated trace): 3.1 bpw 0.0141, 3.6 bpw 0.0085, 4.1 bpw 0.0056. ISTA
 same chart: 0.0306.
 
 ### Current base (since 2026-10-12)
+
+#### 2ebd5193 (since 2026-12-26)
+
+Since 2026-12-26 the recipe builds ExLlamaV3 `2ebd5193` (`dev`, `v1.7.6` + 11 commits: upstream PRs `#797` ROCm `EXL3_ROCM_GR_FIN_CPB`, `#815` bit-identical `dequant_block_x4`, `#843` FP8 n-gram tables, `#845` NemoChonk logit-space router bias `routing_ds3_logit`, `#847` MoE CPU split long-run routing counts, `#848`, `#849` MoE CPU decode under load, `#850` banned-string shared-page rewind, `#851` fixed-order Split-K GEMM) with the 45-commit stack (`4ad078c7`, tree `39b80bc0`: `0001`–`0030` RDNA4 base + vetted picks, `0031`–`0032` clean-room `gfx12` Q4/Q8 KV flash-decoding & opt-in DFlash-2 Tree-16, and `0033`–`0045` moving expert cache, RDNA4 MoE prefill, QSA/DSA/GDP prefill, and `EXL3_VISION_STREAM=auto`; final tip `4ad078c7` adds only Tree-16 exception-rollback hardening and tests over live-benchmarked `3cc0ca4e`) and pinned TabbyAPI `e0a192d8`. This is a maintenance/consolidation rebase combining upstream `2ebd5193`, PR #17, and the NemoChonk `v1.7.6+` stack — not a NemoChonk decode speedup.
+
+- **Test suites on `98574ce5` / `3cc0ca4e` / `4ad078c7` (tree `39b80bc0`):**
+  - Kernel & generator regression run (`98574ce5`, `#797`, `#815`, `#850`, `#851`, `0029`–`0045`): `732 passed, 6 skipped, 0 failed` (`test_gr_fin_cpb.py`, `test_kv_quant.py`, `test_exl3_gemm_shapes.py`, `test_banned_strings.py`, `test_cache_salt.py`, `test_routing_ds3_fused.py`, `test_qsa_union_unwritten_tail.py`, `test_dsa_topk_filter.py`, `test_gdp_scan.py`, `test_rms_norm_sandwich.py`, `test_stash_writer.py`, `test_checkpoint_streams.py`, `test_checkpoint_intervals.py`, `test_vision_stream.py`, `test_hip_q_attn.py`, `test_dflash2_tree16.py`).
+  - Targeted post-fix runs: `221 passed, 0 failed` on `3cc0ca4e` across `test_hip_q_attn.py` (with `EXL3_TEST_GLIMMER_MODEL`), `test_dflash2_tree16.py`, `test_routing_ds3_group.py`, `test_routing_ds3_fused.py`, `test_tier_dispatch.py`, and `test_banned_strings.py`, plus `24 passed, 0 failed` in `test_dflash2_tree16.py` on `4ad078c7` (covering filter+healing, `forced_ids`, non-empty `#850` `deferred_pages`, draft SWA, and `hit_rewind` page-cap rollback).
+  - MoE CPU + NemoChonk module run (`98574ce5`): `461 passed, 51 skipped, 1 failed` across `test_nemochonk.py`, `tests/moe_cpu/`, `test_hip_q_attn.py`, and `test_dflash2_tree16.py` (the sole failure, `test_nemochonk_sparse_dsa_and_packed_mxfp4` at `(0, 18, 110)`, is a pre-existing upstream ROCm seed-42 DSA top-8 near-tie — key `16` score `0.2144` vs key `11` score `0.1860` — that reproduces identically on `62258151`+30 at `0.627197`, plain upstream `62258151` at `0.628174`, and `a7c9ade2`).
+  - `#845` `routing_ds3_logit` (`bias_on_logits=True`) verified bit-exact (`0.000000` max diff vs `_routing_ds3_torch`) at `bsz=1, 4, 32`.
+- **Live pinned-TabbyAPI (`e0a192d8`) verification on `3cc0ca4e` (and Qwen3.8 on `4ad078c7`) with `setup/env.sh` + launcher runtime defaults and continuous 50 ms sysfs VRAM polling** (Parth's RX 9070 XT + Ryzen 7 9700X, `EXL3_GEMV_WMMA=1`, `EXL3_ROCM_GDN_PREFILL=0`, `EXL3_VISION_STREAM=auto`, `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:False`; short-completion decode rates below report server-logged `T/s` alongside token counts):
+  - **NemoChonk-Nano-95B (`serve/config.nemochonk.yml`, `256k`, `SPLIT=380`, `CHUNK=12288`, `NOSWAP=1`, `VISION=1`, `EXL3_MOE_EXPERT_CACHE=1`, `EXL3_DEC_Q4W=0`, pre-seeded `expert_stats`):** ready in `21.07 s` (`14,094.7 MiB` after load); cold real-corpus prefill **`4,392 tok/s`** (`8k`, `1.86 s`, server decode `94.9 T/s` over 46 tok), **`4,371 tok/s`** (`64k`, `14.98 s`, server decode `107.9 T/s` over 256 tok), **`4,471 tok/s`** (`128k`, `29.31 s`, server decode `117.8 T/s` over 147 tok), **`4,182 tok/s`** (`250k`, `61.05 s`, server decode `113.8 T/s` over 129 tok, `16,114.2 MiB` post-req / `16,214.0 MiB` 50 ms peak), **4/4** needles verbatim; solo 400-token decode **`115.1 tok/s`** client / `114.2 T/s` server code (Python LRU cache, 51% MTP accept) and **`122.2 tok/s`** client / `120.8 T/s` server prose (B-tree explanation, 55% MTP accept) — note this measured 7.3% / 9.3% lower than the `a7c9ade2` run (`124.2` / `134.8` at 59% / 64% accept) across different TabbyAPI commits (`e0a192d8` vs `88e237f`) and harnesses (unattributed; no like-for-like A/B run); Pixtral OCR (`"CHONK-7319-LIME"`), tool call (`get_weather`), JSON schema, 2-slot `20k+30k` concurrent (`16,236.6 MiB` 50 ms peak, `1` recovered `158 MiB` `HIPCachingAllocator` OOM warning), and prefix reuse (`0.13 s`) all passed; **`0` server errors, `0` single-stream allocator retries**.
+  - **Muse-Glimmer-1.5 (`3.0 bpw`, `serve/config.glimmer.yml`, `256k`, `VISION=1`, `DFlash2`):**
+    - Default (`EXL3_HIP_Q_ATTN=1`, `EXL3_DFLASH2_TREE=0`): ready in `11.05 s` (`13,638.8 MiB` after load), `102.3 tok/s` client (`400` tok) code, `1,778 tok/s` `64k` prefill (`115.8 T/s` server decode over 67 tok, needle PASS), image OCR (`"DNA4-8821"`) PASS, 2-slot `8k+8k` concurrent PASS, `14,525.7 MiB` 50 ms peak VRAM, **`0` errors, `0` retries**.
+    - Opt-in Tree-16 (`EXL3_HIP_Q_ATTN=1`, `EXL3_DFLASH2_TREE=1`, `bestfirst`, `BATCH=1`): ready in `9.53 s` (`13,488.8 MiB` after load), `104.1 tok/s` client (`400` tok) code, `1,773 tok/s` `64k` prefill (`113.2 T/s` server decode over 67 tok, needle PASS), `14,378.4 MiB` 50 ms peak VRAM, **`0` errors, `0` retries**.
+  - **Qwen4-35B-A3B (`serve/config.qwen4.yml`, `256k`, `VISION=1`, `EXL3_VISION_STREAM=auto`, `EXL3_DEC_Q4W=0`, `DFlash2`, saved `expert_stats`):** ready in `16.05 s` (`14,300.0 MiB` after load), `4,229 tok/s` `64k` prefill (`15.48 s`, `98.3 T/s` server decode over 256 tok, needle PASS), `103.1 tok/s` client (`111.5 T/s` server) on the 400-token reasoning-capped LRU prompt (`29%` DFlash2 accept inside `<think>`, vs `158–180 tok/s` in `bench/bench_api.py`'s full code completions at higher accept; `136.1 T/s` server on OCR at `39%` accept), image OCR (`"DNA4-8821"`) PASS, 2-slot `8k+8k` concurrent PASS, `15,147.5 MiB` 50 ms peak VRAM, **`0` errors, `0` retries**.
+  - **Qwen3.8-27B (`serve/config.example.yml`, `96k`, `VISION=1`, `DFlash2`, verified on `4ad078c7` + TabbyAPI `e0a192d8`):** loads in `7.5–10 s` (`13,908 MiB` after load, `14,844 MiB` peak), image OCR + 2-slot `8k+8k` pass, `64k` prefill `1,615–1,649 T/s`, `4/5` 64k needle seeds pass (seed 1 misses byte-identically on the `a7c9ade2` build, so not a regression from this rebase; `62258151`+30 passes seed 1), **`0` errors, `0` retries**.
+  - **Inkling 2 Mini:** not re-run on `2ebd5193` (weights absent on test host).
+
+#### a7c9ade2 (since 2026-12-25)
+
+Since 2026-12-25 the recipe builds ExLlamaV3 `a7c9ade2` (`dev`, `v1.7.6` + 2 commits) with the 43-commit stack (`0001`–`0030` rebased cleanly with zero conflicts + `0031`–`0043` moving expert cache, RDNA4 MoE prefill rewrite, QSA/DSA/GDP prefill optimizations, and `EXL3_VISION_STREAM=auto`) and TabbyAPI `e0a192d8`.
+
+- **Test suites on `35cba8d0` / `d1953fbb`:** `844 passed, 51 skipped, 0 failed` across `moe_cpu`, cache stash/checkpoints, QSA unwritten tail, vision streaming, `dsa_topk_filter`, fused sandwich norm, GDP scan, and delta-rule suites (`304 passed` re-run after final 3 pure-Python cleanups on `d1953fbb`).
+- **Cross-model live TabbyAPI checks on `35cba8d0`:**
+  - **NemoChonk-Nano-95B (`serve/run_tabby_nemochonk.sh`, empty cache, pinned TabbyAPI `e0a192d8`):** 7k and 46k needles + Pixtral image passed, `MemorySwapMax=0` active, `0` allocator retries. (Full `8k–250k` sweep on TabbyAPI `88e237f` above.)
+  - **Qwen4-35B-A3B (`EXL3_VISION_STREAM=auto` activates automatically because of `vision_offload` + CPU split):** needles up to 111k, image, and 4 concurrent requests passed (`1` recovered allocator retry).
+  - **Muse-Glimmer-1.5 (3.0 bpw) and Qwen3.8-27B:** needles, image, and 2 concurrent requests passed (`0` allocator retries).
+  - **Inkling 2 Mini:** not re-run on `a7c9ade2` (weights absent on test host).
 
 #### 62258151 (since 2026-12-24)
 

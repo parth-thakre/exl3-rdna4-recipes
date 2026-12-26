@@ -1,22 +1,25 @@
 #!/bin/bash
 # Flagship quality profile: NemoChonk-Nano-95B-A7B-Preview EXL3 SC2.60bpw (turboderp's self-calibrated 2.60 bpw quant,
-# 0.0376 KLD) with adaptive MTP drafting (`MTP dyn3 c=0.55 + sparse_draft_head: 65536`), Pixtral vision in host RAM,
-# 256k Q4 KV cache, up to 2 concurrent requests, and 368 of each layer's 512 routed experts on the CPU (unpinned
-# MADV_HUGEPAGE). Defaults `reasoning_effort` to `"low"` via serve/templates/nemochonk-low-default.jinja (prevents
-# upstream `"high"` overthink truncation). Download the weights first (~34.1 GB / 31.8 GiB): setup/download_models.sh nemochonk.
+# 0.0376 KLD) with adaptive MTP drafting (`MTP dyn3 c=0.55 + sparse_draft_head: 65536`), layer-streamed Pixtral vision
+# (`EXL3_VISION_STREAM=auto`, 0 MiB idle RAM/VRAM), moving expert cache (`EXL3_MOE_EXPERT_CACHE=1`), 256k Q4 KV cache,
+# up to 2 concurrent requests, 12,288-token prefill chunks, and 380 of each layer's 512 routed experts on the CPU.
+# Pure ExLlamaV3 + MIT FLA (`EXL3_ROCM_GDN_PREFILL=0`). Defaults `reasoning_effort` to `"low"` via
+# serve/templates/nemochonk-low-default.jinja (prevents upstream `"high"` overthink truncation). Download the weights
+# first (~34.1 GB / 31.8 GiB): setup/download_models.sh nemochonk.
 #
-#   serve/run_tabby_nemochonk.sh                      http://127.0.0.1:8096/v1 (256k shared, 2 slots, SPLIT=368, MTP dyn3)
-#   CTX=128k SPLIT=352 serve/run_tabby_nemochonk.sh   faster 128k profile (118-120 tok/s solo / 142-150 2-slot live)
-#   CHUNK=4096 serve/run_tabby_nemochonk.sh           faster long-context prefill (~2,390 tok/s at 32k; 256-8192)
+#   serve/run_tabby_nemochonk.sh                      http://127.0.0.1:8096/v1 (256k shared, 2 slots, SPLIT=380, CHUNK=12288)
+#   CTX=128k SPLIT=352 CHUNK=8192 serve/run_tabby_nemochonk.sh  128k profile with 28 more GPU experts/layer
+#   CHUNK=8192 SPLIT=368 serve/run_tabby_nemochonk.sh smaller prefill chunks (~660 MB less system RAM; 256-16384)
 #   BATCH=1 serve/run_tabby_nemochonk.sh              one request at a time (1 to 64)
-#   SPLIT=384 serve/run_tabby_nemochonk.sh            experts per layer on the CPU (0-511, default 368; more frees VRAM)
-#   VISION=0 serve/run_tabby_nemochonk.sh             disable Pixtral vision encoder (~1.2 GiB less host RAM)
-#   DRAFT=mtp-d2 serve/run_tabby_nemochonk.sh         fixed 2-token MTP (consistent 115-118 tok/s)
-#   DRAFT=mtp-d1 serve/run_tabby_nemochonk.sh         fixed 1-token MTP (peak 2-slot concurrency: 150 tok/s live)
+#   SPLIT=384 serve/run_tabby_nemochonk.sh            experts per layer on the CPU (0-511, default 380; more frees VRAM)
+#   VISION=0 serve/run_tabby_nemochonk.sh             disable Pixtral vision encoder (default 1; streamed layer-by-layer)
+#   NOSWAP=0 serve/run_tabby_nemochonk.sh             allow swapping the server's scope (default 1 uses systemd-run MemorySwapMax=0 on host)
+#   DRAFT=mtp-d2 serve/run_tabby_nemochonk.sh         fixed 2-token MTP
+#   DRAFT=mtp-d1 serve/run_tabby_nemochonk.sh         fixed 1-token MTP (peak 2-slot concurrency)
 #   DRAFT=dflash2 serve/run_tabby_nemochonk.sh        4.0 bpw EXL3 DFlash2 drafter (best for JSON/tools; requires local requant)
 #   DRAFT=dflash2-bf16 serve/run_tabby_nemochonk.sh   BF16 DFlash2 drafter (1.84 GB; setup/download_models.sh nemochonk-draft)
-#   DRAFT=none serve/run_tabby_nemochonk.sh           no drafting (~90 tok/s solo / ~134-152 tok/s 2-slot)
-#   PINNED=1 serve/run_tabby_nemochonk.sh             pinned host arena (default 0 uses MADV_HUGEPAGE hugepages)
+#   DRAFT=none serve/run_tabby_nemochonk.sh           no drafting
+#   PINNED=1 serve/run_tabby_nemochonk.sh             pinned host arena (EXL3_MOE_EXPERT_CACHE=1 pins 256 MiB chunks automatically)
 #   BALANCE=0 serve/run_tabby_nemochonk.sh            uniform per-layer CPU split (default 1 uses saved expert profile when warm)
 #
 # TabbyAPI ignores command-line settings when given --config, so this script refuses extra arguments and applies
@@ -28,7 +31,7 @@ CONFIG=${NEMOCHONK_CONFIG:-$ROOT/serve/config.nemochonk.yml}
 TABBY_TREE=${TABBY_TREE:-${TABBY_DIR:-$ROOT/tabbyAPI}}
 die() { echo "run_tabby_nemochonk.sh: $*" >&2; exit 1; }
 if [ $# -gt 0 ]; then
-    echo "run_tabby_nemochonk.sh: TabbyAPI ignores command-line settings with --config; edit $CONFIG (or set CTX / BATCH / SPLIT / CHUNK / VISION / DRAFT / PINNED / BALANCE)" >&2
+    echo "run_tabby_nemochonk.sh: TabbyAPI ignores command-line settings with --config; edit $CONFIG (or set CTX / BATCH / SPLIT / CHUNK / VISION / DRAFT / PINNED / BALANCE / NOSWAP)" >&2
     exit 2
 fi
 [ -f "$CONFIG" ] || die "no config at $CONFIG"
@@ -59,8 +62,8 @@ if [ -n "${SPLIT:-}" ]; then
     tag+=".s$SPLIT"
 fi
 if [ -n "${CHUNK:-}" ]; then
-    [[ $CHUNK =~ ^[1-9][0-9]{0,4}$ ]] && [ "$CHUNK" -ge 256 ] && [ "$CHUNK" -le 8192 ] ||
-        die "CHUNK should be a prefill chunk size from 256 to 8192 (e.g. 1024, 2048, 4096), not $CHUNK"
+    [[ $CHUNK =~ ^[1-9][0-9]{0,4}$ ]] && [ "$CHUNK" -ge 256 ] && [ "$CHUNK" -le 16384 ] ||
+        die "CHUNK should be a prefill chunk size from 256 to 16384 (e.g. 2048, 8192, 12288), not $CHUNK"
     grep -Eq '^  chunk_size: [0-9]+$' "$CONFIG" || die "$CONFIG has no chunk_size line to change for CHUNK"
     edits+=(-e "s/^  chunk_size: [0-9]+$/  chunk_size: $CHUNK/")
     tag+=".c$CHUNK"
@@ -141,6 +144,10 @@ case ${BALANCE:-} in
     '' | 0 | 1) ;;
     *) die "BALANCE should be 1 (heterogeneous split when expert stats exist) or 0 (uniform), not $BALANCE" ;;
 esac
+case ${NOSWAP:-} in
+    '' | 0 | 1) ;;
+    *) die "NOSWAP should be 1 (prevent swapping the server's scope on host) or 0 (allow swap), not $NOSWAP" ;;
+esac
 
 # Preflight: ensure our low-default effort template was copied by setup/install_tabby.sh so upstream's default "high"
 # cannot silently overthink hard tasks into the 65k cap.
@@ -187,7 +194,23 @@ export EXL3_DEC_Q4W=${EXL3_DEC_Q4W:-0}
 # is present in ~/.cache/exllamav3/expert_stats (falls back cleanly to uniform split on a fresh install).
 export EXL3_MOE_CPU_SWAP=${EXL3_MOE_CPU_SWAP:-0}
 export EXL3_MOE_SPLIT_BALANCE=${BALANCE:-${EXL3_MOE_SPLIT_BALANCE:-1}}
+# Moving expert cache: GPU slots follow the active text on low-priority background streams.
+export EXL3_MOE_EXPERT_CACHE=${EXL3_MOE_EXPERT_CACHE:-1}
+# Layer-streamed vision offload: keeps Pixtral vision at 0 MiB idle RAM/VRAM and streams one module at a time during
+# image encoding so vision stays enabled by default on 32 GB hosts.
+export EXL3_VISION_STREAM=${EXL3_VISION_STREAM:-auto}
+# Pure ExLlamaV3 + MIT FLA kernels only (never use Radiance GDN kernels, even if inherited).
+export EXL3_ROCM_GDN_PREFILL=0
 # Read the 1.5 GB token table from disk as needed: with image input it doesn't fit in 32 GB of RAM as well. Same speed.
 export EXL3_EMBED_STREAM=${EXL3_EMBED_STREAM:-1}
-unset CTX BATCH SPLIT CHUNK VISION DRAFT PINNED BALANCE
+noswap=${NOSWAP:-1}
+unset CTX BATCH SPLIT CHUNK VISION DRAFT PINNED BALANCE NOSWAP
+# On Linux hosts with a user systemd instance, keep the server's registered CPU-expert arena out of swap so the kernel
+# does not evict GPU-accessible pages and stall KFD queues. Probe scope creation first so a refused scope falls back
+# cleanly to direct exec; skipped automatically inside containers or when NOSWAP=0.
+if [ "$noswap" = 1 ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containerenv ] &&
+    command -v systemd-run >/dev/null 2>&1 &&
+    systemd-run --user --scope -q -p MemorySwapMax=0 true >/dev/null 2>&1; then
+    exec systemd-run --user --scope -q -p MemorySwapMax=0 "$ROOT/serve/run_tabby.sh" --config "$CONFIG"
+fi
 exec "$ROOT/serve/run_tabby.sh" --config "$CONFIG"

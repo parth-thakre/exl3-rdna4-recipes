@@ -1,7 +1,7 @@
-From 479ac3163d620306e85af33fa38c947ee5b73957 Mon Sep 17 00:00:00 2001
+From 68f864b8c24cd194443f50e3e0075ca8df2604a4 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 23:45:12 +0530
-Subject: [PATCH 08/30] CPU MoE split: fold the ROCm flag kernels into the
+Subject: [PATCH 08/45] CPU MoE split: fold the ROCm flag kernels into the
  issue and collect launches
 
 On ROCm the decode-size split handoff runs its flags as one-thread kernels
@@ -80,7 +80,7 @@ index 9f9c66ba..15ce840b 100644
      moe_split_collect_add(final_out, h_out_ptr, dev_count, slot, ho);
      // Consumption is published AFTER the readback on this same stream: the slot's next tenant
 diff --git a/exllamav3/exllamav3_ext/routing.cu b/exllamav3/exllamav3_ext/routing.cu
-index 9776ed4c..2bb5746a 100644
+index 2753cb46..d444e5a3 100644
 --- a/exllamav3/exllamav3_ext/routing.cu
 +++ b/exllamav3/exllamav3_ext/routing.cu
 @@ -7,6 +7,7 @@
@@ -91,7 +91,7 @@ index 9776ed4c..2bb5746a 100644
  #if defined(USE_ROCM)
      #include "rocm/routing_gemv_rdna.cuh"
  #endif
-@@ -1535,6 +1536,40 @@ void moe_split_map
+@@ -1542,6 +1543,40 @@ void moe_split_map
  // tail). dev_count[slot] tells the collect kernel whether the worker produced anything. With
  // `map`, also translates sel to physical slots in place and bumps the hit histogram (the
  // dynamic-placement duties of moe_split_map)
@@ -132,7 +132,7 @@ index 9776ed4c..2bb5746a 100644
  __global__ void moe_split_issue_kernel
  (
      int64_t* __restrict__ sel,           // (rows * topk,) router ids; physical slots out (map mode)
-@@ -1551,11 +1586,22 @@ __global__ void moe_split_issue_kernel
+@@ -1558,11 +1593,22 @@ __global__ void moe_split_issue_kernel
      const int h_,
      const int hi,
      const int first_cpu,
@@ -156,7 +156,7 @@ index 9776ed4c..2bb5746a 100644
      if (t == 0) s_any = 0;
      __syncthreads();
  
-@@ -1579,6 +1625,7 @@ __global__ void moe_split_issue_kernel
+@@ -1586,6 +1632,7 @@ __global__ void moe_split_issue_kernel
      if (!s_any)
      {
          __threadfence_system();
@@ -164,7 +164,7 @@ index 9776ed4c..2bb5746a 100644
          return;
      }
  
-@@ -1613,9 +1660,10 @@ __global__ void moe_split_issue_kernel
+@@ -1620,9 +1667,10 @@ __global__ void moe_split_issue_kernel
          }
      }
      __threadfence_system();
@@ -176,7 +176,7 @@ index 9776ed4c..2bb5746a 100644
  (
      at::Tensor sel,
      const c10::optional<at::Tensor>& map,
-@@ -1628,7 +1676,12 @@ void moe_split_issue
+@@ -1635,7 +1683,12 @@ void moe_split_issue
      at::Tensor dev_count,
      const int64_t slot_idx,
      const int64_t hi,
@@ -190,7 +190,7 @@ index 9776ed4c..2bb5746a 100644
  )
  {
      const at::cuda::OptionalCUDAGuard device_guard(sel.device());
-@@ -1659,11 +1712,34 @@ void moe_split_issue
+@@ -1666,11 +1719,34 @@ void moe_split_issue
          reinterpret_cast<half*>(h_x_ptr),
          reinterpret_cast<half*>(h_w_ptr),
          (int32_t*) dev_count.data_ptr(),
@@ -226,7 +226,7 @@ index 9776ed4c..2bb5746a 100644
  // Fused collect for the split path: fold the worker's partial into the routed sum straight
  // from the pinned slot (replacing the H2D memcpy, the width trim and the separate add), or
  // do nothing at all -- no PCIe reads -- when the issue kernel recorded an empty job. Loads
-@@ -1719,6 +1795,100 @@ __global__ void moe_split_collect_add_kernel
+@@ -1726,6 +1802,100 @@ __global__ void moe_split_collect_add_kernel
      final_out[i] += vo[row * ho + c];
  }
  
@@ -328,10 +328,10 @@ index 9776ed4c..2bb5746a 100644
  (
      at::Tensor final_out,
 diff --git a/exllamav3/exllamav3_ext/routing.cuh b/exllamav3/exllamav3_ext/routing.cuh
-index ceca5c94..815c6759 100644
+index fee98be4..73f8ca51 100644
 --- a/exllamav3/exllamav3_ext/routing.cuh
 +++ b/exllamav3/exllamav3_ext/routing.cuh
-@@ -91,6 +91,42 @@ void moe_split_collect_add
+@@ -92,6 +92,42 @@ void moe_split_collect_add
      const int64_t ho
  );
  

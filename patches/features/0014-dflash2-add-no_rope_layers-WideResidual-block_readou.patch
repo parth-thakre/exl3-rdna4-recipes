@@ -1,7 +1,7 @@
-From c9555ae246b9273cab9cb31fd8dc20a3210848bf Mon Sep 17 00:00:00 2001
+From 4eec4f1b971c9c7f5dce56cc7b360277cb511366 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 03:10:06 +0530
-Subject: [PATCH 14/30] dflash2: add no_rope_layers, WideResidual block_readout
+Subject: [PATCH 14/45] dflash2: add no_rope_layers, WideResidual block_readout
  taps, and CPU MoE hot-poll
 
 ---
@@ -139,7 +139,7 @@ index 4b61322d..34721397 100644
  
  
 diff --git a/exllamav3/generator/generator.py b/exllamav3/generator/generator.py
-index 6c207dd9..5264ccc5 100644
+index 92085095..ca5a4361 100644
 --- a/exllamav3/generator/generator.py
 +++ b/exllamav3/generator/generator.py
 @@ -874,20 +874,29 @@ class Generator:

@@ -10,10 +10,12 @@
 # "[/THINK]"), so Qwen3.8's "<think>" tokens never bleed through. With --config, TabbyAPI ignores other command-line
 # settings: edit this file or use serve/run_tabby_nemochonk.sh's environment overrides.
 #
-# Memory footprint: 368 of each layer's 512 routed experts live in system RAM (~24-28.5 GiB RSS depending on vision
-# offload; close memory-heavy apps on 32 GB machines) while the hot 144 experts/layer, shared experts, attention,
-# DeltaProduct, MTP head, and 256k Q4 KV cache stay in 16 GB VRAM (~14.8-15.9 GiB peak, 0 allocator retries).
-# For higher speed at 128k context, use CTX=128k SPLIT=352 (118-120 tok/s solo / 142-150 tok/s 2-slot live).
+# Memory footprint: 380 of each layer's 512 routed experts live in system RAM while the hot 132 experts/layer (tracked
+# dynamically by EXL3_MOE_EXPERT_CACHE=1), shared experts, attention, DeltaProduct, MTP head, and 256k Q4 KV cache stay
+# in 16 GB VRAM (16,214 MiB 50 ms single-stream peak across 8k-250k on 2ebd5193 with 12,288-token chunks; 0 allocator
+# retries on single-stream prefill, 1 recovered retry peaking at 16,237 MiB during the 2-concurrent 20k+30k check). Pixtral
+# vision stays enabled via EXL3_VISION_STREAM=auto (0 MiB idle RAM/VRAM, streamed layer-by-layer during image encoding).
+# For lower host RAM use, CHUNK=8192 SPLIT=368 saves ~660 MB; for 128k context, pair CTX=128k SPLIT=352 CHUNK=8192.
 network:
   # Local only; see config.example.yml for reaching it over Tailscale.
   host: 127.0.0.1
@@ -35,26 +37,28 @@ model:
   # Mistral 5 Ecosystem Open-Weight License)
   model_name: NemoChonk-Nano-95B-A7B-EXL3-SC2.60bpw
   backend: exllamav3
-  # 256k shared Q4 KV cache (max_seq_len one 256-token page below cache_size). CTX=128k SPLIT=352 frees VRAM for 16
-  # more GPU experts/layer.
+  # 256k shared Q4 KV cache (max_seq_len one 256-token page below cache_size). CTX=128k SPLIT=352 CHUNK=8192 frees VRAM
+  # for 28 more GPU experts/layer.
   max_seq_len: 261888
   cache_size: 262144
-  # 4-bit keys/values and 2,048-token prefill chunks (~1,730-1,918 tok/s prefill at 32k-128k; CHUNK=4096 reaches
-  # ~2,390 tok/s at 32k and ~2,267 tok/s at 128k with 0 allocation retries).
+  # 4-bit keys/values and 12,288-token prefill chunks (4,182-4,471 tok/s cold prefill across 8k-250k on 2ebd5193;
+  # CHUNK=8192 SPLIT=368 saves ~660 MB of host RAM).
   cache_mode: Q4
-  chunk_size: 2048
+  chunk_size: 12288
   # Up to 2 concurrent requests sharing the 256k cache. BATCH=<n> for another count.
   max_batch_size: 2
   gpu_split_auto: true
   autosplit_reserve: [512]
-  # Routed experts per MoE layer kept in system RAM and run on the CPU, out of 512. 368 fits 256k Q4 KV cleanly on a
-  # dedicated 16 GB card; 352 fits 128k Q4 KV (CTX=128k SPLIT=352); 384-400 leaves headroom next to a desktop.
-  cpu_moe_split_experts: 368
-  # Unpinned (MADV_HUGEPAGE) host arena: fast AVX-512 VBMI decode (~57.2 GB/s DDR5) and container-safe.
+  # Routed experts per MoE layer kept in system RAM and run on the CPU, out of 512. 380 makes room for 12,288-token
+  # prefill chunks with 256k Q4 KV on a dedicated 16 GB card; 368 pairs with CHUNK=8192; 352 pairs with CTX=128k
+  # CHUNK=8192; 384-400 leaves headroom next to a desktop.
+  cpu_moe_split_experts: 380
+  # Unpinned by default here; serve/run_tabby_nemochonk.sh sets EXL3_MOE_EXPERT_CACHE=1 which pins 256 MiB arena chunks.
   cpu_moe_pinned_arena: false
   # Whole-layer offload instead of the split above; kept 0 so config.yml cannot interfere.
   cpu_moe_offload_layers: 0
-  # Pixtral vision encoder in system RAM (20/20 chart OCR verified). VISION=0 saves ~1.2 GiB host RAM.
+  # Pixtral vision encoder enabled by default; EXL3_VISION_STREAM=auto streams one module at a time on GPU (0 MiB idle
+  # RAM/VRAM, bit-exact). VISION=0 disables vision.
   vision: true
   vision_offload: true
   reasoning: true
@@ -69,8 +73,8 @@ model:
 
 draft_model:
   # Built-in MTP head with adaptive reach cut (dynamic_draft + draft_confidence 0.55) and 64k sparse draft head:
-  # fastest all-rounder across coding, reasoning, prose, and 2-slot batching (103-129 tok/s solo / 140 tok/s 2-slot
-  # live in TabbyAPI at 256k; 118-120 solo / 142-150 2-slot at 128k SPLIT=352), with no extra drafter download.
+  # fastest all-rounder across coding, reasoning, prose, and 2-slot batching (115.1 coding / 122.2 prose tok/s solo on
+  # 2ebd5193 at 256k; 140 tok/s 2-slot at 256k and 142-150 2-slot at 128k SPLIT=352 on v1.7.5), with no extra drafter download.
   # For structured JSON/tool workloads, DRAFT=dflash2 uses a local 4.0 bpw EXL3 requant of
   # TensorFold/NemoChonk-Nano-95B-A7B-DFlash2 (setup/download_models.sh nemochonk-draft && setup/requant_draft.sh nemochonk).
   draft_mode: mtp
