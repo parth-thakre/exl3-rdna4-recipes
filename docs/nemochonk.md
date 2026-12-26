@@ -22,7 +22,7 @@ curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/mai
 curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=nemochonk CTX=128k SPLIT=352 CHUNK=8192 bash
 ```
 
-From an existing clone, run `MODEL=nemochonk container/run.sh`. See [container/README.md](../container/README.md#run) for all container flags. *(Note: the prebuilt image pinned in [`container/image.sh`](../container/image.sh) runs the previous `62258151` engine until the GitHub Actions container workflow publishes and re-pins a `v1.7.6+` image; host install below uses `v1.7.6+` immediately.)*
+From an existing clone, run `MODEL=nemochonk container/run.sh`. See [container/README.md](../container/README.md#run) for all container flags.
 
 ### Host install
 
