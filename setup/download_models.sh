@@ -134,11 +134,11 @@ glimmer() {
     # tower, 6-bit head at 3.0 bpw and 8-bit at 3.5 bpw). For a different shard layout, use a new folder to avoid mixing
     # shards. Update model_name in serve/config.glimmer.yml and container/config.glimmer.yml (or QUANT=3.5 in
     # serve/run_tabby_glimmer.sh) and the folders and revisions container/run.sh and container/entrypoint.sh check.
-    fetch Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw 43024710a25b9aafbe4f226686bf0855ae89421f \
+    fetch Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw 2600ac8401df57be7d25137731a1b27251adedd6 \
         "$MODELS_DIR/Muse-Glimmer-1.5-30B-EXL3-3.0bpw"
 }
 glimmer35() {
-    fetch Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw 60b5857589f3b9b815dc2023ad496fcc088e0741 \
+    fetch Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw c8628e49422e77f2ab5ce3742f21decffddbda18 \
         "$MODELS_DIR/Muse-Glimmer-1.5-30B-EXL3-3.5bpw"
 }
 glimmer_draft() {

@@ -27,7 +27,7 @@ case ${MODEL:-qwen38} in
         cfg=${GLIMMER_CONFIG:-$ROOT/serve/config.glimmer.yml}
         # Windows WDDM keeps ~1.1 GiB VRAM for the desktop; 128k + 1024-token prefill chunks fit cleanly with DFlash2
         export CTX=${CTX:-128k} CHUNK=${CHUNK:-1024} RECURRENT_CACHE=${RECURRENT_CACHE:-1024}
-        cmd=("$ROOT/serve/run_tabby_glimmer.sh" "$@") ;;
+        cmd=("$ROOT/serve/glimmer.sh" "$@") ;;
     inkling)
         gb=${WSL_MEM_MAX:-8}
         cfg=${INKLING_CONFIG:-$ROOT/serve/config.inkling.yml}

@@ -200,7 +200,10 @@ stage_tabby() {
 
 stage_models() {
     say "Weights for $MODEL"
-    capped 3 "$ROOT/setup/download_models.sh" "$MODEL"
+    case $MODEL in
+        glimmer|glimmer30) capped 3 "$ROOT/serve/glimmer.sh" download ;;
+        *) capped 3 "$ROOT/setup/download_models.sh" "$MODEL" ;;
+    esac
 }
 
 all=(preflight rocm rocdxg verify venv torchfix build tabby models)
