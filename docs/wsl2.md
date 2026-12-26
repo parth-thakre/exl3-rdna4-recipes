@@ -73,6 +73,8 @@ The OpenAI-compatible API listens at `http://127.0.0.1:8096/v1` inside WSL and i
 
 For `MODEL=qwen38`, `CTX`, `BATCH`, and extra TabbyAPI CLI flags work just like `serve/run_tabby.sh`. For `MODEL=glimmer` and `MODEL=inkling`, TabbyAPI ignores CLI flags alongside `--config`, so pass environment overrides instead (`CTX`, `BATCH`, `DRAFT`, `CHUNK`, `RESERVE`, `RECURRENT_CACHE`, `WSL_MEM_MAX`).
 
+The Glimmer setup stage uses the same pinned model and draft downloads as Linux. To prepare [live ablation](glimmer.md#runtime-ablation) at startup, use `MODEL=glimmer EXL3_LIVE_ABLATION=1 serve/run_wsl2.sh`. In a second terminal in the same WSL distribution, use `serve/glimmer.sh ablation on` or `off`. The wrapper routing has been tested with a simulated Windows memory check. The live hook still needs verification on WSL hardware.
+
 ## Memory and WDDM
 
 Two Windows behaviors shape every WSL2 profile:

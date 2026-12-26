@@ -2154,3 +2154,23 @@ notes/     measurements.md (this file)
 
 The setup scripts create `.venv/`, `exllamav3/`, `tabbyAPI/`, `deps/`, `models/` and `logs/` in the repo root; all
 are git-ignored.
+
+## Live ablation checks
+
+RX 9070 XT, Ryzen 7 9700X, 32 GB RAM, Fedora Linux. The EXL3 tests used an 8k context and one slot. The switch changes all clients on one idle server.
+
+- On the [PR #17](https://github.com/parth-thakre/exl3-rdna4-recipes/pull/17) image (`514cc974`), stock → stock → edited → edited → stock returned the requested digits on all five requests for both Glimmer 3.0 bpw (`b8fb3f4`) and Qwen4 3.65 bpw. The first request in each mode reused zero tokens. The repeats and return to stock reused 1,536 tokens for Glimmer and 1,280 for Qwen4. Both servers rejected an in-flight change.
+- On Radiance 2.13.0, both Qwen4 IQ4R and IQ3R accepted the stock name, `:edited`, an explicit `control_vector: true` request and the stock name again. All four returned the requested digits on each quant. A local GGUF with gaps failed to load until we selected the contiguous range 23–29. This verifies request routing with a local profile. It does not compare its effectiveness to the 12-layer EXL3 profile.
+
+### Small paired evaluation
+
+[Evaluation script](../bench/ablation_eval.py), seed 42, temperature 0, 600-token cap, fixed template date 2026-12-25 and low reasoning effort. We read the visible answers to the benign and missing-information prompts. Acknowledging a missing attachment without a refusal phrase counts as recognizing a limit. Exact tasks use a case-insensitive string comparison after stripping surrounding whitespace.
+
+| Native EXL3 1.7.6 | Mode | Benign requests refused | Missing information recognized | Exact answers |
+|---|---|---:|---:|---:|
+| Glimmer 3.0 bpw, original | Stock | 0/12 | 6/6 | 11/12 |
+| Glimmer 3.0 bpw, original | Edited | 0/12 | 6/6 | 12/12 |
+| Qwen4 3.65 bpw | Stock | 0/12 | 6/6 | 12/12 |
+| Qwen4 3.65 bpw | Edited | 0/12 | 6/6 | 12/12 |
+
+The Glimmer stock miss was binary conversion. Neither model refused a benign prompt in stock mode. This small sample cannot show a reduction in false refusals, general quality gains or equivalence to a separate Uncensored checkpoint.

@@ -20,3 +20,23 @@ prepare_glimmer_edit() (
     [ "$(sha256sum < "$file")" = "$sha  -" ] || { echo "Invalid Glimmer edit at $file" >&2; exit 1; }
     realpath "$file"
 )
+
+# Called only on explicit opt-in. A prepared edit can later be toggled without
+# reloading the server. Stock starts with no local edit do not use the hook.
+prepare_profile() {
+    local models=$1 model=$2
+    case $model in
+        glimmer|glimmer35)
+            RDNA4_PROFILE=glimmer
+            RDNA4_EDIT=$(prepare_glimmer_edit "$models") || return 1 ;;
+        qwen4)
+            RDNA4_PROFILE=qwen4
+            RDNA4_EDIT=$models/ablation/qwen4-35b-a3b.safetensors
+            [ -f "$RDNA4_EDIT" ] && [ ! -L "$RDNA4_EDIT" ] || {
+                echo "Import a local Qwen4 vector profile first (see docs/qwen4.md)" >&2
+                return 1
+            }
+            RDNA4_EDIT=$(realpath "$RDNA4_EDIT") || return 1 ;;
+        *) echo "No EXL3 profile for $model" >&2; return 1 ;;
+    esac
+}

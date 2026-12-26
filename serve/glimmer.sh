@@ -12,13 +12,6 @@ if [ "${1:-}" = download ]; then
     models=${MODELS_DIR:-$here/../models}
     exec bash "$here/../container/glimmer.sh" "$model" "$models" "${DRAFT_DIR:-$models}"
 fi
-case ${EXL3_ABLATION:-0} in
-    0) ;;
-    1)
-        source "$here/ablation/prepare.sh"
-        GLIMMER_EDIT=$(prepare_glimmer_edit "${MODELS_DIR:-$here/../models}")
-        export GLIMMER_EDIT PYTHONPATH="$here/ablation${PYTHONPATH:+:$PYTHONPATH}"
-        ;;
-    *) echo "EXL3_ABLATION should be 0 or 1" >&2; exit 2 ;;
-esac
+source "$here/ablation/host.sh"
+enable_control "$(dirname "$here")" glimmer "$@"
 exec "$here/run_tabby_glimmer.sh" "$@"

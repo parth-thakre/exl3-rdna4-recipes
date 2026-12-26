@@ -418,6 +418,9 @@ class CompanionHandler(tabby_telemetry.TelemetryProxyHandler):
     def post_start(self, body: dict[str, Any], query: dict[str, list[str]], model_id: str) -> Any:
         return 202, {"job_id": self.state.models.start(model_id, body).id}
 
+    def post_ablation(self, body: dict[str, Any], query: dict[str, list[str]], model_id: str) -> Any:
+        return self.state.models.set_ablation(model_id, body.get("enabled"))
+
     def post_download(self, body: dict[str, Any], query: dict[str, list[str]], model_id: str) -> Any:
         return 202, {"job_id": self.state.models.download(model_id).id}
 
@@ -453,6 +456,7 @@ ROUTES: list[Route] = [
         ("GET", r"/api/models", H.get_models),
         ("POST", r"/api/models/stop", H.post_stop),
         ("POST", r"/api/models/([\w.-]+)/start", H.post_start),
+        ("POST", r"/api/models/([\w.-]+)/ablation", H.post_ablation),
         ("POST", r"/api/models/([\w.-]+)/download", H.post_download),
         ("GET", r"/api/jobs", H.get_jobs),
         ("GET", r"/api/jobs/([0-9a-f]{32})", H.get_job),

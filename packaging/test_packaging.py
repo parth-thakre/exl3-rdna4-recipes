@@ -206,7 +206,9 @@ class AppDir(unittest.TestCase):
             for name in (
                 "serve/controller.py", "serve/companion/profiles.json", "dashboard/ui/app.js", "dashboard/ui/nemo.png",
                 "dashboard/app.js", "dashboard/styles.css", "dashboard/ui/styles.css", "dashboard/ui/views/models.js",
-                "container/run.sh",
+                "container/run.sh", "container/glimmer.sh", "container/wave3/archive.sh",
+                "serve/ablation/prepare.sh", "serve/ablation/glimmer.py", "serve/ablation/qwen4.py",
+                "serve/ablation/live.py", "serve/ablation/sitecustomize.py",
                 "container/image.sh", "container/radiance.sh", "container/radiance.yaml",
                 "container/radiance-glimmer.yaml", "container/radiance-breadchonk.yaml",
                 "container/wave3/glimmer.yaml", "container/wave3/breadchonk.yaml", "container/wave3/version.sh",

@@ -203,6 +203,9 @@ class ProfilesTest(unittest.TestCase):
 
     def test_glimmer_ablation_and_revisions(self) -> None:
         for profile in CATALOG.profiles:
+            if profile.id in ("qwen4-256k", "qwen4-1m"):
+                self.assertEqual(profile.check_overrides({"EXL3_ABLATION": 1}), {"EXL3_ABLATION": "1"})
+                continue
             if profile.id not in ("glimmer-256k", "glimmer-128k"):
                 with self.assertRaises(ApiError):
                     profile.check_overrides({"EXL3_ABLATION": "1"})
@@ -440,7 +443,7 @@ class ServerCase(TempCase):
 
 
 class SecurityTest(ServerCase):
-    CHANGES = ("/api/system/onboarding", "/api/models/qwen4-256k/start", "/api/models/stop", "/api/apps/open-webui/install", "/api/system/launch-code")
+    CHANGES = ("/api/models/glimmer-256k/ablation", "/api/system/onboarding", "/api/models/qwen4-256k/start", "/api/models/stop", "/api/apps/open-webui/install", "/api/system/launch-code")
 
     def assert_refused(self, want: int, code: str, *args: Any, **kw: Any) -> None:
         status_, headers, raw = self.request(*args, **kw)
@@ -569,6 +572,45 @@ radiance:decode_tokens_per_second{model_name="qwen4-35b-a3b",engine="0"} 131.7
             self.assertEqual(self.state.poll_status_once(), "ok")
             self.assertFalse(self.state.radiance)
             self.assertEqual(self.state.usage.model, "tabby-model")
+
+    def test_live_control_requires_an_owned_matching_server(self) -> None:
+        endpoint = "/api/models/glimmer-256k/ablation"
+        self.post(endpoint, {"enabled": "false"}, 400)
+        self.post(endpoint, {"enabled": True}, 409)
+        self.installed("glimmer-256k")
+        self.start_model("glimmer-256k", mode="desktop")
+        self.post(endpoint, {"enabled": True}, 409)
+        server = self.state.models.container(max_age=0)
+        server["live"] = True
+        with mock.patch.object(self.state.models, "container", return_value=server), mock.patch.object(
+            self.state.models, "_control", return_value="on"
+        ) as control:
+            self.post("/api/models/glimmer-128k/ablation", {"enabled": True}, 409)
+            result = self.post(endpoint, {"enabled": True}, 200)
+            self.assertTrue(result["ablation"])
+            control.assert_called_once_with("podman", server["id"], "on")
+
+    def test_qwen_catalog_only_offers_profiles_with_local_vectors(self) -> None:
+        def available():
+            return {m["id"] for m in self.get("/api/models")["models"] if m["ablation_profile"]}
+        glimmer = {"glimmer-256k", "glimmer-128k"}
+        self.assertEqual(available(), glimmer)
+        write(self.models_dir / "ablation/qwen4-35b-a3b.gguf", "fixture")
+        radiance = {"qwen4-radiance-iq4r-256k", "qwen4-radiance-iq3r-256k"}
+        self.assertEqual(available(), glimmer | radiance)
+        write(self.models_dir / "ablation/qwen4-35b-a3b.safetensors", "fixture")
+        self.assertEqual(available(), glimmer | radiance | {"qwen4-256k", "qwen4-1m"})
+
+    def test_restart_preserves_idle_switch(self) -> None:
+        self.installed("glimmer-256k")
+        self.start_model("glimmer-256k", mode="desktop", overrides={"EXL3_ABLATION": "1"})
+        server = self.state.models.container(max_age=0)
+        server.update(live=True, ablation="off")
+        with mock.patch.object(self.state.models, "container", return_value=server):
+            job = self.post("/api/models/glimmer-256k/start", {"restart": True, "confirm": ["replace_running"]})
+        self.assertEqual(self.wait_job(job["job_id"])["state"], "succeeded")
+        self.assertEqual(self.run_env()["EXL3_ABLATION"], "0")
+        self.assertEqual(self.run_env()["EXL3_LIVE_ABLATION"], "1")
 
     def test_glimmer_restart_toggles_ablation(self) -> None:
         self.installed("glimmer-256k")

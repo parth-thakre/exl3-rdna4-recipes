@@ -84,6 +84,8 @@ MODEL=qwen38 container/run.sh          # Qwen3.8-27B (~14.3 GB, 96k; CTX=128k fo
 MODEL=inkling container/run.sh         # Inkling 2 Mini (~13.3 GB, 128k; light desktop: BATCH=1 CTX=64k or DRAFT=mtp BATCH=1)
 MODEL=glimmer container/run.sh         # Muse-Glimmer-1.5-30B 3.0 bpw (~16.3 GB, 256k, 2 slots; alias: MODEL=glimmer30)
 MODEL=glimmer35 container/run.sh       # Muse-Glimmer-1.5-30B 3.5 bpw (~18.2 GB, 128k, 2 slots, higher precision)
+MODEL=glimmer EXL3_LIVE_ABLATION=1 container/run.sh  # Start stock with the shared edit ready
+container/run.sh ablation on                         # Switch an idle, prepared EXL3 server (also off, status)
 MODEL=glimmer EXL3_ABLATION=1 container/run.sh  # Optional 7 MB runtime edit shared with glimmer35
 MODEL=glimmer35 CTX=full container/run.sh      # 256k on a dedicated GPU (320k for MODEL=glimmer)
 MODEL=glimmer35 CTX=headroom container/run.sh  # 96k to leave VRAM free (192k for MODEL=glimmer)

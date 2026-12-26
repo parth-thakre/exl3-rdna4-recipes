@@ -133,8 +133,13 @@ class Models:
             if labels.get(LABEL) != "1" and config.get("Entrypoint") not in (entry, [entry]):
                 return None
             st = info["State"]
+            live = labels.get("io.exl3.live") == "1" and labels.get(LABEL) == "1"
+            mode = None
+            if live and st.get("Running"):
+                mode = self._control(engine, info["Id"], "status")
             return {
                 "id": info["Id"],
+                "live": live, "ablation": mode,
                 "launch": labels.get(f"{LABEL}.launch"),
                 "running": bool(st.get("Running")),
                 "exit_code": int(st.get("ExitCode") or 0),
@@ -145,6 +150,29 @@ class Models:
             }
         except (ValueError, KeyError, IndexError, TypeError):
             return None
+
+    @staticmethod
+    def _control(engine: str, cid: str, action: str) -> str | None:
+        code, out, err = run([engine, "exec", cid, "/opt/recipe/.venv/bin/python3", "/opt/rdna4/live.py", action], timeout=6)
+        if code == 0 and out.strip() in ("on", "off"):
+            return out.strip()
+        if action == "status":
+            return None
+        if err.strip() == "busy":
+            raise ApiError("busy", "Wait for generation to finish before changing ablation.")
+        raise ApiError("unavailable", "The model did not confirm the change. Refresh to check its mode.")
+
+    def set_ablation(self, profile_id: str, enabled: bool) -> dict[str, bool]:
+        if not isinstance(enabled, bool):
+            raise ApiError("bad_request", "enabled must be true or false")
+        profile = self.catalog.require(profile_id)
+        current = self.container(max_age=0)
+        if (not profile.data.get("ablation_profile") or not current or not current.get("live")
+                or not current["running"] or not profile.matches(current["env"]) or self.jobs.active(RUN_JOBS)):
+            raise ApiError("conflict", "Start this model with live ablation first.")
+        result = self._control(self.engine()["selected"], current["id"], "on" if enabled else "off")
+        self.container(max_age=0)
+        return {"ablation": result == "on"}
 
     def session_hint(self) -> tuple[str, int | None] | None:
         c = self.container(max_age=0)
@@ -202,7 +230,11 @@ class Models:
             if profile and container and container["running"]:
                 env = container["env"]
                 if "EXL3_ABLATION" in profile["overrides"]:
-                    out["ablation"] = env.get("EXL3_ABLATION") == "1"
+                    out["live_ablation"] = container.get("live", False)
+                    value = container.get("ablation") if out["live_ablation"] else env.get("EXL3_ABLATION", "0")
+                    out["ablation"] = None if value is None else value in ("1", "on")
+                if "RADIANCE_CONTROL_VECTOR" in profile["overrides"]:
+                    out["control_vector"] = env.get("RADIANCE_CONTROL_VECTOR") == "1"
                 if not context:
                     context = profile.expected(mode or FULL_GPU, {**env, "CTX": env.get("CTX", "").lower()})["context"]
                 if not slots:
@@ -342,7 +374,14 @@ class Models:
             env = p.settings(default)
             on_disk = p.disk_bytes(folder, env)
             keys = ("served_model", "tagline", "context", "slots", "tools", "min_ram_gb", "download_gb", "presets", "overrides")
+            family = p.data.get("ablation_profile")
+            available = family == "glimmer"
+            if family in ("qwen4", "qwen4-radiance"):
+                ext = "gguf" if family == "qwen4-radiance" else "safetensors"
+                vector = folder / f"ablation/qwen4-35b-a3b.{ext}"
+                available = vector.is_file() and not vector.is_symlink()
             rows.append({
+                "ablation_profile": family if available else None,
                 "id": p.id, "name": p.name, "backend": p.backend, **{k: p[k] for k in keys},
                 "downloaded": p.downloaded(folder, env),
                 "disk_gb": round(on_disk / 1e9, 1), "fit": modes[default]["fit"], "fit_reason": modes[default]["fit_reason"],
@@ -402,11 +441,19 @@ class Models:
             raise ApiError("bad_request", f"mode must be {' or '.join(MODES)}")
         overrides = profile.check_overrides(body.get("overrides", {}))
         last = self.store.get("last_start") or {}
-        runs = (self.container() or {}).get("env") or {}  # which the user may have started without us since
+        current = self.container() or {}
+        runs = current.get("env") or {}  # the user may have started another server since
         same = all(runs.get(k) == v for k, v in (last.get("env") or {}).items() if k != "MODEL")
         if body.get("restart") and same and last.get("profile_id") == profile.id and last.get("mode") in MODES:
             mode, usual = last["mode"], profile.settings(last["mode"])
             saved = {k: v for k, v in (last.get("env") or {}).items() if k in profile["overrides"] and usual.get(k) != v}
+            # The container environment records launch state. A live switch
+            # can have changed it since, including turning a profile off.
+            if current.get("live") and profile.matches(runs) and "EXL3_ABLATION" not in overrides:
+                if current.get("ablation") not in ("on", "off"):
+                    raise ApiError("busy", "Wait for the server to report its current mode before restarting.")
+                saved["EXL3_ABLATION"] = "1" if current["ablation"] == "on" else "0"
+                saved["EXL3_LIVE_ABLATION"] = "1"
             overrides = {**saved, **overrides}
         confirmed = confirm_list(body)
         other = self.jobs.active(RUN_JOBS)
@@ -425,7 +472,7 @@ class Models:
         fit = profile.fit(m, self.catalog.card_mib, mode)
         # With settings of their own, users may know better than the table. A card that can't run it is still a no, and so is
         # a mode that the profile doesn't have.
-        changes_fit = overrides.keys() - {"EXL3_ABLATION"}
+        changes_fit = overrides.keys() - {"EXL3_ABLATION", "EXL3_LIVE_ABLATION", "RADIANCE_CONTROL_VECTOR"}
         if fit["fit"] == "none" and (not changes_fit or not m["gpu_ok"] or profile.recipe(mode)["fit"] == "none"):
             raise ApiError("conflict", f"{profile.name} won't fit: {fit['reason']}")
         env = profile.settings(mode, overrides)

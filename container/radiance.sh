@@ -110,7 +110,28 @@ prepare_radiance() {
     if [ "$CT" = podman ] || [[ ${sec:-} == *rootless* ]]; then
         user_args+=(--user 0:0)
     fi
-    model_args=(-v "$ROOT/container/$rad_config:/radiance.yaml:ro" --cap-drop=all --security-opt=no-new-privileges)
+    local config=$ROOT/container/$rad_config vector=$MODELS/ablation/qwen4-35b-a3b
+    model_args=(--cap-drop=all --security-opt=no-new-privileges)
+    if [[ ${RADIANCE_CONTROL_VECTOR:-0} == 1 ]]; then
+        [[ -s $vector.gguf && -f $vector.gguf && ! -L $vector.gguf ]] ||
+            die "Expected a Qwen4 control vector at $vector.gguf"
+        model_args+=(-v "$vector.gguf:/models/profile.gguf:ro" -e RADIANCE_CONTROL_VECTOR=1)
+        if [[ -e $vector.json || -L $vector.json ]]; then
+            [[ -f $vector.json && ! -L $vector.json ]] || die "Invalid vector sidecar at $vector.json"
+            model_args+=(-v "$vector.json:/models/profile.json:ro")
+        fi
+        # The engine takes one YAML file. Keep the base name stock and expose
+        # a second model name for clients that cannot send control_vector.
+        vector_config=$(mktemp) || die "Can't create a temporary Radiance config"
+        trap 'rm -f -- "$vector_config"' EXIT
+        sed '/^    preload: true$/a\
+    control-vector: "off"\
+    control-vector-file: /models/profile.gguf\
+    control-vector-variant: edited' "$config" > "$vector_config" || die "Cannot prepare the vector config"
+        grep -q 'control-vector-variant: edited' "$vector_config" || die "Missing vector settings"
+        config=$vector_config
+    fi
+    model_args+=(-v "$config:/radiance.yaml:ro")
     if [ "$rad_weights" = radiance-breadchonk ]; then
         model_args+=(-e RADIANCE_CPU_TAIL=0)
     fi

@@ -14,6 +14,7 @@
       "speed_tps": 162,
       "vram_peak_mib": 15175,
       "served_model": "Qwen4-35B-A3B-EXL3-3.65bpw",
+      "ablation_profile": "qwen4",
       "container_model": "qwen4",
       "env": {"MODEL": "qwen4"},
       "requires": {"ram_gib": 28, "available_gib": 16, "ssd": true, "avx2": true},
@@ -22,6 +23,7 @@
         "full_gpu": {"max_held_mib": 900, "fit": "good", "env": {"SPLIT": "128"}, "note": "Keeps 128 of 256 experts per layer in RAM and uses the rest of the card"}
       },
       "overrides": {
+        "EXL3_ABLATION": {"label": "Runtime ablation", "values": ["0", "1"]},
         "SPLIT": {"label": "Experts per layer in RAM", "min": 128, "max": 255},
         "CTX": {"label": "Context", "values": ["64k", "128k", "256k"]},
         "BATCH": {"label": "Requests at once", "min": 1, "max": 4},
@@ -49,6 +51,7 @@
       "speed_tps": 98.2,
       "vram_peak_mib": 15398,
       "served_model": "Qwen4-35B-A3B-EXL3-3.65bpw",
+      "ablation_profile": "qwen4",
       "container_model": "qwen4",
       "env": {"MODEL": "qwen4", "CTX": "1m"},
       "requires": {"ram_gib": 28, "available_gib": 20, "ssd": true, "avx2": true},
@@ -57,6 +60,7 @@
         "full_gpu": {"max_held_mib": 150, "fit": "good", "env": {"CTX": "1m", "SPLIT": "240"}, "note": "Tested only with the card free"}
       },
       "overrides": {
+        "EXL3_ABLATION": {"label": "Runtime ablation", "values": ["0", "1"]},
         "SPLIT": {"label": "Experts per layer in RAM", "min": 240, "max": 255}
       },
       "presets": [],
@@ -78,6 +82,7 @@
       "speed_tps": 128.2,
       "vram_peak_mib": 16243,
       "served_model": "Muse-Glimmer-1.5-30B-EXL3-3.0bpw",
+      "ablation_profile": "glimmer",
       "container_model": "glimmer",
       "env": {"MODEL": "glimmer"},
       "requires": {"ram_gib": 14, "available_gib": 6},
@@ -111,6 +116,7 @@
       "speed_tps": 126.8,
       "vram_peak_mib": 15905,
       "served_model": "Muse-Glimmer-1.5-30B-EXL3-3.5bpw",
+      "ablation_profile": "glimmer",
       "container_model": "glimmer35",
       "env": {"MODEL": "glimmer35"},
       "requires": {"ram_gib": 14, "available_gib": 6},
@@ -232,6 +238,7 @@
     {
       "id": "qwen4-radiance-iq4r-256k",
       "backend": "radiance",
+      "ablation_profile": "qwen4-radiance",
       "name": "Qwen4 35B · Radiance IQ4R",
       "tagline": "Higher precision Radiance quant with a bundled DFlash2 drafter",
       "context": 262144,
@@ -250,7 +257,7 @@
         "desktop": {"fit": "none", "env": {}, "note": "Choose Full GPU for Radiance and close other GPU apps"},
         "full_gpu": {"max_held_mib": 128, "fit": "tight", "env": {}, "note": "Text only. Keep the card free and use a local NVMe SSD for the 19 GiB n-gram table"}
       },
-      "overrides": {},
+      "overrides": {"RADIANCE_CONTROL_VECTOR": {"label": "Per-request control vector", "values": ["0", "1"]}},
       "presets": [],
       "files": [
         {"dir": "radiance-iq4r", "bytes": 43512446976, "marker": "StillDeadcode/qwen4-35b-a3b-iqr-v4@55a158458c48806f745b01dc5112ec418991bf88 42c97ce4664d49c44579f32807631cf003ee82dc49c9c21de20c72ced1739f3d", "needs": ["qwen4-35b-a3b-iq4r-v4-df2-1215.rad"]}
@@ -259,6 +266,7 @@
     {
       "id": "qwen4-radiance-iq3r-256k",
       "backend": "radiance",
+      "ablation_profile": "qwen4-radiance",
       "name": "Qwen4 35B · Radiance IQ3R",
       "tagline": "Smaller Radiance download with a bundled DFlash2 drafter",
       "context": 262144,
@@ -277,7 +285,7 @@
         "desktop": {"fit": "none", "env": {}, "note": "Choose Full GPU for Radiance and close other GPU apps"},
         "full_gpu": {"max_held_mib": 128, "fit": "tight", "env": {}, "note": "Text only. Keep the card free and use a local NVMe SSD for the 19 GiB n-gram table"}
       },
-      "overrides": {},
+      "overrides": {"RADIANCE_CONTROL_VECTOR": {"label": "Per-request control vector", "values": ["0", "1"]}},
       "presets": [],
       "files": [
         {"dir": "radiance-iq3r", "bytes": 40746958848, "marker": "StillDeadcode/qwen4-35b-a3b-iqr-v4@55a158458c48806f745b01dc5112ec418991bf88 0be3650d8392a75be74faf43388d913a2fe76331567e2d2672c9436bfacfd852", "needs": ["qwen4-35b-a3b-iq3r-v4-df2-1215.rad"]}

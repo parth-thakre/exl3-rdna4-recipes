@@ -39,25 +39,27 @@ On Windows 11, `3.0 bpw` also runs under WSL2 (`128k`, DFlash2, `103–115 tok/s
 
 ## Runtime ablation
 
-In **RDNA4 Lab → Library**, expand either EXL3 Glimmer recipe and choose **Start with ablation**. For a running model choose **Restart with ablation** or **Restart in stock mode**. The restart discards the old prompt cache. All clients of that server use the selected mode.
+In **RDNA4 Lab → Library**, expand either EXL3 Glimmer recipe and choose **Start with ablation**. If you started without the profile, choose **Restart with ablation** once. After that, **Turn off** and **Turn on** switch the running model for all clients. Wait for active requests to finish.
 
 ```bash
-# Container, either quant
-MODEL=glimmer EXL3_ABLATION=1 container/run.sh
-MODEL=glimmer35 EXL3_ABLATION=1 container/run.sh
+# Start stock with the profile loaded. Use MODEL=glimmer35 for 3.5 bpw.
+MODEL=glimmer EXL3_LIVE_ABLATION=1 container/run.sh
+container/run.sh ablation on
+container/run.sh ablation status
+container/run.sh ablation off
 
-# Native host, after downloading the model
+# Alternatively, start enabled on the native host. Use another terminal for the switch.
 EXL3_ABLATION=1 serve/glimmer.sh
-QUANT=3.5 EXL3_INT8_SLICE_N=2048 EXL3_ABLATION=1 serve/glimmer.sh
+serve/glimmer.sh ablation off
 ```
 
-Run one command at a time. To return to stock, launch with `EXL3_ABLATION=0` or omit it. Stop a native server first with `serve/stop_tabby.sh`. Use the wrappers above because the image alone and the lower-level host runner do not install the hook.
+Both launchers accept either flag. `EXL3_ABLATION=1` starts enabled. With both flags unset, the default launch loads no hook and downloads no edit. Keep graphs off when using live edits. The generator checks for pending work before changing the hooks. Stock and edited requests have separate cache keys, so switching back can reuse the previous mode's cached prefix. Mode changes last for the life of the process.
 
-The first enabled launch downloads [OpenUncensored’s Glimmer edit](https://huggingface.co/OpenUncensored/Muse-Glimmer-1.5-30B-Uncensored/blob/efcdce88c6f18667ce7e03fc3b03a910c06586ef/abliteration_edit.safetensors) into `ablation/` under the models directory and checks its SHA-256. Both quants share this 7 MB file. If verification fails, move the damaged file aside and retry. The log should show `Glimmer ablation enabled on 52 text layers`.
+The first launch with a profile downloads [OpenUncensored’s Glimmer edit](https://huggingface.co/OpenUncensored/Muse-Glimmer-1.5-30B-Uncensored/blob/efcdce88c6f18667ce7e03fc3b03a910c06586ef/abliteration_edit.safetensors) into `ablation/` under the models directory and checks its SHA-256. Both quants share this 7 MB file. If verification fails, move the damaged file aside and retry. The log should show `Glimmer ablation prepared on 52 text layers`.
 
 The edit aims to reduce refusals. It projects each attention and MLP output before post-normalization, leaving the base weights, vision encoder and DFlash2 drafter unchanged. These vectors belong to Muse-Glimmer 1.5 30B. Other model families require their own edits, and the Radiance backend does not use this EXL3 hook. Applying the edit after quantization can yield different results from quantizing an already edited checkpoint.
 
-RX 9070 XT verification used the original 3.0 and 3.5 bpw weights with ExLlamaV3 1.7.6. Each quant reproduced its stock response hashes after an enabled run and restart. Both returned all eight codes in order in cold and cached 4,096-token tests. These checks cover switching and recall. They do not measure refusal rates or verify parity with the separate Uncensored quant.
+RX 9070 XT verification used the original 3.0 and 3.5 bpw weights with ExLlamaV3 1.7.6. Each quant reproduced its stock response hashes after an enabled run and restart. Both returned all eight codes in order in cold and cached 4,096-token tests. See the [live switching and evaluation results](../notes/measurements.md#live-ablation-checks) for the follow-up.
 
 ## Full GPU or headroom
 

@@ -48,6 +48,16 @@ container/run.sh stop
 MODEL=qwen4 container/run.sh                 # back to EXL3
 ```
 
+## Qwen4 control vectors
+
+Both IQ4R and IQ3R can load a local Qwen4 control vector. Put a compatible `controlvector` GGUF at `ablation/qwen4-35b-a3b.gguf` under the models directory. An optional matching `qwen4-35b-a3b.json` specifies the mode, scale and layer range. The engine requires a direction for **every** layer in the selected range. For example, a file with directions 23–29 and 35–39 can use `{"mode":"project","layer_range":[23,29]}` to apply only the first group. This changes which layers participate.
+
+```bash
+MODEL=radiance-iq4r RADIANCE_CONTROL_VECTOR=1 container/run.sh
+```
+
+In RDNA4 Lab, choose **Start with vector**. Keep using `qwen4-35b-a3b` for stock requests. Select `qwen4-35b-a3b:edited` or send `"control_vector": true` on an individual chat request to project the residuals. No reload is needed between requests. Omit the launch flag to start without loading a vector. Only these two Radiance recipes expose the option. Glimmer's EXL3 edit targets different layers and cannot be loaded here.
+
 ## Wave 3 local build
 
 Build once from a checkout with a free card. Use the same container engine and user for
@@ -78,6 +88,18 @@ actual cache capacity at startup. Free the GPU if it falls short. To switch back
 - [Breadchonk](../container/wave3/breadchonk.yaml) has one slot, adaptive MTP and a 19.5 GiB
   expert pool. Close memory-heavy apps before launching on 32 GB RAM. Each image encode
   reads the 3.11 GiB Pixtral encoder from disk, then releases its RAM. Expect some swapping.
+
+### Move a prebuilt image offline
+
+One Linux x86-64 gfx1201 image serves both Wave 3 recipes. With Skopeo and Python 3 installed, export it on the build host and transfer the archive to the target host. Obtain the printed checksum over a trusted channel.
+
+```bash
+container/wave3/archive.sh save wave3.oci.tar
+# On the destination, use the full SHA-256 printed above.
+container/wave3/archive.sh load wave3.oci.tar "$SHA256"
+```
+
+Set `CT=docker` on a Docker host. The importer checks the archive digest, platform, GPU target and patched source tree, and refuses to replace an existing image tag. The archive contains the runtime only. Model files and vectors stay separate. No public image is published by this script.
 
 ### What the build includes
 

@@ -44,7 +44,7 @@ def projected(forward, vector, strength):
     return run
 
 
-def attach(model, edit):
+def attach(model, edit, profile):
     from exllamav3.modules import TransformerBlock
 
     blocks = [m for m in model.modules if isinstance(m, TransformerBlock)]
@@ -54,21 +54,11 @@ def attach(model, edit):
     for block in blocks:
         for site in ("attn", "mlp"):
             writer = getattr(block, site)
-            writer.forward = projected(writer.forward, *edit[block.layer_idx, site])
-    print(f"Glimmer ablation enabled on {len(blocks)} text layers (edit {DIGEST[:12]})", flush=True)
+            profile.register(writer, projected(writer.forward, *edit[block.layer_idx, site]))
+    print(f"Glimmer ablation prepared on {len(blocks)} text layers (edit {DIGEST[:12]})", flush=True)
 
 
-def install(path):
-    # Only this text model class is changed. Both the vision encoder and DFlash2
-    # have their own constructors, even when they share the target's hidden size.
+def load_profile(path):
     from exllamav3.architecture.muse_glimmer import MuseGlimmerTextModel
 
-    edit = read_edit(path)
-    init = MuseGlimmerTextModel.__init__
-
-    @wraps(init)
-    def initialize(self, *args, **kwargs):
-        init(self, *args, **kwargs)
-        attach(self, edit)
-
-    MuseGlimmerTextModel.__init__ = initialize
+    return MuseGlimmerTextModel, read_edit(path), DIGEST

@@ -104,20 +104,38 @@ remove_server() {
 case ${1:-serve} in
     logs) exec "$CT" logs -f "$NAME" ;;
     stop) remove_server stop; exit ;;
+    ablation)
+        info=$("$CT" inspect --type container --format '{{.Id}} {{index .Config.Labels "io.exl3.live"}}' "$NAME") ||
+            die "No running server"
+        [[ $info =~ ^([0-9a-f]{64})\ 1$ ]] || die "Launch with EXL3_LIVE_ABLATION=1 first"
+        exec "$CT" exec "${BASH_REMATCH[1]}" /opt/recipe/.venv/bin/python3 /opt/rdna4/live.py "${2:-status}" ;;
     serve) serving=true ;;
     download) serving=false ;;
-    *) die "usage: $0 [serve|download|logs|stop]" ;;
+    *) die "usage: $0 [serve|download|logs|stop|ablation on|off|status]" ;;
 esac
 
 # Every setting is checked here, before anything is pulled, downloaded or replaced: a typo must never take down a
 # server that is already running
 bad() { echo "run.sh: $*" >&2; exit 2; }
-case ${EXL3_ABLATION:-0} in
+case ${RADIANCE_CONTROL_VECTOR:-0} in
     0) ;;
-    1) [[ $MODEL == glimmer || $MODEL == glimmer35 ]] ||
-        bad "EXL3_ABLATION=1 requires MODEL=glimmer or glimmer35" ;;
-    *) bad "EXL3_ABLATION should be 0 or 1" ;;
+    1) [[ $MODEL == radiance-iq4r || $MODEL == radiance-iq3r ]] ||
+        bad "RADIANCE_CONTROL_VECTOR requires Radiance Qwen4 IQ4R or IQ3R" ;;
+    *) bad "RADIANCE_CONTROL_VECTOR should be 0 or 1" ;;
 esac
+live=false
+for setting in EXL3_ABLATION EXL3_LIVE_ABLATION; do
+    case ${!setting:-0} in
+        0) ;;
+        1) live=true ;;
+        *) bad "$setting should be 0 or 1" ;;
+    esac
+done
+if $live; then
+    [[ $MODEL == glimmer || $MODEL == glimmer35 || $MODEL == qwen4 ]] ||
+        bad "EXL3_ABLATION requires a supported EXL3 profile"
+    [ "${EXL3_GRAPHS:-0}" = 0 ] || bad "Live ablation requires EXL3_GRAPHS=0"
+fi
 [[ $PORT =~ ^[1-9][0-9]{0,4}$ && $PORT -le 65535 ]] || bad "PORT must be a number from 1 to 65535"
 if $radiance; then
     for v in CTX BATCH VISION DRAFT SPLIT CHUNK BALANCE NGRAM_RAM PINNED QUANT IMAGE; do
@@ -216,13 +234,14 @@ elif [ "$MODEL" = nemochonk ]; then
     model_args=(${SPLIT:+-e "SPLIT=$SPLIT"} ${CHUNK:+-e "CHUNK=$CHUNK"} ${PINNED:+-e "PINNED=$PINNED"} ${VISION:+-e "VISION=$VISION"} ${BALANCE:+-e "BALANCE=$BALANCE"} ${NOSWAP:+-e "NOSWAP=$NOSWAP"})
 elif [ "$MODEL" = glimmer ] || [ "$MODEL" = glimmer35 ]; then
     model_args=(${VISION:+-e "VISION=$VISION"})
-    if [ "${EXL3_ABLATION:-0}" = 1 ]; then
-        source "$ROOT/serve/ablation/prepare.sh"
-        edit=$(prepare_glimmer_edit "$MODELS") || die "couldn't prepare the Glimmer ablation edit"
-        model_args+=(-v "$ROOT/serve/ablation:/opt/glimmer-ablation:ro"
-            -v "$edit:/opt/glimmer-edit.safetensors:ro"
-            -e PYTHONPATH=/opt/glimmer-ablation -e GLIMMER_EDIT=/opt/glimmer-edit.safetensors)
-    fi
+fi
+if $live; then
+    source "$ROOT/serve/ablation/prepare.sh"
+    prepare_profile "$MODELS" "$MODEL" || die "couldn't prepare the ablation profile"
+    model_args+=(--label io.exl3.live=1 -v "$ROOT/serve/ablation:/opt/rdna4:ro"
+        -v "$RDNA4_EDIT:/opt/rdna4-edit.safetensors:ro"
+        -e PYTHONPATH=/opt/rdna4 -e RDNA4_PROFILE="$RDNA4_PROFILE"
+        -e RDNA4_EDIT=/opt/rdna4-edit.safetensors -e RDNA4_CONTROL=/tmp/rdna4.sock)
 fi
 render=
 if $serving; then
@@ -506,15 +525,23 @@ for _ in $(seq 1 "$polls"); do
             cards=$(curl -sf -m 5 "http://127.0.0.1:$PORT/v1/models") || die "couldn't query Radiance models"
             grep -Eq "\"id\"[[:space:]]*:[[:space:]]*\"$want\"" <<<"$cards" ||
                 die "Radiance did not load $want; see: $0 logs"
+            if [[ ${RADIANCE_CONTROL_VECTOR:-0} == 1 ]]; then
+                grep -Eq "\"id\"[[:space:]]*:[[:space:]]*\"$want:edited\"" <<<"$cards" ||
+                    die "Radiance did not register $want:edited"
+            fi
             if [[ $MODEL == *-wave3 ]]; then check_wave3_cache; fi
         else
             # The model TabbyAPI actually loaded, so a mismatched image or config can't pass as the one asked for
             loaded=$(curl -sf -m 5 "http://127.0.0.1:$PORT/v1/model" | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
             [ "$loaded" = "$want" ] || die "the server loaded '${loaded:-nothing}', not $want; see: $0 logs"
-            if [ "${EXL3_ABLATION:-0}" = 1 ] &&
-               ! "$CT" logs "$server_id" 2>&1 | grep -F 'Glimmer ablation enabled on 52 text layers' >/dev/null; then
-                "$CT" stop "$server_id" >/dev/null || true
-                die "couldn't verify Glimmer ablation in the server log"
+            if $live; then
+                expected=off
+                [ "${EXL3_ABLATION:-0}" != 1 ] || expected=on
+                actual=$("$CT" exec "$server_id" /opt/recipe/.venv/bin/python3 /opt/rdna4/live.py status) || actual=
+                if [ "$actual" != "$expected" ]; then
+                    "$CT" stop "$server_id" >/dev/null || true
+                    die "couldn't verify live ablation in the server"
+                fi
             fi
         fi
         echo "ready: $want on http://127.0.0.1:$PORT/v1 (OpenAI-compatible, no API key; local only)"

@@ -46,16 +46,32 @@ const fitLabels = {good:'Good fit', tight:'Tight fit', none:'Blocked'};
 const slotCount = n => n ? n + (n === 1 ? ' slot' : ' slots') : '';
 const measured = m => m.speed_tps ? number(m.speed_tps, 0) + ' tok/s' : 'Unmeasured';
 
-function ablationControl(m, running, enabled) {
-  if (!m.overrides?.EXL3_ABLATION || m.fit === 'none' || (running && enabled == null)) return '';
+function ablationControl(m, running, active) {
+  const enabled = active?.ablation;
+  if (!m.ablation_profile || m.fit === 'none') return '';
+  if (m.ablation_profile === 'qwen4-radiance') {
+    if (running && active.control_vector) {
+      return `<p>Per-request projection is available. Use <code>qwen4-35b-a3b:edited</code> or send <code>"control_vector": true</code>. The base model stays stock.</p>`;
+    }
+    const label = running ? 'Restart with vector' : m.downloaded ? 'Start with vector' : 'Download & start with vector';
+    return `<div class="line"><strong>Qwen4 control vector</strong>
+      ${mutate('ablation', label, m.id)}</div><p>Loads your local GGUF for optional per-request projection.</p>`;
+  }
+  if (running && enabled == null) return '';
+  if (running && active.live_ablation) {
+    return `<div class="line"><strong>Runtime ablation · ${enabled ? 'On' : 'Off'}</strong>
+      ${mutate('ablation', enabled ? 'Turn off' : 'Turn on', m.id)}</div>
+      <p>Changes all clients without restarting. Finish any active requests first.</p>`;
+  }
   const label = running ? (enabled ? 'Restart in stock mode' : 'Restart with ablation') : m.downloaded ? 'Start with ablation' : 'Download & start with ablation';
   const hint = enabled ? 'Ablation is active. Restart to turn it off.' :
-    'Optional 7 MB edit from OpenUncensored. Both quants share the file. The weights stay unchanged.';
+    m.ablation_profile === 'qwen4' ? 'Uses your local Qwen4 residual profile. You can switch back while the server is running.' :
+    'Optional 7 MB edit from OpenUncensored. Both quants share it. You can switch back while the server is running.';
   return `<div class="line"><strong>Runtime ablation</strong>
     ${mutate('ablation', label, m.id)}</div><p>${hint}</p>`;
 }
 
-function recipeDetails(m, selected, running, enabled) {
+function recipeDetails(m, selected, running, active) {
   // These are launch presets. A running model may have been started with custom settings.
   const columns = Object.entries(modes).filter(([key]) => m.modes?.[key]);
   const cells = value => columns.map(([key]) => {
@@ -86,7 +102,7 @@ function recipeDetails(m, selected, running, enabled) {
         ${specs.map(([label,value]) => `<tr><th scope="row">${label}</th>${cells(value)}</tr>`).join('')}</tbody>
     </table>
     <p>${modes[selected]} · ${fitLabels[m.fit]} — ${esc(m.fit_reason || m.note)}</p>
-    ${ablationControl(m, running, enabled)}
+    ${ablationControl(m, running, active)}
   </div>`;
 }
 
@@ -110,7 +126,7 @@ function row(s, m, featured) {
           <span class="spec">${esc(subtitle)}</span>
         </span>
       </summary>
-      ${recipeDetails(m, s.mode, running, running && s.active.ablation)}
+      ${recipeDetails(m, s.mode, running, running ? s.active : null)}
     </details>
     <div class="actions" role="group" aria-label="${esc(modelName(m))}">${!m.downloaded && !running ? `<span class="size">${esc(size(m))}</span>` : ''}
       ${running ? mutate('stop','Stop','','inline-stop') : ''}${action(s, m, selected)}</div>

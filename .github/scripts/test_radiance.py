@@ -28,7 +28,7 @@ CURL = r"""
 case "$*" in
     */metrics*) printf 'radiance:kv_cache_max_tokens{model_name="%s",engine="0"} %s\n' "$EXPECTED" "${CACHE:-524288}" ;;
     */health*) printf '{"status":"ok","models":{"%s":"resident"}}' "${RESIDENT:-$EXPECTED}" ;;
-    */v1/models*) printf '{"data":[{"id":"%s"},{"id":"exl3-local"}]}' "${SERVED:-$EXPECTED}" ;;
+    */v1/models*) printf '{"data":[{"id":"%s"},{"id":"exl3-local"},{"id":"%s:edited"}]}' "${SERVED:-$EXPECTED}" "$EXPECTED" ;;
     *huggingface.co/*)
         while [[ $# -gt 0 && $1 != -o && $1 != --output ]]; do shift; done
         printf %s "${PAYLOAD:-$MODEL}" > "$2" ;;
@@ -86,6 +86,19 @@ class RadianceTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr + calls.read_text())
         return calls.read_text()
+
+    def test_control_vector_is_explicit_and_qwen_only(self):
+        self.assertNotIn("podman rm", self.launch(RADIANCE_CONTROL_VECTOR="1", ok=False))
+        base = self.root / "models/ablation"
+        base.mkdir(parents=True, exist_ok=True)
+        (base / "qwen4-35b-a3b.gguf").write_bytes(b"fixture")
+        (base / "qwen4-35b-a3b.json").write_text("{}")
+        for model in ("radiance-iq4r", "radiance-iq3r"):
+            self.assertNotIn("/models/profile.", self.launch(model=model))
+            calls = self.launch(model=model, RADIANCE_CONTROL_VECTOR="1")
+            self.assertIn("/models/profile.gguf:ro", calls)
+            self.assertIn("/models/profile.json:ro", calls)
+        self.assertNotIn("podman rm", self.launch(model="radiance-glimmer", RADIANCE_CONTROL_VECTOR="1", ok=False))
 
     def test_download_and_cached_launch(self):
         for model in self.files:
