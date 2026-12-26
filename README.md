@@ -14,10 +14,6 @@
 AppImage · Fedora RPM · Debian and Ubuntu DEB<br>
 x86-64 Linux with Docker or Podman
 
-## Get started
-
-Pick the recommended model or [compare models](#models), then select **Download & Start**.
-
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/companion-desktop-dark.png">
   <img src="docs/images/companion-desktop-light.png" width="100%" alt="Qwen3.8 27B running with 96k context in Desktop headroom mode. The GPU panel shows speed, free VRAM, and temperature.">
