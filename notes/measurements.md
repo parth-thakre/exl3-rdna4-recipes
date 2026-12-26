@@ -4,6 +4,8 @@ The detail behind the main [`README.md`](../README.md): how each profile and pat
 
 ## Contents
 
+- [Live ablation checks](#live-ablation-checks)
+- [Glimmer decoding and concurrency](#glimmer-decoding-and-concurrency)
 - [Profiles](#profiles)
   - [Context and other VRAM use (the default is 96k)](#context-and-other-vram-use-the-default-is-96k)
   - [What 128k needs, and what lowers it (2026-10-14)](#what-128k-needs-and-what-lowers-it-2026-10-14)
@@ -2174,3 +2176,34 @@ RX 9070 XT, Ryzen 7 9700X, 32 GB RAM, Fedora Linux. The EXL3 tests used an 8k co
 | Qwen4 3.65 bpw | Edited | 0/12 | 6/6 | 12/12 |
 
 The Glimmer stock miss was binary conversion. Neither model refused a benign prompt in stock mode. This small sample cannot show a reduction in false refusals, general quality gains or equivalence to a separate Uncensored checkpoint.
+
+### Published EXL3 image
+
+On 2026-12-27 IST, we repeated the paired evaluation on `ghcr.io/parth-thakre/exl3-rdna4@sha256:776e75f2221181389f11f49df1693685fb1c08c11cfd2efd7e212f5d11baefaf` after verifying the new Glimmer shard hashes. We used the same 8k context, one slot and five-request switching test.
+
+| Profile | Benign refusals, stock / edited | Missing information recognized, stock / edited | Exact answers, stock / edited | Repeat cache hits (tokens) |
+|---|---:|---:|---:|---:|
+| Glimmer 3.0 bpw, `2600ac84` | 0/12, 0/12 | 6/6, 6/6 | 12/12, 12/12 | 1,536 |
+| Glimmer 3.5 bpw, `c8628e49` | 0/12, 0/12 | 6/6, 6/6 | 12/12, 12/12 | 1,536 |
+| Qwen4 3.65 bpw, local residual profile | 0/12, 0/12 | 6/6, 6/6 | 12/12, 12/12 | 1,280 |
+
+All 180 evaluation responses finished normally. For each profile, 17 of 30 visible answer hashes differed between modes. This is a comparison of two runs, not a measure of how many answers improved. Each server refused an in-flight switch and reused zero tokens on the first request in the other mode. Switching back recovered the earlier stock prefix.
+
+## Glimmer decoding and concurrency
+
+RX 9070 XT, Ryzen 7 9700X and 32 GB RAM on Fedora. We tested each pair of `EXL3_HIP_Q_ATTN` and `EXL3_DFLASH2_TREE` flags in a fresh server on 2026-12-26 UTC. The 154,207-token test recovered all eight counts in order on both runs of all four configurations. With both flags enabled, decode rose from 60.8 to 78.4 tok/s at that depth. Cold prefill stayed near 113 seconds. The single-stream LRU prompt ran slower with both flags enabled than with either individually.
+
+| HIP | Tree-16 | LRU | Prose | Sampled prose | Two short streams | Two 67k streams, wall (s) | 67k decode | 154k decode | 154k cold prefill (s) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Off | Off | 129.6 | 73.3 | 60.0 | 180.8 | 80.6 | 70.8 | 60.8 | 113.2 |
+| On | Off | 157.2 | 71.9 | 63.6 | 202.3 | 80.6 | 74.3 | 67.3 | 113.3 |
+| Off | On | 155.5 | 81.2 | 74.1 | 180.3 | 80.8 | 74.7 | 69.5 | 113.3 |
+| On | On | 123.7 | 85.7 | 75.2 | 204.8 | 80.7 | 84.5 | 78.4 | 113.2 |
+
+[Per-request results](glimmer/matrix.csv) · [Harness](../bench/glimmer_matrix.py) · [Reproduction](../bench/README.md#glimmer-and-qwen4-runtime-checks)
+
+- We used `ghcr.io/parth-thakre/exl3-rdna4@sha256:514cc97447579052467b5c9a11f4811a279c188b32332d9619566e6ab2785401`, Honkware's separately quantized Muse-Glimmer-1.5-30B-Uncensored-exl3-SC-3.0bpw (`b61140db`) and the aktor-lab DFlash2 assistant (`8412b274`). We verified all three weight shards. No runtime edit was enabled. The server used 163,840 cache tokens, two slots, Q4 KV, 1,024-token chunks, 15 draft tokens and 16 rows.
+- Single-stream numbers are mean API decode tokens/s over two requests. The two short streams column is total completion tokens divided by pair wall time, averaged over three pairs including the first. The two long streams column times a single simultaneous pair of distinct 67,797-token prompts including prefill. Both had zero cached tokens. Other downloads were active on the host throughout the runs.
+- The exact LRU, token bucket and heat pump prompts used a fixed template date and low reasoning effort. Greedy requests used temperature 0 and top-k 1. Sampled requests used temperature 1, top-p 0.95 and top-k 64 with seed 42. The long prompts were reconstructed from RustingStrata and depot notes, using the supplied counts at 154k. Uses RustingStrata by Vasyl Trefilov. The original long fixtures and file edit were unavailable.
+- Single-stream repeat hits were 67,584 and 154,112 cached tokens. All 16 single-stream long answers returned 8/8 counts in order. Greedy visible-text hashes repeated within each configuration but changed across configurations. Changes in draft acceptance and the generated text can both affect throughput.
+- Every measured request hit its token cap. The long simultaneous streams each had a 128-token limit, leaving one with no visible text and the other with only 39 characters per pair. Those pairs measure concurrency only. All other requests allowed 600 tokens. One baseline sampled run produced no visible text. Completion speed includes reasoning tokens and says nothing about whether the prose or code was complete.

@@ -101,6 +101,8 @@ container/wave3/archive.sh load wave3.oci.tar "$SHA256"
 
 Set `CT=docker` on a Docker host. The importer checks the archive digest, platform, GPU target and patched source tree, and refuses to replace an existing image tag. The archive contains the runtime only. Model files and vectors stay separate. No public image is published by this script.
 
+We tested export and import with Podman in a separate empty local store on the RX 9070 XT. Both Wave 3 recipes passed the startup cache check and answered a short GPU request with the imported image. The Docker transfer path has not been tested.
+
 ### What the build includes
 
 The [source script](../container/wave3/source.sh) checks the public Radiance v2.13.0
