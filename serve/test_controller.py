@@ -157,14 +157,39 @@ class ProfilesTest(unittest.TestCase):
 
     def test_match_the_launcher(self) -> None:
         ids = ["qwen4-256k", "qwen4-1m", "glimmer-256k", "glimmer-128k", "qwen38-96k", "inkling-128k", "nemochonk-256k"]
-        self.assertEqual([p.id for p in CATALOG.profiles], ids)
+        self.assertEqual([p.id for p in CATALOG.profiles if p.backend == "tabby"], ids)
         for p in CATALOG.profiles:
+            if p.backend == "radiance":  # .github/scripts/test_radiance.py exercises these downloads
+                continue
             self.assertIn(p["served_model"], self.RUN_SH)
             for f in p["files"]:
                 self.assertIn(f["dir"].split("/")[-1], self.RUN_SH)
                 if f["marker"]:
                     self.assertIn(f["marker"], self.RUN_SH)
             self.assertAlmostEqual(p.total_bytes() / 1e9, p["download_gb"], delta=0.15, msg=p.id)
+
+    def test_radiance_files_and_quant_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            selectors = {p["env"]["MODEL"]: p for p in CATALOG.profiles if p.backend == "radiance"}
+            self.assertEqual(set(selectors), {"radiance-iq4r", "radiance-iq3r", "radiance-glimmer", "radiance-breadchonk",
+                                              "radiance-glimmer-wave3", "radiance-breadchonk-wave3"})
+            for selector, p in selectors.items():
+                if selector.endswith("-wave3"):
+                    self.assertEqual(p.files({}), selectors[selector.removesuffix("-wave3")].files({}))
+                self.assertEqual([x for x in selectors.values() if x.matches({"MODEL": selector})], [p])
+                self.assertAlmostEqual(p.total_bytes() / 1e9, p["download_gb"], delta=0.05)
+                self.assertFalse(p.matches({"MODEL": "qwen4"}))
+                artifact, = p.files({})
+                folder = root / artifact["dir"]
+                stamp = write(folder / ".download-complete", artifact["marker"] + "\n")
+                model = write(folder / artifact["needs"][0], "incomplete")
+                self.assertFalse(p.downloaded(root))
+                with model.open("wb") as f:
+                    f.truncate(artifact["bytes"])
+                self.assertTrue(p.downloaded(root))
+                stamp.write_text("older drafter")
+                self.assertFalse(p.downloaded(root))
 
     def test_two_modes_and_allowlist(self) -> None:
         for p in CATALOG.profiles:
@@ -248,6 +273,7 @@ here=$(dirname "$0"); echo "$*" >> "$here/calls"
 case $1 in
     --version) echo "podman version 6.2.1" ;;
     info) echo crun ;;
+    image) cat "$here/image-tree" ;;
     inspect) [ -f "$here/container.json" ] && cat "$here/container.json" ;;
     ps) echo '[]' ;;
     logs) echo "Using draft model: x" ;;
@@ -261,7 +287,7 @@ here=$(cat "$(dirname "$0")/bin"); env > "$here/env"
 [ "$MODEL" = qwen38 ] && MODEL=qwen
 cat > "$here/container.json" <<END
 [{"Id": "c$RANDOM$RANDOM$RANDOM", "State": {"Running": true, "ExitCode": 0, "StartedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"},
-  "Config": {"Env": ["MODEL=$MODEL", "CTX=$CTX", "SPLIT=$SPLIT"]}}]
+  "Config": {"Labels": {"io.exl3.companion": "1"}, "Env": ["MODEL=$MODEL", "CTX=$CTX", "SPLIT=$SPLIT"]}}]
 END
 echo "starting exl3-rdna4 ($CT, $MODEL, ${CTX:-default} context)"
 echo "ready: $MODEL on http://127.0.0.1:$PORT/v1 (OpenAI-compatible, no API key; local only)"
@@ -459,6 +485,64 @@ class SecurityTest(ServerCase):
 
 
 class ControllerSmokeTest(ServerCase):
+    def test_wave3_needs_matching_local_image(self) -> None:
+        version = (REPO / "container/wave3/version.sh").read_text()
+        write(self.tmp / "recipe/container/wave3/version.sh", version)
+
+        def modes():
+            rows = self.get("/api/models")["models"]
+            return [row["modes"]["full_gpu"] for row in rows if "wave3" in row["id"]]
+
+        write(self.bin / "image-tree", "other build")
+        blocked = modes()
+        self.assertEqual(len(blocked), 2)
+        self.assertTrue(all(m["fit"] == "none" and "container/wave3/build.sh" in m["fit_reason"] for m in blocked))
+        write(self.bin / "image-tree", version.split("WAVE3_TREE=")[1].strip())
+        ready = modes()
+        self.assertEqual(sorted(m["slots"] for m in ready), [1, 2])
+        self.assertEqual(sorted(m["draft"] for m in ready), ["dflash2", "mtp"])
+        self.assertTrue(all(m["fit"] == "tight" and m["vision"] and m["context"] == 524288 for m in ready))
+
+    def test_radiance_discovery_metrics_and_switch_back(self) -> None:
+        model = "qwen4-35b-a3b"
+        card = {"id": model, "state": "resident", "owned_by": "radiance", "max_model_len": 262144,
+                "capabilities": {"image": False}}
+        health = {"models": {model: "resident"}}
+        metrics = """
+radiance:prefill_tokens_total{model_name="qwen4-35b-a3b",engine="0"} 402
+radiance:decode_tokens_total{model_name="qwen4-35b-a3b",engine="0"} 100
+vllm:request_success_total{model_name="qwen4-35b-a3b",engine="0",finished_reason="stop"} 3
+vllm:request_success_total{model_name="qwen4-35b-a3b",engine="0",finished_reason="length"} 1
+vllm:num_requests_running{model_name="qwen4-35b-a3b",engine="0"} 1
+radiance:decode_tokens_per_second{model_name="qwen4-35b-a3b",engine="0"} 131.7
+"""
+        replies = {"/health": health, "/v1/models": {"data": [{**card, "id": "x", "parent": model}, card]},
+                   "/metrics": metrics}
+
+        def fetch(path, *args, **kwargs):
+            return (200 if path in replies else 404, replies.get(path), None, 1)
+
+        with mock.patch.object(self.state, "fetch_upstream_json", fetch):
+            self.assertEqual(self.state.poll_status_once(), "ok")
+            self.assertEqual(self.get("/v1/models")["data"][0]["max_model_len"], 262144)
+            self.assertEqual(self.state.models.model_card()["served_model"], model)
+            self.assertEqual(self.state.usage.counters, (100, 402, 4))
+            self.assertEqual(self.get("/api/usage/bar")["speed"]["now_tps"], 131.7)
+            self.assertEqual(self.request("POST", "/run/test/admin/reload", {})[0], 404)
+            health["models"][model] = card["state"] = "loading"
+            self.assertEqual(self.state.poll_status_once(), "down")
+            self.assertFalse(self.get("/v1/models")["data"])
+            replies["/v1/models"] = {"data": [{"id": "tabby-model"}]}
+            replies["/v1/model"] = {"id": "tabby-model", "parameters": {"max_seq_len": 98048}}
+            self.assertEqual(self.get("/v1/models")["data"][0]["max_model_len"], 98048)
+            self.assertFalse(self.state.radiance)
+            # A status poll can also be the first request after a CLI switch.
+            self.state.radiance = True
+            replies.update({"/health": {"status": "healthy"}, "/v1/status": {"model": "tabby-model"}})
+            self.assertEqual(self.state.poll_status_once(), "ok")
+            self.assertFalse(self.state.radiance)
+            self.assertEqual(self.state.usage.model, "tabby-model")
+
     def test_start_switch_stop_usage_bar_and_proxy(self) -> None:
         self.installed("qwen4-256k", "qwen38-96k")
         view = self.start_model("qwen4-256k")

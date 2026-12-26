@@ -170,6 +170,8 @@ class Diagnostics:
         c = self.models.container()
         if not ready or not c or not c["running"] or not engine:
             return "skip", title, "No model is running"
+        if c["env"].get("MODEL", "").startswith("radiance-"):
+            return "skip", title, "The Radiance file includes its drafter"
         if c["env"].get("DRAFT") == "none":
             return "skip", title, "Turned off"
         code, out, err = run([engine, "logs", CONTAINER], timeout=15)

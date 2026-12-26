@@ -28,6 +28,43 @@ Choose the directory matching the loaded model before [comparing results](../not
 | `gpqa_resume.sh` | Restarts `run_gpqa_all.sh` in the background after a crash or reboot. |
 | `overthink_test.py VARIANT` | Runs the 11 GPQA questions that spiralled under one effort/system-prompt variant (`xhigh-antispiral`, `medium`, `medium-antispiral`, `low`). Used to pick the anti-spiral prompt. |
 
+### Matched NemoChonk and Breadchonk prefill
+
+[`matched_prefill.py`](matched_prefill.py) uses one fixed set of six prompts across
+servers. Prepare the cases once with the EXL3 NemoChonk tokenizer and a UTF-8 corpus
+of at least 255,310 tokens. The local `cases.json` contains excerpts of that text.
+Keep it in `logs/`. Each results file contains measurements and prompt hashes only.
+
+```bash
+work=logs/matched
+python3 bench/matched_prefill.py prepare "$work" "$MODEL_DIR/tokenizer.json" "$CORPUS"
+
+# Start the corresponding recipe on loopback before each command.
+python3 bench/matched_prefill.py run "$work" "$work/wave3.jsonl" --port 8096
+python3 bench/matched_prefill.py run "$work" "$work/exl3.jsonl" --port 8096
+python3 bench/matched_prefill.py run "$work" "$work/stock.jsonl" --port 8096
+python3 bench/matched_prefill.py compare "$work"/{exl3,stock,wave3}.jsonl
+```
+
+Use a local endpoint accepting model `x` without a key. Start fresh for each recipe and
+leave other clients disconnected. The runner warms the server, then sends one request
+at a time at 32k, 128k and 250k, followed by new prompts in reverse order. Each prompt
+starts with a distinct session tag. The comparison checks hashes, order and cache use.
+It reports the mean of the two client rates per depth. Timing begins just before the
+HTTP request and ends at the first nonempty streamed text or reasoning token.
+The recall check searches only the visible answer. See the
+[matched measurements](../notes/measurements.md#matched-95b-prefill-2026-12-26).
+
+To inspect the saved measurements without a GPU, run
+
+```bash
+python3 bench/matched_prefill.py compare notes/radiance/matched/{exl3,stock,control,wave3}.jsonl
+```
+
+The control ran the local Wave 3 image with stock Breadchonk weights, configuration
+and environment. The normal `radiance-breadchonk-wave3` selector also changes the
+preset. The control is a one-off benchmark and has no launcher selector.
+
 ### GPQA dataset
 
 GPQA is gated on Hugging Face and its authors ask that it not be reposted in plain text, so it is not included here. Accept the terms at https://huggingface.co/datasets/Idavidrein/gpqa, log in with `hf auth login`, and download the CSV:

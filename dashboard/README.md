@@ -12,6 +12,15 @@
 
 The interface uses browser modules and local assets. The reference data lives in [recipes.json](data/recipes.json). The controller loads the tools on first use and queries request history while Activity is visible.
 
+### Radiance
+
+Select **Full GPU** for the [Radiance recipes](../docs/radiance.md). The 512k variants need
+the [local Wave 3 image](../docs/radiance.md#wave-3-local-build). Library shows the build
+command under **Requirements** if that image is missing. Radiance decode figures are medians
+from three short Python requests. Prefill figures use one uncached archive prompt per recipe.
+See the [matched 95B tests](../notes/measurements.md#matched-95b-prefill-2026-12-26) for a
+comparison on identical code and documentation inputs.
+
 ## Use a separate server
 
 To browse recipes and benchmarks or connect to your own TabbyAPI server, serve the same files without the controller.
@@ -21,6 +30,9 @@ python3 -m http.server 8080 --bind 127.0.0.1 --directory dashboard
 ```
 
 Open [Activity](http://127.0.0.1:8080/#activity) to connect manually. This standalone mode omits the local app's installation and hardware controls. [Demo mode](http://127.0.0.1:8080/?demo=1) simulates the full interface without a GPU or model download.
+
+Radiance disables cross-origin browser access. For Activity use RDNA4 Lab or the collector.
+Switch via Library or a launcher command. The two Radiance Qwen4 quants share a server ID.
 
 Standalone Activity waits for you to press **Connect**. After one successful connection it reconnects on reload.
 

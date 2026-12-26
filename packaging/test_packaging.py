@@ -207,7 +207,11 @@ class AppDir(unittest.TestCase):
                 "serve/controller.py", "serve/companion/profiles.json", "dashboard/ui/app.js", "dashboard/ui/nemo.png",
                 "dashboard/app.js", "dashboard/styles.css", "dashboard/ui/styles.css", "dashboard/ui/views/models.js",
                 "container/run.sh",
-                "container/image.sh", "setup/gpu_check.sh", "dashboard/index.html", "dashboard/data/recipes.json", "triage.sh", "LICENSE",
+                "container/image.sh", "container/radiance.sh", "container/radiance.yaml",
+                "container/radiance-glimmer.yaml", "container/radiance-breadchonk.yaml",
+                "container/wave3/glimmer.yaml", "container/wave3/breadchonk.yaml", "container/wave3/version.sh",
+                "container/wave3/build.sh", "container/wave3/source.sh", "container/wave3/image.sh", "container/wave3/Containerfile",
+                "setup/gpu_check.sh", "dashboard/index.html", "dashboard/data/recipes.json", "triage.sh", "LICENSE",
             ):
                 self.assertTrue((app / "recipe" / name).is_file(), name)
             files = [str(p.relative_to(appdir)) for p in appdir.rglob("*")]

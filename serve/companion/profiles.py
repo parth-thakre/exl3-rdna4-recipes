@@ -24,6 +24,7 @@ class Profile:
         self.data = data
         self.id: str = data["id"]
         self.name: str = data["name"]
+        self.backend: str = data.get("backend", "tabby")
 
     def __getitem__(self, key: str) -> Any:
         return self.data[key]
@@ -108,7 +109,16 @@ class Profile:
         for f in self.files(env):
             folder = models_dir / f["dir"]
             try:
-                marker = (folder / ".download-complete").read_text(encoding="utf-8", errors="replace")
+                stamp = folder / ".download-complete"
+                if self.backend == "radiance":
+                    # One .rad per recipe. Older drafters had exactly the same byte count.
+                    model = folder / f["needs"][0]
+                    if any(p.is_symlink() or not p.is_file() for p in (stamp, model)):
+                        return False
+                    if stamp.read_bytes().rstrip(b"\n") != f["marker"].encode() or model.stat().st_size != f["bytes"]:
+                        return False
+                    continue
+                marker = stamp.read_text(encoding="utf-8", errors="replace")
                 if (f["marker"] and f["marker"] not in marker) or not all((folder / n).is_file() for n in f["needs"]):
                     return False
             except OSError:
@@ -119,6 +129,18 @@ class Profile:
         """Bytes on disk, including files still downloading. A preallocated file counts only what was written."""
         total = 0
         for f in self.files(env):
+            if self.backend == "radiance":
+                # Ignore unrelated files, including quants set aside after a failed hash check.
+                for suffix in ("", ".part"):
+                    path = models_dir / f["dir"] / (f["needs"][0] + suffix)
+                    try:
+                        if path.is_file() and not path.is_symlink():
+                            st = path.stat()
+                            total += min(st.st_size, st.st_blocks * 512, f["bytes"])
+                            break
+                    except OSError:
+                        continue
+                continue
             stack = [models_dir / f["dir"]]
             while stack:
                 try:

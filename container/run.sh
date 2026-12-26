@@ -8,6 +8,10 @@
 #                                     (32 GB) and reads a 20.8 GB n-gram table from MODELS as it runs, so keep MODELS on an SSD
 #   CTX=1m container/run.sh           Qwen4-35B-A3B native 1M context preset (1024k Q4 KV, BATCH=1, SPLIT=240, VISION=0)
 #   SPLIT=160 container/run.sh        Qwen4 next to a desktop (~1.9 GB VRAM held): 32 more experts per layer on CPU
+#   MODEL=radiance-iq4r container/run.sh  Qwen4 on Radiance (43.5 GB, 256k, 1 slot, text only, 32 GB RAM and SSD)
+#   MODEL=radiance-iq3r container/run.sh  same with the smaller IQ3R quant (40.7 GB)
+#   MODEL=radiance-glimmer container/run.sh     Glimmer Coder393 Calib (17.9 GB)
+#   MODEL=radiance-breadchonk container/run.sh  Breadchonk 95B v3 DownBoost (39.9 GB)
 #   MODEL=nemochonk container/run.sh  NemoChonk-Nano-95B-A7B EXL3 SC2.60bpw (~34.1 GB / 31.8 GiB, 32 GB RAM, 256k, 2 slots, MTP dyn3)
 #   MODEL=qwen38 container/run.sh     Qwen3.8-27B instead (~14.3 GB, 16 GB RAM, 96k default / CTX=128k; alias: MODEL=qwen)
 #   MODEL=inkling container/run.sh    Inkling 2 Mini instead (~13.3 GB, 16 GB RAM, 128k context; CTX works the same)
@@ -19,7 +23,9 @@
 #   container/run.sh logs             follow the server log
 #   container/run.sh stop
 #
-# Environment: MODEL (qwen4, nemochonk, qwen38/qwen, inkling, glimmer/glimmer30 or glimmer35, default qwen4), CTX
+#   MODEL=radiance-glimmer-wave3 or radiance-breadchonk-wave3 after container/wave3/build.sh
+# Radiance uses its own image and fixed settings. The model tuning and IMAGE variables below apply to EXL3.
+# Environment: MODEL (default qwen4), CTX
 # (context; default the config's 256k for qwen4/nemochonk/glimmer, with CTX=1m for Qwen4's native 1M preset, 96k for
 # qwen38, 128k for inkling and glimmer35), BATCH (requests decoded together; default 4 for qwen4, 3 for qwen38/inkling,
 # 2 for glimmer/glimmer35/nemochonk), VISION=0|1 (Qwen4, Muse-Glimmer and NemoChonk: vision tower on/off, default 1, off
@@ -42,17 +48,18 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 source "$ROOT/container/image.sh"
-IMAGE=${IMAGE:-$IMAGE_REPO@$IMAGE_DIGEST}
 MODELS=${MODELS:-${XDG_CACHE_HOME:-$HOME/.cache}/exl3-rdna4/models}
 PORT=${PORT:-8096}
 MODEL_RAW=${MODEL:-qwen4}
 MODEL=$MODEL_RAW
 [ "$MODEL" = qwen38 ] && MODEL=qwen
 [ "$MODEL" = glimmer30 ] && MODEL=glimmer
+radiance=false
 case $MODEL in
+    radiance-iq4r | radiance-iq3r | radiance-glimmer | radiance-breadchonk | radiance-glimmer-wave3 | radiance-breadchonk-wave3) radiance=true ;;
     qwen4 | inkling | glimmer | glimmer35 | nemochonk) CTX=${CTX:-} ;;
     qwen) CTX=${CTX:-96k} ;;
-    *) echo "run.sh: MODEL should be qwen4, nemochonk, qwen38 (or qwen), inkling, glimmer or glimmer35, not $MODEL_RAW" >&2; exit 2 ;;
+    *) echo "run.sh: MODEL should be qwen4, nemochonk, qwen38 (or qwen), inkling, glimmer, glimmer35, radiance-iq4r, radiance-iq3r, radiance-glimmer, radiance-breadchonk, radiance-glimmer-wave3 or radiance-breadchonk-wave3, not $MODEL_RAW" >&2; exit 2 ;;
 esac
 NAME=exl3-rdna4
 
@@ -76,9 +83,26 @@ if [ -z "${CT:-}" ]; then
     fi
 fi
 
+# Don't replace an unrelated container with the same name. Older EXL3 servers predate
+# the ownership label. Remove the inspected ID so a concurrent start cannot change the target.
+remove_server() {
+    local info id
+    if ! info=$("$CT" inspect --type container --format '{{.Id}} {{index .Config.Labels "io.exl3.companion"}} {{json .Config.Entrypoint}}' "$NAME" 2>/dev/null); then
+        # The usual first launch. A name conflict at run time will still fail safely.
+        [ "$1" = replace ] || die "couldn't find $NAME to stop with $CT"
+        return 0
+    fi
+    id=${info%% *}
+    # Podman 4 reports Entrypoint as a string, newer engines as an array.
+    [[ $id =~ ^[0-9a-f]{64}$ && ( $info == "$id 1 "* || $info == *' ["/opt/recipe/container/entrypoint.sh"]' ||
+        $info == *' "/opt/recipe/container/entrypoint.sh"' ) ]] ||
+        die "refusing to remove an unrelated container named $NAME"
+    "$CT" rm -f "$id" >/dev/null || die "couldn't stop $NAME"
+}
+
 case ${1:-serve} in
     logs) exec "$CT" logs -f "$NAME" ;;
-    stop) exec "$CT" rm -f "$NAME" ;;
+    stop) remove_server stop; exit ;;
     serve) serving=true ;;
     download) serving=false ;;
     *) die "usage: $0 [serve|download|logs|stop]" ;;
@@ -87,6 +111,16 @@ esac
 # Every setting is checked here, before anything is pulled, downloaded or replaced: a typo must never take down a
 # server that is already running
 bad() { echo "run.sh: $*" >&2; exit 2; }
+[[ $PORT =~ ^[1-9][0-9]{0,4}$ && $PORT -le 65535 ]] || bad "PORT must be a number from 1 to 65535"
+if $radiance; then
+    for v in CTX BATCH VISION DRAFT SPLIT CHUNK BALANCE NGRAM_RAM PINNED QUANT IMAGE; do
+        [ -z "${!v:-}" ] || bad "$v does not apply to MODEL=$MODEL"
+    done
+    CTX=
+    source "$ROOT/container/radiance.sh"
+else
+    IMAGE=${IMAGE:-$IMAGE_REPO@$IMAGE_DIGEST}
+fi
 if [ "$MODEL" != qwen4 ]; then
     [ -z "${NGRAM_RAM:-}" ] || bad "NGRAM_RAM only applies to MODEL=qwen4, not MODEL=$MODEL_RAW"
 fi
@@ -249,19 +283,21 @@ download() {
         ${COMPANION_JOB:+--label "io.exl3.companion.job=$COMPANION_JOB"} "${user_args[@]}" -v "$MODELS:/models" "$IMAGE" download "$1"
 }
 # The draft lives in draft/ (so the API lists only the main model); move one downloaded before that
-if [ -d "$MODELS/Qwen3.8-27B-DFlash2-EXL3-3.0bpw" ] && [ ! -e "$MODELS/draft/Qwen3.8-27B-DFlash2-EXL3-3.0bpw" ]; then
+if ! $radiance && [ -d "$MODELS/Qwen3.8-27B-DFlash2-EXL3-3.0bpw" ] && [ ! -e "$MODELS/draft/Qwen3.8-27B-DFlash2-EXL3-3.0bpw" ]; then
     mkdir -p "$MODELS/draft" && mv "$MODELS/Qwen3.8-27B-DFlash2-EXL3-3.0bpw" "$MODELS/draft/" || die "can't move the draft into $MODELS/draft"
 fi
-# Warn early on low-RAM hosts before pulling the ~7 GB / ~17 GB image, since Qwen4 and NemoChonk offload routed
-# experts into system RAM.
-if [ "$MODEL" = qwen4 ]; then
-    mem_gib=$(awk '$1 == "MemTotal:" {print int($2 / 1048576)}' /proc/meminfo 2>/dev/null || echo)
+# Warn before pulling the image for a profile that offloads routed experts into system RAM.
+mem_gib=$(awk '$1 == "MemTotal:" {print int($2 / 1048576)}' /proc/meminfo 2>/dev/null || echo)
+if $radiance; then
+    if [ -n "$mem_gib" ] && [ "$mem_gib" -lt 28 ]; then
+        echo "warning: this machine has ${mem_gib} GiB of RAM. The Radiance profiles need 32 GB and a local SSD." >&2
+    fi
+elif [ "$MODEL" = qwen4 ]; then
     if [ -n "$mem_gib" ] && [ "$mem_gib" -lt 24 ]; then
         echo "warning: this machine has ${mem_gib} GiB of RAM; Qwen4 keeps half (or 240/256 at CTX=1m) of its routed" \
              "experts in RAM (~12-16 GiB drop) and was tested on 32 GB. Use MODEL=qwen38 or MODEL=inkling on 16 GB RAM." >&2
     fi
 elif [ "$MODEL" = nemochonk ]; then
-    mem_gib=$(awk '$1 == "MemTotal:" {print int($2 / 1048576)}' /proc/meminfo 2>/dev/null || echo)
     if [ -n "$mem_gib" ] && [ "$mem_gib" -lt 28 ]; then
         echo "warning: this machine has ${mem_gib} GiB of RAM; NemoChonk keeps 380/512 experts in RAM" \
              "and requires 32 GB RAM minimum. Use MODEL=glimmer, MODEL=qwen38 or MODEL=inkling on 16 GB RAM." >&2
@@ -270,11 +306,16 @@ fi
 # Pull the image before anything else uses it: the capability probes below hide their output, and a running server
 # shouldn't be stopped until its new image is here
 image_pulled=false
-if ! "$CT" image inspect "$IMAGE" >/dev/null 2>&1; then
-    echo "pulling $IMAGE (~7 GB download, ~17 GB unpacked)"
+if [[ $MODEL == *-wave3 ]]; then
+    # This is a local build, never a registry fallback. Check before stopping a healthy server.
+    tree=$("$CT" image inspect --format '{{index .Config.Labels "radiance.wave3.tree"}}' "$IMAGE" 2>/dev/null || true)
+    [[ $tree == "$WAVE3_TREE" ]] || die "build the Wave 3 image first: CT=$CT container/wave3/build.sh"
+elif ! "$CT" image inspect "$IMAGE" >/dev/null 2>&1; then
+    if $radiance; then echo "pulling $IMAGE (Radiance, ~523 MB download)"
+    else echo "pulling $IMAGE (~7 GB download, ~17 GB unpacked)"; fi
     "$CT" pull "$IMAGE" || die "couldn't pull $IMAGE"
     image_pulled=true
-    echo "older versions stay on disk (~17 GB each); see them with: $CT images $IMAGE_REPO"
+    $radiance || echo "older versions stay on disk (~17 GB each); see them with: $CT images $IMAGE_REPO"
 fi
 # Probe a feature inside $IMAGE; pull once if the local image lacks it, then re-check.
 image_has() {
@@ -295,7 +336,10 @@ require_image_feature() {
         image_has "$@" || die "$die_msg"
     fi
 }
-if [ "$MODEL" = inkling ]; then
+server_cmd=()
+if $radiance; then
+    prepare_radiance
+elif [ "$MODEL" = inkling ]; then
     # Images published before 2026-12-03 know only Qwen: they'd download and serve Qwen whatever MODEL says. Those
     # from 2026-12-03 serve Inkling with its MTP head and don't download the DFlash2 drafter. Pull once if the local
     # image is either.
@@ -424,20 +468,26 @@ fi
 
 # Your EXL3_* settings and ROCm debug variables; not EXL3_MODELS (the image's /models) or EXL3_TREE (a host path)
 env_args=() passed=()
-while read -r v; do
-    [[ $v =~ ^(EXL3_.+|AMD_LOG_LEVEL|AMD_LOG_MASK|AMD_SERIALIZE_KERNEL|AMD_SERIALIZE_COPY|HIP_LAUNCH_BLOCKING)$ ]] || continue
-    [[ $v = EXL3_MODELS || $v = EXL3_TREE ]] && continue
-    env_args+=(-e "$v=${!v}") passed+=("$v=${!v}")
-done < <(compgen -e)
-[ ${#passed[@]} -eq 0 ] || echo "passing to the container: ${passed[*]}"
+if ! $radiance; then
+    model_args+=(-v "$MODELS:/models:ro")
+    while read -r v; do
+        [[ $v =~ ^(EXL3_.+|AMD_LOG_LEVEL|AMD_LOG_MASK|AMD_SERIALIZE_KERNEL|AMD_SERIALIZE_COPY|HIP_LAUNCH_BLOCKING)$ ]] || continue
+        [[ $v = EXL3_MODELS || $v = EXL3_TREE ]] && continue
+        env_args+=(-e "$v=${!v}") passed+=("$v=${!v}")
+    done < <(compgen -e)
+    [ ${#passed[@]} -eq 0 ] || echo "passing to the container: ${passed[*]}"
+fi
 
-"$CT" rm -f "$NAME" >/dev/null 2>&1 || true
-"$CT" run -d --name "$NAME" "${gpu_args[@]}" "${user_args[@]}" --shm-size 8g \
+remove_server replace
+server_id=$("$CT" run -d --name "$NAME" --label io.exl3.companion=1 ${COMPANION_JOB:+--label "io.exl3.companion.launch=$COMPANION_JOB"} \
+    "${gpu_args[@]}" "${user_args[@]}" --shm-size 8g \
     -e MODEL="$MODEL" ${CTX:+-e CTX="$CTX"} ${BATCH:+-e BATCH="$BATCH"} ${DRAFT:+-e DRAFT="$DRAFT"} \
-    "${model_args[@]}" "${env_args[@]}" -p "127.0.0.1:$PORT:8096" -v "$MODELS:/models:ro" "$IMAGE" >/dev/null || die "the container didn't start"
+    "${model_args[@]}" "${env_args[@]}" -p "127.0.0.1:$PORT:8096" "$IMAGE" "${server_cmd[@]}") ||
+    die "the container didn't start"
 # Seconds-long polls: 6 minutes for qwen, inkling and glimmer, 10 for qwen4, whose cold load (39.6 GB on disk, half of
 # its routed experts in RAM; longer with NGRAM_RAM=1, which reads the 20.8 GB table into RAM) can take a few minutes
 case $MODEL in
+    radiance-*) want=$rad_id polls=300 ;;
     inkling) want=Inkling-2-Mini-EXL3-3.6bpw polls=120 ;;
     glimmer) want=Muse-Glimmer-1.5-30B-EXL3-3.0bpw polls=120 ;;
     glimmer35) want=Muse-Glimmer-1.5-30B-EXL3-3.5bpw polls=120 ;;
@@ -445,16 +495,25 @@ case $MODEL in
     nemochonk) want=NemoChonk-Nano-95B-A7B-EXL3-SC2.60bpw polls=200 ;;
     *) want=Qwen3.8-27B-EXL3-SC3.0bpw-H4 polls=120 ;;
 esac
-if [ "$MODEL" = qwen4 ] || [ "$MODEL" = nemochonk ]; then
+if $radiance || [ "$MODEL" = qwen4 ] || [ "$MODEL" = nemochonk ]; then
     echo "starting $NAME ($CT, $MODEL, ${CTX:-default} context); loading takes a few minutes from a cold disk cache"
 else
     echo "starting $NAME ($CT, $MODEL, ${CTX:-default} context); loading the model takes a minute or two"
 fi
 for _ in $(seq 1 "$polls"); do
-    if curl -sf -m 2 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
-        # The model TabbyAPI actually loaded, so a mismatched image or config can't pass as the one asked for
-        loaded=$(curl -sf -m 5 "http://127.0.0.1:$PORT/v1/model" | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
-        [ "$loaded" = "$want" ] || die "the server loaded '${loaded:-nothing}', not $want; see: $0 logs"
+    if health=$(curl -sf -m 2 "http://127.0.0.1:$PORT/health") &&
+       { ! $radiance || grep -Eq "\"$want\"[[:space:]]*:[[:space:]]*\"resident\"" <<<"$health"; }; then
+        if $radiance; then
+            # Preloaded model. Radiance reports its ID alongside the aliases on the plural route.
+            cards=$(curl -sf -m 5 "http://127.0.0.1:$PORT/v1/models") || die "couldn't query Radiance models"
+            grep -Eq "\"id\"[[:space:]]*:[[:space:]]*\"$want\"" <<<"$cards" ||
+                die "Radiance did not load $want; see: $0 logs"
+            if [[ $MODEL == *-wave3 ]]; then check_wave3_cache; fi
+        else
+            # The model TabbyAPI actually loaded, so a mismatched image or config can't pass as the one asked for
+            loaded=$(curl -sf -m 5 "http://127.0.0.1:$PORT/v1/model" | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+            [ "$loaded" = "$want" ] || die "the server loaded '${loaded:-nothing}', not $want; see: $0 logs"
+        fi
         echo "ready: $want on http://127.0.0.1:$PORT/v1 (OpenAI-compatible, no API key; local only)"
         exit 0
     fi

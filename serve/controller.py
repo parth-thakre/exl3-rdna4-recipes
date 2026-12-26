@@ -40,11 +40,13 @@ import hmac
 import http.client
 import json
 import os
+import posixpath
 import re
 import signal
 import socket
 import sys
 import threading
+import urllib.parse
 import webbrowser
 from pathlib import Path
 from typing import Any, Callable
@@ -145,9 +147,15 @@ class CompanionHandler(tabby_telemetry.TelemetryProxyHandler):
                 if file is not None:
                     self._send_static(path, file)
                     return True
-                if reads and re.fullmatch(r"(/run/[^/]+)?/v1/models", path):
+                # Check the effective upstream route, including requests with a run ID.
+                run = tabby_telemetry.RUN_PATH_RE.match(path)
+                route = urllib.parse.unquote(run[2] if run else path)
+                route = posixpath.normpath("/" + route.lstrip("/"))
+                if reads and route == "/v1/models":
                     return self._models_alias()
-                return False  # TabbyAPI's own routes
+                if route == "/admin" or route.startswith("/admin/"):
+                    raise ApiError("not_found", "Server administration is not exposed here")
+                return False  # model server routes
             except ApiError as exc:
                 self._refuse(exc)
         except (BrokenPipeError, ConnectionResetError):
@@ -295,10 +303,8 @@ class CompanionHandler(tabby_telemetry.TelemetryProxyHandler):
             self.wfile.write(data)
 
     def _models_alias(self) -> bool:
-        """GET /v1/models. TabbyAPI ignores the model name in a request, so this one always reaches what is loaded."""
-        code, data, err, _ = self.state.fetch_upstream_json(
-            "/v1/model", self._extract_caller_upstream_auth(), timeout=MODEL_TIMEOUT_S
-        )
+        """TabbyAPI accepts any model name. The Radiance config declares the same public alias."""
+        code, data, err, _ = self.state.fetch_model(self._extract_caller_upstream_auth(), timeout=MODEL_TIMEOUT_S)
         if code in (401, 403):
             return False  # let TabbyAPI ask for its key
         row = {"id": MODEL_ALIAS, "object": "model", "created": 0, "owned_by": "exl3", "max_model_len": None}

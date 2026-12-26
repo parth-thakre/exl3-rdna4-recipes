@@ -1,0 +1,2 @@
+WAVE3_IMAGE=localhost/radiance-wave3:2.13.0-gfx1201
+WAVE3_TREE=6079d3f0bf92f6de104b2d4e20ee44edcc9ae18a

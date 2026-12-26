@@ -22,10 +22,11 @@ function specs(m) {
 function size(m) {
   return m.downloaded ? 'Downloaded' : m.disk_gb > 0 ? gb(m.disk_gb) + ' saved' : gb(m.download_gb);
 }
+export const canUseFullGpu = m => m.fit === 'none' && ['good', 'tight'].includes(m.modes?.full_gpu?.fit);
 function action(s, m, selected, first = false) {
   const running = s.active?.state === 'ready';
   const current = running && s.active.id === m.id;
-  const switching = current && s.active.mode && s.active.mode !== s.mode && m.modes?.[s.mode];
+  const switching = current && s.active.mode && s.active.mode !== s.mode && m.modes?.[s.mode] && m.fit !== 'none';
   if (current && !switching) {
     const chat = s.apps.find(app => app.id === 'open-webui');
     if (chat?.actions?.includes('open') && chat.url) return button('open', 'Open Chat', chat.id, 'primary');
@@ -61,7 +62,7 @@ function recipeDetails(m, selected) {
   ];
   if (columns.some(([key]) => m.modes[key].env?.SPLIT)) specs.splice(4, 0, ['Experts in RAM per layer', r => r.env?.SPLIT]);
   const features = [m.min_ram_gb && gb(m.min_ram_gb) + ' system RAM', m.vision && 'Vision',
-    m.tools && 'Tool calls', m.downloaded && m.disk_gb > 0 && gb(m.disk_gb) + ' on disk'];
+    m.tools && 'Tool calls', m.backend === 'radiance' && 'Local SSD', m.downloaded && m.disk_gb > 0 && gb(m.disk_gb) + ' on disk'];
   return `<div class="recipe">
     <strong>${esc(m.served_model)}</strong>
     <p>${esc(features.filter(Boolean).join(' · '))}</p>
@@ -83,18 +84,18 @@ function row(s, m, featured) {
   const running = s.active?.state === 'ready' && s.active.id === m.id;
   const selected = featured === m && m.fit !== 'none' && s.active?.state !== 'ready';
   const mark = m.id.startsWith('glimmer') ? 'glimmer' : m.id.startsWith('qwen') ? 'qwen'
-    : m.id.startsWith('inkling') ? 'inkling' : m.id.startsWith('nemochonk') ? 'nemo' : 'models';
+    : m.id.startsWith('inkling') ? 'inkling' : m.id.startsWith('nemochonk') || m.id.startsWith('breadchonk') ? 'nemo' : 'models';
   const subtitle = (running
     ? [context(s.active), slotCount(s.active.slots), modes[s.active.mode] || 'Preset unknown']
     : [context(m), slotCount(m.slots), m.fit !== 'none' && measured(m)]).filter(Boolean).join(' · ');
-  const status = running ? '' : [selected && 'Recommended', m.fit !== 'good' && fitLabels[m.fit]].filter(Boolean).join(' · ');
+  const status = running ? '' : [selected && 'Recommended', canUseFullGpu(m) ? 'Full GPU only' : m.fit !== 'good' && fitLabels[m.fit]].filter(Boolean).join(' · ');
   return `<div class="model${running ? ' running' : ''}">
     <details id="recipe-${esc(m.id)}">
       <summary>
         <span class="family ${mark}">${icon(mark)}</span>
         <span class="description">
           <span class="identity"><strong>${esc(modelName(m))}</strong>
-            ${status ? `<span class="fit ${esc(m.fit)}">${esc(status)}</span>` : ''}${icon('chevron')}
+            ${status ? `<span class="fit ${canUseFullGpu(m) ? 'tight' : esc(m.fit)}">${esc(status)}</span>` : ''}${icon('chevron')}
           </span>
           <span class="spec">${esc(subtitle)}</span>
         </span>

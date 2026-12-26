@@ -1,0 +1,44 @@
+# Radiance 2.13.0, Qwen4 IQ4R or IQ3R. run.sh mounts the chosen file and publishes only on host loopback.
+server:
+  no-cors: true
+  host: 0.0.0.0
+  port: 8096
+
+memory:
+  gpu-headroom-mib: 128
+  host-mib: 24576
+  host-headroom-mib: 4096
+
+scheduler:
+  max-in-flight: 1
+  load-timeout: 900s
+
+models:
+  qwen4-35b-a3b:
+    aliases: [exl3-local, x]
+    model: /models/qwen4.rad
+    preload: true
+    tp: 1
+    max-num-seqs: 1
+    max-model-len: 262144
+    max-num-batched-tokens: 4096
+    kv-cache-dtype: i4r
+    mm-max-patches: 0
+
+    placement: expert_tiered
+    host-pool-mib: 16384
+    embedding-placement: ram
+    ngram-placement: disk
+    weights-disk-tier: true
+    copyless-residents: true
+    flex:
+      experts:
+        min-mib: 4096
+    checkpoint-slots: 16
+    checkpoint-interval: 2048
+    prefix-cache-mib: 1024
+
+    num-speculative-tokens: 3
+    draft-window: adaptive
+    draft-depth0: on
+    draft-hybrid: on

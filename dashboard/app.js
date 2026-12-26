@@ -455,7 +455,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
       ['Dataset updated', m.updated_date],
     ];
     $('#footer').innerHTML = `<div class="wrap foot__row">
-      <p class="foot__pin">Reference build · ExLlamaV3 <code>${esc(m.exllamav3_short)}</code> and TabbyAPI <code>${esc(m.tabby_short)}</code>, ${esc(gpuBadge(d).name)}</p>
+      <p class="foot__pin">EXL3 profiles use ExLlamaV3 <code>${esc(m.exllamav3_short)}</code> and TabbyAPI <code>${esc(m.tabby_short)}</code>, ${esc(gpuBadge(d).name)}</p>
       <details class="foot__d"><summary>Reference rig and sources</summary>
         <div class="foot__grid">
           <table class="kv-table"><tbody>${Object.entries(d.hardware).map(([k, v]) => `<tr><th scope="row">${esc(hwLabels[k] || k)}</th><td>${esc(v)}</td></tr>`).join('')}</tbody></table>
@@ -488,8 +488,11 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
     { value: '64-96k', label: '64–96k', lo: 65536, hi: 98304 },
     { value: '128k', label: '128k', lo: 98305, hi: 131072 },
     { value: '256k', label: '256k', lo: 131073, hi: 262144 },
-    { value: '1m', label: '1M', lo: 262145, hi: Infinity },
+    { value: '512k', label: '512k', lo: 262145, hi: 524288 },
+    { value: '1m', label: '1M', lo: 524289, hi: Infinity },
   ];
+
+  const isRadiance = (p) => servingFamilies()[p?.family]?.backend === 'radiance';
 
   function filterDefs(d) {
     const P = d.profiles;
@@ -550,7 +553,10 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
     const m = p.metrics;
     const first = (v) => { const x = parseFloat(String(v == null ? '' : v).replace(/,/g, '')); return Number.isFinite(x) ? x : null; };
     if (workload === 'prose') return { v: first(m.prose_tps), txt: splitMetric(m.prose_tps).big, label: 'prose speed', short: 'prose' };
-    if (workload === 'agents') return { v: m.code_max_batch_tps, txt: fv(m, 'code_max_batch_tps'), label: 'total speed across sessions', short: 'all sessions' };
+    if (workload === 'agents') {
+      const key = p.max_batch_size === 1 ? 'code_1x_tps' : 'code_max_batch_tps';
+      return { v: m[key], txt: fv(m, key), label: 'total speed across sessions', short: 'all sessions' };
+    }
     return { v: m.code_1x_tps, txt: fv(m, 'code_1x_tps'), label: 'single-stream coding speed', short: 'coding' };
   }
 
@@ -639,6 +645,14 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
     </section>`;
   }
 
+  function radianceRequirements(p) {
+    return `<section>
+      <h3 class="sub">Running Radiance</h3>
+      <p class="note-line">Use a Linux container with the GPU free. ${esc(servingFamilies()[p.family].requirements)}</p>
+      ${p.vram_peak_mib != null ? `<p class="vram__note">The card peaked at ${fv(p, 'vram_peak_mib')} MiB.</p>` : ''}
+    </section>`;
+  }
+
   function perfTable(p) {
     const m = p.metrics;
     const n = p.max_batch_size;
@@ -647,15 +661,17 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
     const wl = state.filters.workload;
     const rows = [
       { key: 'coding', label: 'Coding, one stream', v: fv(m, 'code_1x_tps') },
+      m.cold_prefill_tps != null ? { key: 'cold', label: `Cold prefill, ${fmt(m.cold_prompt_tokens)} tokens`, v: fv(m, 'cold_prefill_tps') } : null,
       n > 1 && m.code_max_batch_tps != null ? { key: 'agents', label: `Coding, ${n} sessions together`, v: fv(m, 'code_max_batch_tps') } : null,
       prose.big ? { key: 'prose', label: 'Prose, sampled', v: prose.big } : null,
       pre.big ? { key: 'prefill', label: `Prompt processing${pre.rest ? ` ${pre.rest.replace(/^@\s*/, 'at ').replace(/\s*\([^)]*\)\s*$/, '')}` : ''}`, v: pre.big } : null,
       m.prefill_252k_tps != null ? { key: 'prefill252', label: 'Prompt processing at 252k', v: fv(m, 'prefill_252k_tps') } : null,
     ].filter(Boolean);
-    const hot = wl === 'prose' ? 'prose' : wl === 'agents' ? 'agents' : 'coding';
+    const hot = wl === 'prose' ? 'prose' : wl === 'agents' && n > 1 ? 'agents' : 'coding';
     return `<section aria-labelledby="perf-t-${esc(p.id)}">
       <h3 class="sub" id="perf-t-${esc(p.id)}">Measured speed <span class="sub__u">tok/s</span></h3>
       <table class="kv-table kv-table--perf"><tbody>${rows.map((r) => `<tr class="${r.key === hot ? 'is-key' : ''}"><th scope="row">${esc(r.label)}</th><td>${esc(r.v == null ? '—' : r.v)}</td></tr>`).join('')}</tbody></table>
+      ${isRadiance(p) ? `<p class="note-line">Median of three short Python prompts.${m.cold_prefill_tps ? ' One cold prefill run.' : ''}</p>` : ''}
     </section>`;
   }
 
@@ -676,7 +692,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
   function inspector(row, ev, nearest) {
     const p = row.p;
     const candidates = session.models.filter(model => model.served_model === servingFamilies()[p.family]?.served_model);
-    const library = candidates.find(model => Object.values(model.modes || {}).some(mode => mode.context === p.max_seq_len))
+    const library = candidates.find(model => model.id === p.id) || candidates.find(model => Object.values(model.modes || {}).some(mode => mode.context === p.max_seq_len))
       || (candidates.length === 1 ? candidates[0] : null);
     const m = p.metrics;
     const [model, variant] = splitName(p.name);
@@ -708,7 +724,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
       const tie = top.p.id !== p.id && top.rank.v && r.v != null;
       status = `<p class="insp__why"><span class="dot dot--ok" aria-hidden="true"></span>${ev.fit.length < 2 ? 'The only profile that fits your rig.'
         : tie ? `Best fit: within 1% of the fastest ${esc(r.short)} speed (${esc(fmtFixed(r.v, 1))} vs ${esc(fmtFixed(top.rank.v, 1))} tok/s) with ${p.context_tokens > top.p.context_tokens ? `a longer ${esc(p.context_label)} context` : `${p.max_batch_size} sessions`}.`
-          : `Best fit: highest ${esc(r.label)} of the ${ev.fit.length} profiles that fit your rig.`}</p>`;
+          : `Best fit: highest measured ${esc(r.label)} for your rig.`}</p>`;
     } else {
       status = `<p class="insp__why"><span class="dot dot--ok" aria-hidden="true"></span>Fits your rig. <button type="button" class="link-btn" data-select="${esc(ev.fit[0].p.id)}">Show the best fit</button></p>`;
     }
@@ -718,11 +734,11 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
       m.prose_tps ? `Prose: ${m.prose_tps}.` : null,
       m.prefill_tps ? `Prompt processing: ${m.prefill_tps}.` : null,
       ...(p.caveats || []),
-      'The VRAM peak is the card-wide figure from the source run, so it already includes the desktop that was on the card then.',
+      !isRadiance(p) && 'The VRAM peak is the card-wide figure from the source run, so it already includes the desktop that was on the card then.',
     ].filter(Boolean);
     const specs = [
-      ['Quant', p.quant], ['max_seq_len', String(p.max_seq_len)], ['KV cache', p.kv_cache],
-      ['chunk_size', p.chunk_size == null ? null : String(p.chunk_size)], ['Drafter', p.drafter], ['CPU split', p.cpu_split],
+      ['Quant', p.quant], [isRadiance(p) ? 'max-model-len' : 'max_seq_len', String(p.max_seq_len)], ['KV cache', p.kv_cache],
+      [isRadiance(p) ? 'max-num-batched-tokens' : 'chunk_size', p.chunk_size == null ? null : String(p.chunk_size)], ['Drafter', p.drafter], ['CPU split', p.cpu_split],
       ['Alloc retries', m.alloc_retries],
     ].filter(([, v]) => v != null && v !== '');
     return `<article class="insp" aria-labelledby="insp-name">
@@ -740,10 +756,10 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
           <pre class="launch__cmd"><span aria-hidden="true">$ </span><code>${esc(cmd)}</code></pre>
           <button type="button" class="btn btn--primary launch__copy" data-copy="${esc(cmd)}" aria-label="Copy launch command"><span>Copy</span></button>
         </div>
-        <p class="launch__note">${esc((MODE_LABELS[mode] || {}).note || '')}</p>
+        <p class="launch__note">${servingFamilies()[p.family]?.local_build ? 'On Fedora 45, run <code>container/wave3/build.sh</code> once with the same container engine. ' : ''}${esc((MODE_LABELS[mode] || {}).note || '')}</p>
         ${managed ? '</details>' : `<p class="launch__next"><button type="button" class="link-btn" data-setup-profile="${esc(p.id)}">Set up a client</button><a class="link-btn" href="#activity">Open Activity</a></p>`}
       </section>`}
-      <div class="insp__grid">${vramDiagram(p)}${perfTable(p)}</div>
+      <div class="insp__grid">${isRadiance(p) ? radianceRequirements(p) : vramDiagram(p)}${perfTable(p)}</div>
       <details class="disc"><summary>Configuration and measurement notes</summary>
         <div class="insp__more">
           <table class="kv-table"><tbody>${specs.map(([k, v]) => `<tr><th scope="row">${esc(k)}</th><td>${esc(v)}</td></tr>`).join('')}</tbody></table>
@@ -786,7 +802,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
         <form class="rig__bar" aria-label="Your rig">
           <div class="rig__groups" id="rig-groups"></div>
           <button type="button" class="link-btn" id="filters-reset">Reset</button>
-        </form>
+        </div>
       </details>
       <div class="wb">
         <div class="wb__detail" id="insp"></div>
@@ -855,9 +871,12 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
   // Benchmarks: one question per view
   // ══════════════════════════════════════════════════════════════════════
   function renderComparison() {
-    const rows = [...state.data.comparison];
+    const rows = [...state.data.comparison, ...state.data.profiles.filter(isRadiance).map(p => ({
+      id:p.id, model:p.model, variant:splitName(p.name)[1] + ' · ' + p.context_label,
+      kld:null, decode:p.metrics.code_1x_tps, prefill:p.metrics.cold_prefill_tps
+    }))];
     const metric = state.comparison || 'decode';
-    rows.sort((a,b) => metric === 'kld' ? a.kld - b.kld : b[metric] - a[metric]);
+    rows.sort((a,b) => metric === 'kld' ? (a.kld ?? Infinity) - (b.kld ?? Infinity) : b[metric] - a[metric]);
     const headings = {kld:'KLD', decode:'Decode', prefill:'Prefill'};
     const buttons = Object.entries(headings).map(([key,label]) => {
       const direction = key === 'kld' ? 'ascending' : 'descending';
@@ -871,11 +890,11 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
         <tbody>${rows.map(row => `<tr><th scope="row">${managed
           ? `<button type="button" class="link-btn" data-library="${esc(row.id)}" title="View in Library">${esc(row.model)}</button>`
           : esc(row.model)}<small>${esc(row.variant)}</small></th>
-          <td class="num">${fv(row,'kld')}</td>
+          <td class="num">${row.kld == null ? '—' : fv(row,'kld')}</td>
           ${['decode','prefill'].map(key => `<td class="num"><span class="rate">
             <span style="width:${100 * row[key] / Math.max(...rows.map(r => r[key]))}%"></span>${fmt(row[key])}</span></td>`).join('')}</tr>`).join('')}</tbody>
       </table></div>
-      <p class="note-line">Compare KLD only within the same model and evaluation. Lower is closer to the original weights. Speeds are from separate runs with different prompt lengths and engine versions.</p>
+      <p class="note-line">Compare KLD only within the same model and evaluation. Lower is closer to the original weights. A dash means KLD was not measured here. Speeds are from separate runs with different prompt lengths and engine versions.</p>
       <p class="source"><a href="${esc(state.data.meta.repo_url)}/blob/main/docs/companion.md#benchmark-notes" target="_blank" rel="noopener noreferrer">Measurements and model cards ↗</a></p>`;
   }
 
@@ -901,11 +920,13 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
   function renderFastest() {
     const by = RANK_BY.find((x) => x.id === state.rankBy) || RANK_BY[0];
     const defs = filterDefs(state.data);
-    const P = state.data.profiles.map((p) => ({ p, v: by.get(p), miss: misses(p, state.filters, defs) })).sort((a, b) => (b.v || 0) - (a.v || 0));
+    const P = state.data.profiles.map((p) => ({ p, v: by.get(p), miss: misses(p, state.filters, defs) }))
+      .filter(({ v }) => v != null).sort((a, b) => b.v - a.v);
     const max = Math.max(...P.map((x) => x.v || 0));
     const L = cardLimitMiB(state.data);
     return `<header class="sec-head sec-head--bench"><h2>Which profile is fastest?</h2>
-        <p class="lede">Every recipe on the same RX 9070 XT. Pick what you care about; the dot shows whether it fits the rig you set in Models → Recipes.</p></header>
+        <p class="lede">Measured on the same RX 9070 XT. A green dot marks profiles that fit your rig.</p>
+        ${P.some(({ p }) => isRadiance(p)) ? '<p class="note-line">Radiance figures come from separate tests with three short Python prompts. A dash means peak VRAM was not recorded.</p>' : ''}</header>
       <div class="seg seg--btn seg--rank" role="group" aria-label="Rank by">${RANK_BY.map((x) => `<button type="button" data-rankby="${x.id}" aria-pressed="${x.id === by.id}">${esc(x.label)}</button>`).join('')}</div>
       <div class="tbl-wrap"><table class="tbl tbl--rank">
         <thead><tr><th scope="col">Profile</th><th scope="col" class="num">${esc(by.label)} <small>tok/s</small></th><th scope="col" class="num hide-md">Context</th><th scope="col" class="num hide-sm">Peak MiB</th><th scope="col" class="num hide-md">Free MiB</th></tr></thead>
@@ -916,11 +937,11 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
             <td class="num"><span class="inbar"><span style="width:${v && max ? (v / max) * 100 : 0}%"></span></span>${esc(by.show(p))}${by.sub && by.sub(p) ? ` <small>${esc(by.sub(p))}</small>` : ''}</td>
             <td class="num hide-md">${esc(p.context_label)}</td>
             <td class="num hide-sm">${esc(fv(p, 'vram_peak_mib'))}</td>
-            <td class="num hide-md">${L ? fmt(L - p.vram_peak_mib) : '—'}</td>
+            <td class="num hide-md">${L && p.vram_peak_mib != null ? fmt(L - p.vram_peak_mib) : '—'}</td>
           </tr>`;
         }).join('')}</tbody>
       </table></div>
-      <p class="note-line">Open a profile to see its launch command and VRAM breakdown in Models → Recipes.</p>`;
+      <p class="note-line">Open a profile for launch commands and measurement notes.</p>`;
   }
 
   function benchHead(b) {
@@ -1325,7 +1346,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
     let note = '';
     if (pasted && list.length) {
       if (colB && hostPort(colB) === where) note = ` Commands check ${where} from your error: the collector Activity is connected to (it forwards to ${hostPort(tab || '')}).`;
-      else if (tab && hostPort(tab) === where) note = ` Commands check ${where} from your error: the TabbyAPI Activity is connected to.`;
+      else if (tab && hostPort(tab) === where) note = ` Commands check ${where} from your error: the server Activity is connected to.`;
       else if (tab || colB) note = ` Commands check ${where} from your error. Activity is connected to ${colB ? `the collector at ${hostPort(colB)} (TabbyAPI at ${hostPort(tab || '')})` : hostPort(tab)}, so the harness may be using the wrong address.`;
       else note = ` Commands check ${where} from your error.`;
     }
@@ -1651,7 +1672,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
   const live = {
     base: '', key: '', remember: false, auto: false,
     status: 'idle', detail: '', mode: 'direct', latencyMs: null,
-    card: null, draftId: null, gen: 0, pollT: 0, loopT: 0, editing: false,
+    card: null, radiance: false, draftId: null, gen: 0, pollT: 0, loopT: 0, editing: false,
     window: '15m', filters: { model: '', client: '', status: '', run_id: '' }, openRows: new Set(),
     col: { status: null, health: null, summary: null, logs: [], series: null, gpu: null, es: null },
     dir: { samples: [], prev: null, srv: null },
@@ -1667,6 +1688,11 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
   const pctl = (arr, p) => { const a = arr.filter((x) => Number.isFinite(x)).sort((x, y) => x - y); if (!a.length) return null; const i = Math.min(a.length - 1, Math.max(0, Math.ceil((p / 100) * a.length) - 1)); return a[i]; };
   const win = () => WINDOWS.find((w) => w.id === live.window) || WINDOWS[1];
 
+  const companionOrigin = managed ? baseURL.slice(0, -3) : null;
+  function collectorRoot() {
+    if (live.mode === 'collector' && (live.status === 'online' || live.col.status)) return live.base;
+    return companionOrigin || 'http://127.0.0.1:8097';
+  }
   function loadConn() {
     // Served by RDNA4 Lab (serve/controller.py), which is also the collector
     if (managed) {
@@ -1698,6 +1724,18 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
     } catch { /* storage disabled */ }
   }
 
+  // The Radiance health response names the resident model. Companion masks the
+  // model list behind its stable alias, so retain the real ID from health.
+  function radianceCard(health, list) {
+    if (!health.ok || !list.ok || !Array.isArray(list.json?.data)) return null;
+    const ready = Object.keys(health.json.models).filter((id) => health.json.models[id] === 'resident');
+    if (ready.length !== 1) return null;
+    const [id] = ready;
+    const card = list.json.data.find((m) => m?.id === id && m.state === 'resident')
+      || list.json.data.find((m) => m?.id === 'exl3-local' && m.owned_by === 'exl3');
+    return card ? { id, parameters: { max_seq_len: card.max_model_len } } : null;
+  }
+
   // ── Connection ───────────────────────────────────────────────────────────
   async function probeServer({ quiet = false } = {}) {
     if (!live.base) return;
@@ -1714,15 +1752,30 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
       if (stale()) return;
       live.col.status = st.ok ? st.json : live.col.status;
     }
-    if (h.status === 502 && viaCollector) { setConn('offline', `The collector is up, but TabbyAPI${live.col.status ? ` at ${live.col.status.upstream}` : ''} is not answering.`); return; }
+    if (h.status === 502 && viaCollector) { setConn('offline', `The collector is up, but the model server${live.col.status ? ` at ${live.col.status.upstream}` : ''} is not answering.`); return; }
     if (!h.status) {
-      setConn('offline', live.mode === 'collector' ? `The collector is up, but TabbyAPI at ${live.col.status.upstream} is not answering.` : h.error === 'timeout' ? `${live.base} did not answer within ${PROBE_TIMEOUT_MS / 1000} s.` : `Nothing answered at ${live.base}.`);
+      setConn('offline', live.mode === 'collector' ? `The collector is up, but the model server at ${live.col.status.upstream} is not answering.` : h.error === 'timeout' ? `${live.base} did not answer within ${PROBE_TIMEOUT_MS / 1000} s.` : `Nothing answered at ${live.base}.`);
       return;
     }
     live.latencyMs = h.ms;
-    const m = await apiFetch('/v1/model');
+    const rad = !!h.json?.models;
+    const m = await apiFetch(rad ? '/v1/models' : '/v1/model');
     if (stale()) return;
+    if (live.radiance !== rad) {
+      live.radiance = rad;
+      live.dir = { samples: [], prev: null, srv: null };
+      live.draftId = null;
+      live.pendingLoad = null;
+      $('#lm-model').hidden = true;
+      $('#lm-model-btn').setAttribute('aria-expanded', 'false');
+      $('#lm-admin').value = '';
+    }
     if (m.status === 401 || m.status === 403) { live.card = null; setConn('auth', live.key ? 'The server rejected this API key.' : 'The server wants an API key.'); return; }
+    if (rad) {
+      live.card = radianceCard(h, m);
+      setConn('online', live.card ? '' : 'No resident Radiance model found.');
+      return;
+    }
     if (!m.ok) { live.card = null; setConn('online', m.status === 503 ? 'No model is loaded.' : `GET /v1/model failed (${errText(m)}).`); return; }
     live.card = m.json;
     const draft = await apiFetch('/v1/model/draft/list');
@@ -1769,12 +1822,12 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
   function startLoop() {
     clearTimeout(live.loopT);
     if (live.status !== 'online' || document.hidden || state.view !== 'live') return;
-    if (live.mode === 'collector') { if (standalone) openStream(); collectorTick(); } else directTick();
+    if (live.mode === 'collector') { if (standalone) openStream(); collectorTick(); } else if (!live.radiance) directTick();
   }
   function onLiveShown() {
     renderLiveFrame();
     startLoop();
-    if (live.pendingLoad && live.status === 'online') {
+    if (live.pendingLoad && live.status === 'online' && !live.radiance) {
       if ($('#lm-model').hidden) $('#lm-model-btn').click();
       else { $('#lm-load-profile').value = live.pendingLoad; live.pendingLoad = null; renderModelPanel(); }
       $('#lm-model').scrollIntoView({ block: 'nearest' });
@@ -1784,7 +1837,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
   async function directTick() {
     const gen = live.gen;
     const r = await apiFetch('/v1/status');
-    if (gen !== live.gen || live.status !== 'online') return;
+    if (gen !== live.gen || live.status !== 'online' || live.radiance) return;
     if (r.ok && r.json) {
       const d = r.json;
       const now = Date.now();
@@ -1956,7 +2009,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
     records().forEach((r) => {
       const ts = Date.parse(r.ts);
       if (!(ts >= t0)) return;
-      pts.push({ t: ts, gen_tps: undefined, concurrency: undefined, kv_used: undefined, prefill_tps: r.prefill_tps ?? null, ttft_ms: r.ttft_ms ?? null, completion_tokens: r.completion_tokens ?? null });
+      pts.push({ t: ts, gen_tps: live.radiance ? r.decode_tps : undefined, concurrency: undefined, kv_used: undefined, prefill_tps: r.prefill_tps ?? null, ttft_ms: r.ttft_ms ?? null, completion_tokens: r.completion_tokens ?? null });
     });
     pts.sort((a, b) => a.t - b.t);
     Object.keys(out).forEach((k) => { out[k] = pts.map((p) => p[k]); });
@@ -1965,7 +2018,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
 
   // ── Chart stack ──────────────────────────────────────────────────────────
   const ROWS = [
-    { grp: 'Requests', f: 'gen_tps', label: 'Generation', unit: 'tok/s', kind: () => (live.mode === 'collector' ? 'dot' : 'line'), fmt: fmt1 },
+    { grp: 'Requests', f: 'gen_tps', label: 'Generation', unit: 'tok/s', kind: () => (live.mode === 'collector' || live.radiance ? 'dot' : 'line'), fmt: fmt1 },
     { grp: 'Requests', f: 'prefill_tps', label: 'Prompt processing', unit: 'tok/s', kind: 'dot', fmt: fmt0 },
     { grp: 'Requests', f: 'ttft_ms', label: 'First token', unit: 'ms', kind: 'dot', fmt: fmt0 },
     { grp: 'Requests', f: 'completion_tokens', label: 'Tokens out', unit: 'per step', kind: 'bar', fmt: fmt0 },
@@ -2042,7 +2095,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
       }
       const g = live.col.gpu && live.col.gpu.sample ? live.col.gpu.sample : live.col.gpu;
       if (row.gpu && g && Number.isFinite(g[row.f])) lv = g[row.f];
-      if (row.f === 'gen_tps') $('.chart-row__k span', el).textContent = live.mode === 'direct' ? 'Server throughput, 2 s' : 'Generation';
+      if (row.f === 'gen_tps') $('.chart-row__k span', el).textContent = live.mode === 'direct' && !live.radiance ? 'Server throughput, 2 s' : 'Generation';
       if (row.f === 'completion_tokens') { const u = $('.chart-row__k small', el); u._u = null; u.textContent = live.mode === 'direct' ? `this page, ${w.label}` : `in ${w.label}`; }
       $('.chart-row__v', el).textContent = row.fmt(lv);
       el._v = null;
@@ -2143,6 +2196,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
     if (st.innerHTML !== html) st.innerHTML = html;
     renderHelp();
     if (!online) return;
+    $('#lm-model-btn').hidden = managed || live.radiance;
     const c = live.card;
     const p = c && c.parameters ? c.parameters : {};
     const prof = profileForCard(c);
@@ -2152,10 +2206,10 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
       ['Context', p.max_seq_len != null ? `${fmt(p.max_seq_len)}` : '—'],
       ['Cache', p.cache_mode || '—'],
       ['Batch', p.max_batch_size != null ? `${p.max_batch_size}×` : '—'],
-      ['Draft', (p.draft && p.draft.id) || live.draftId || 'none'],
+      ['Draft', (p.draft && p.draft.id) || live.draftId || (live.radiance ? '—' : 'none')],
       ['Latency', live.latencyMs != null ? `${Math.round(live.latencyMs)} ms` : '—'],
     ];
-    $('#lm-srv').innerHTML = `<p class="srvbar__where">${connDot('online')}<code>${esc(live.base)}</code> <span class="tag">${live.mode === 'collector' ? 'collector' : 'TabbyAPI direct'}</span></p>
+    $('#lm-srv').innerHTML = `<p class="srvbar__where">${connDot('online')}<code>${esc(live.base)}</code> <span class="tag">${live.radiance ? 'Radiance' : 'TabbyAPI'} ${live.mode === 'collector' ? 'via collector' : 'direct'}</span></p>
       <dl class="srvbar__facts">${bits.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>`;
     $('#lm-window').hidden = false;
     $$('[data-win]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.win === live.window)));
@@ -2338,7 +2392,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
     const who = f.client ? `from ${f.client}` : 'from every client';
     $('#lm-scope').textContent = live.mode === 'collector'
       ? `${demo ? 'Simulated requests' : 'Requests'} ${who}`
-      : `Probes from this page to this server, last ${win().label}. Server-wide counters come from /v1/status; start the collector to log every harness.`;
+      : `Probes from this page to this server, last ${win().label}. Use the collector to log requests from every harness.`;
     const chips = $('#lm-active');
     const html = on.length ? `${on.map(([k, v]) => `<span class="fchip">${esc(FILTER_NAMES[k])}: <b>${esc(k === 'status' ? (v === 'error' ? 'failed' : 'succeeded') : v.replace(/-EXL3.*$/i, ''))}</b></span>`).join('')}<button type="button" class="link-btn" data-clear-filters>Clear filters</button>` : '';
     if (chips.innerHTML !== html) chips.innerHTML = html;
@@ -2363,12 +2417,12 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
     if (!el) return;
     const d = state.data;
     const prof = d.profiles.find((x) => x.id === state.heroId) || d.profiles[0];
-    const lead = live.status === 'auth' ? 'The server wants an API key. Copy it with the second command.'
-      : live.status === 'offline' ? `Nothing answered at ${live.base}. Is TabbyAPI running? A container blocks requests from web pages; the collector reaches it from outside the browser.` : '';
+    const lead = live.status === 'auth' ? 'The server wants an API key.'
+      : live.status === 'offline' ? `Nothing answered at ${live.base}. Check the model server. If the container blocks browser requests, connect through the collector.` : '';
     el.innerHTML = `${lead ? `<p class="help__lead">${esc(lead)}</p>` : ''}
       <ol class="help__steps">
-        <li><span>Start TabbyAPI.</span>${cmdInline(prof.commands.host)}</li>
-        <li><span>Host installs: copy the API key.</span>${cmdInline(d.serving.auth.key_cmd)}</li>
+        <li><span>Start the model.</span>${cmdInline(prof.commands.host || prof.commands.container)}</li>
+        ${prof.commands.host ? `<li><span>Host installs: copy the API key.</span>${cmdInline(d.serving.auth.key_cmd)}</li>` : ''}
         <li><span>Optional: start the collector, then connect to <code>http://127.0.0.1:8097</code> for GPU graphs and a log of every harness.</span>${cmdInline('python3 serve/tabby_telemetry.py')}</li>
       </ol>`;
     if ((live.status === 'offline' || live.status === 'auth') && !el.dataset.opened) { $('#lm-help').open = true; el.dataset.opened = '1'; }
@@ -2525,7 +2579,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
           <form class="conn" id="conn-form" novalidate>
             <div class="field field--grow"><label class="label" for="conn-url">Server</label>
               <input class="input" id="conn-url" type="url" inputmode="url" autocomplete="off" spellcheck="false" value="${esc(live.base)}" aria-describedby="conn-url-hint">
-              <span class="field__hint" id="conn-url-hint">TabbyAPI on :8096, or the collector on :8097 for GPU graphs and every harness.</span></div>
+              <span class="field__hint" id="conn-url-hint">Model server on :8096, or the collector on :8097 for GPU graphs and every harness.</span></div>
             <div class="field"><label class="label" for="conn-key">API key</label>
               <input class="input" id="conn-key" type="password" autocomplete="off" spellcheck="false" placeholder="Blank if auth is off" value="${esc(live.key)}">
               <label class="check"><input type="checkbox" id="conn-remember"${live.remember ? ' checked' : ''}><span>Remember on this device</span></label></div>
@@ -2550,7 +2604,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
           <section class="modelpanel" id="lm-model" aria-label="Load or unload a model" hidden>
             <div class="modelpanel__row">
               <div class="field"><label class="label" for="lm-load-profile">Profile to load</label>
-                <select class="input" id="lm-load-profile">${state.data.profiles.map((p) => `<option value="${esc(p.id)}">${esc(splitName(p.name).join(', '))}</option>`).join('')}</select></div>
+                <select class="input" id="lm-load-profile">${state.data.profiles.filter((p) => !isRadiance(p)).map((p) => `<option value="${esc(p.id)}">${esc(splitName(p.name).join(', '))}</option>`).join('')}</select></div>
               <div class="field"><label class="label" for="lm-admin">Admin key</label>
                 <input class="input" id="lm-admin" type="password" autocomplete="off" spellcheck="false" placeholder="admin_key from tabbyAPI/api_tokens.yml"></div>
               <div class="modelpanel__go"><button type="button" class="btn btn--primary" id="lm-load">Load this profile</button><button type="button" class="btn btn--quiet" id="lm-unload">Unload</button></div>
@@ -2642,7 +2696,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
         const sel = $('#lm-load-profile');
         if (live.pendingLoad) { sel.value = live.pendingLoad; live.pendingLoad = null; }
         else if (prof.length) sel.value = prof[0].id;
-        else if (state.heroId) sel.value = state.heroId;
+        else if (state.heroId && [...sel.options].some((o) => o.value === state.heroId)) sel.value = state.heroId;
         renderModelPanel();
       }
     });
@@ -2722,7 +2776,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
     const family = session.models?.find(m => m.id === current)?.served_model;
     const matching = d.profiles.filter(p => servingFamilies()[p.family]?.served_model === family);
     return d.profiles.find((p) => p.id === setup.profileId)
-      || matching.find(p => p.max_seq_len === session.active?.context) || matching[0] || d.profiles.find((p) => p.id === state.heroId) || d.profiles[0];
+      || matching.find(p => p.id === current) || matching.find(p => p.max_seq_len === session.active?.context) || matching[0] || d.profiles.find((p) => p.id === state.heroId) || d.profiles[0];
   }
   function setupCtx() {
     const p = setupProfile();
@@ -2732,15 +2786,17 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
     const ctx = managed && setup.target === 'collector' && session.active?.state === 'ready' && !setup.profileId
       ? session.active.context || p.max_seq_len : p.max_seq_len;
     const maxOut = Math.max(256, Math.min(setup.maxOut || 32768, ctx));
-    // The collector forwards everything to TabbyAPI, so a harness pointed at it shows up in the live monitor.
-    const colRoot = live.status === 'online' && live.mode === 'collector' ? live.base : 'http://127.0.0.1:8097';
+    const colRoot = collectorRoot();
     const base = setup.target === 'collector' ? `${colRoot}/v1` : `${normalizeBase(setup.base) || normalizeBase(state.data.serving.api_base_default)}/v1`;
-    const env = setup.keyMode === 'env';
+    const radiance = isRadiance(p);
+    const env = !radiance && setup.keyMode === 'env';
     return {
       p,
       fam,
       base,
-      model: managed && setup.target === 'collector' ? 'exl3-local' : fam.served_model,
+      provider: radiance ? 'radiance-rdna4' : 'tabby-rdna4',
+      engine: radiance ? 'Radiance' : 'TabbyAPI',
+      model: (managed || radiance) && setup.target === 'collector' ? 'exl3-local' : fam.served_model,
       label: `${p.model} ${p.context_label} · RX 9070 XT`,
       ctx,
       maxOut,
@@ -2815,7 +2871,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
           file: '~/.pi/agent/models.json',
           code: json({
             providers: {
-              'tabby-rdna4': {
+              [c.provider]: {
                 baseUrl: c.base,
                 api: 'openai-completions',
                 apiKey: c.env ? `$${KEY_ENV}` : 'none',
@@ -2829,9 +2885,9 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
               },
             },
           }),
-          steps: [...keySteps(c), `pi --provider tabby-rdna4 --model ${c.model}`],
+          steps: [...keySteps(c), `pi --provider ${c.provider} --model ${c.model}`],
           notes: [
-            'If the file already has providers, add `tabby-rdna4` next to them instead of replacing the file.',
+            'Keep any existing providers in the file.',
             ...(c.efforts.length ? ['`/thinking` inside Pi switches between the mapped levels; levels mapped to `null` are hidden.'] : []),
           ],
         };
@@ -2850,10 +2906,10 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
           file: '~/.config/opencode/opencode.jsonc',
           code: json({
             $schema: 'https://opencode.ai/config.json',
-            model: `tabby-rdna4/${c.model}`,
+            model: `${c.provider}/${c.model}`,
             providers: {
-              'tabby-rdna4': {
-                name: 'TabbyAPI · RX 9070 XT',
+              [c.provider]: {
+                name: `${c.engine} · RX 9070 XT`,
                 package: '@opencode-ai/ai/providers/openai-compatible',
                 settings: { baseURL: c.base, apiKey: c.env ? `{env:${KEY_ENV}}` : 'none' },
                 models: {
@@ -2874,7 +2930,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
               },
             },
           }),
-          steps: [...keySteps(c), 'opencode models | grep tabby-rdna4', `opencode run -m tabby-rdna4/${c.model} "Say hello"`],
+          steps: [...keySteps(c), `opencode models | grep ${c.provider}`, `opencode run -m ${c.provider}/${c.model} "Say hello"`],
           notes: [
             'Top-level `model` makes it the default; remove that line to keep your current default and pick it per session.',
             'OpenCode 1.x used `provider` / `npm: "@ai-sdk/openai-compatible"` / `options` instead of `providers` / `package` / `settings`.',
@@ -2891,7 +2947,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
       render: (c) => {
         const eff = CODEX_EFFORTS.includes(c.effort) ? c.effort : null;
         return {
-          lede: 'Current Codex only speaks the Responses API (<code>wire_api = "responses"</code>), and TabbyAPI serves Chat Completions. Run a translating proxy and point Codex at it; the profile file keeps your default config untouched.',
+          lede: 'This configuration sends Codex Responses requests through a LiteLLM proxy to Chat Completions. The profile file keeps your default config untouched.',
           file: '~/.codex/rdna4.config.toml',
           code: [
             'model_provider = "rdna4"',
@@ -2900,7 +2956,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
             ...(eff ? [`model_reasoning_effort = ${tomlStr(eff)}`] : []),
             '',
             '[model_providers.rdna4]',
-            `name = ${tomlStr(`LiteLLM → TabbyAPI (${c.model})`)}`,
+            `name = ${tomlStr(`LiteLLM → ${c.engine} (${c.model})`)}`,
             'base_url = "http://127.0.0.1:4000/v1"',
             'wire_api = "responses"',
             '',
@@ -2908,7 +2964,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
           extra: [{ file: 'litellm.yaml', code: litellmYaml(c) }],
           steps: [...keySteps(c), litellmRun, 'codex -p rdna4'],
           notes: [
-            `The proxy forwards \`rdna4-local\` to \`${c.model}\` on TabbyAPI.`,
+            `The proxy forwards \`rdna4-local\` to \`${c.model}\` on ${c.engine}.`,
             ...(c.effort && !eff ? [`Codex cannot send \`${c.effort}\`; it only knows ${CODEX_EFFORTS.join(', ')}.`] : []),
             'Not tested end to end here. Check tool calls with a short task before a long session.',
           ],
@@ -2922,7 +2978,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
       status: 'best',
       ref: 'TabbyAPI e0a192d8 has no /v1/messages; Claude Code reads ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, ANTHROPIC_MODEL',
       render: (c) => ({
-        lede: 'Claude Code speaks the Anthropic Messages API, which TabbyAPI does not serve. The same LiteLLM proxy as for Codex translates it; Claude Code then talks to the proxy.',
+        lede: 'This configuration uses the same LiteLLM proxy as Codex to translate Claude Code Messages requests to Chat Completions.',
         file: 'litellm.yaml',
         code: litellmYaml(c),
         steps: [
@@ -2931,7 +2987,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
           'ANTHROPIC_BASE_URL=http://127.0.0.1:4000 ANTHROPIC_AUTH_TOKEN=local ANTHROPIC_MODEL=rdna4-local ANTHROPIC_DEFAULT_HAIKU_MODEL=rdna4-local claude',
         ],
         notes: [
-          `The proxy forwards \`rdna4-local\` to \`${c.model}\` on TabbyAPI.`,
+          `The proxy forwards \`rdna4-local\` to \`${c.model}\` on ${c.engine}.`,
           'Claude Code sends a long system prompt and many tool definitions every turn, so the first prefill is large.',
           'Extended thinking, prompt caching and image blocks depend on the proxy\'s translation. Not tested end to end here.',
         ],
@@ -2970,7 +3026,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
         lede: `A model in Continue's local <code>config.yaml</code>. ${c.env ? '<code>${{ secrets.NAME }}</code> reads <code>~/.continue/.env</code>.' : 'Auth is off, so <code>apiKey</code> is the placeholder <code>none</code>.'}`,
         file: '~/.continue/config.yaml',
         code: [
-          'name: Local TabbyAPI',
+          `name: Local ${c.engine}`,
           'version: 1.0.0',
           'schema: v1',
           'models:',
@@ -3019,7 +3075,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
       status: 'source',
       ref: 'serve/open-webui.md',
       render: (c) => ({
-        lede: 'Rootless Podman with host networking, so the container reaches TabbyAPI on 127.0.0.1. Same command as <code>serve/open-webui.md</code>.',
+        lede: 'Rootless Podman with host networking, so the container reaches the model server on 127.0.0.1. Same command as <code>serve/open-webui.md</code>.',
         fileLabel: 'Shell',
         file: 'open-webui.sh',
         code: [
@@ -3049,7 +3105,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
       render: (c) => ({
         lede: `T3 Code runs agent harnesses rather than calling model APIs itself. Add <code>${esc(c.model)}</code> to <b>Pi</b> or <b>OpenCode</b> with the tabs above, then pick it in T3 Code's model menu under that provider.`,
         notes: [
-          'Pi and OpenCode are the direct, checked routes. Codex and Claude Code need the LiteLLM proxy on their tabs, which is not tested here.',
+          'Pi and OpenCode connect directly. The Codex and Claude Code examples use LiteLLM.',
           'If the model does not show up, refresh the provider\'s model list in T3 Code\'s settings.',
         ],
       }),
@@ -3061,7 +3117,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
       status: 'source',
       ref: 'TabbyAPI e0a192d8 endpoints/OAI (stream_options.include_usage, timings)',
       render: (c) => ({
-        lede: 'Plain HTTP. With <code>stream_options.include_usage</code>, the last chunk before <code>[DONE]</code> carries <code>usage</code> and <code>timings</code>, TabbyAPI\'s own speed figures.',
+        lede: 'Stream Chat Completions over HTTP and request token counts with <code>stream_options.include_usage</code>.',
         fileLabel: 'Shell',
         file: 'tabby-curl.sh',
         code: [
@@ -3081,7 +3137,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
       status: 'source',
       ref: 'TabbyAPI e0a192d8 endpoints/OAI; openai-python',
       render: (c) => ({
-        lede: 'The <code>openai</code> package with TabbyAPI\'s base URL: a streamed answer (reasoning arrives in <code>reasoning_content</code>)' + (c.tools ? ', then a tool call.' : '.'),
+        lede: 'The <code>openai</code> package with the local server URL: a streamed answer (reasoning arrives in <code>reasoning_content</code>)' + (c.tools ? ', then a tool call.' : '.'),
         file: 'tabby_client.py',
         code: [
           'import json, os',
@@ -3128,7 +3184,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
       status: 'source',
       ref: 'TabbyAPI e0a192d8 endpoints/OAI; openai-node',
       render: (c) => ({
-        lede: 'The <code>openai</code> npm package. Extra fields such as <code>reasoning_effort</code> pass straight through to TabbyAPI.',
+        lede: 'The <code>openai</code> npm package. Extra fields such as <code>reasoning_effort</code> pass straight through to the server.',
         file: 'tabby-client.mts',
         code: [
           "import OpenAI from 'openai';",
@@ -3190,7 +3246,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
       const h = await apiFetch('/health', { auth: false, base, signal });
       if (signal.aborted) return;
       if (!h.status) {
-        push('reach', 'Server reachable', 'fail', `No response from ${base} (${h.error}). Start TabbyAPI, or open this page from http://127.0.0.1.`);
+        push('reach', 'Server reachable', 'fail', `No response from ${base} (${h.error}). Check that the server is running.${setup.target === 'collector' ? '' : ` If the container blocks browser requests, use the collector at ${collectorRoot()}.`}`);
         skipRest([['auth', 'API key accepted'], ...later], 'server unreachable');
         return;
       }
@@ -3202,23 +3258,23 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
       if (ms.status === 401 || ms.status === 403) {
         push('auth', 'API key accepted', 'fail', !c.env
           ? 'This server wants a key, so configs with API key Off will not work. Set API key to Required.'
-          : key ? 'TabbyAPI rejected the key saved in Activity.' : `TabbyAPI wants a key.${keyNote || ' Paste it in Activity (it is never taken from the snippets).'}`);
+          : key ? 'The server rejected the key saved in Activity.' : `The server wants a key.${keyNote || ' Paste it in Activity (it is never taken from the snippets).'}`);
         skipRest(later, 'needs a key');
         return;
       }
       push('auth', c.env ? 'API key accepted' : 'Works without a key', ms.ok ? 'pass' : 'fail', ms.ok ? (key ? 'key accepted' : 'no key needed on this server') : errText(ms));
       if (!ms.ok) { skipRest(later, 'API error'); return; }
 
-      const m = await apiFetch('/v1/model', { base, key, signal });
+      const m = h.json?.models ? ms : await apiFetch('/v1/model', { base, key, signal });
       if (signal.aborted) return;
-      const card = m.ok ? m.json : null;
+      const card = h.json?.models ? radianceCard(h, ms) : m.ok ? m.json : null;
       if (!card) {
-        push('model', 'Profile model loaded', 'fail', `No model loaded (${errText(m)}). Start it with ${c.p.commands.host}.`);
+        push('model', 'Profile model loaded', 'fail', `No model loaded (${errText(m)}). Start it with ${c.p.commands.host || c.p.commands.container}.`);
         skipRest(later.slice(1), 'no model');
         return;
       }
-      const same = card.id === c.model || (managed && base === live.base && card.id === c.fam.served_model);
-      push('model', 'Profile model loaded', same ? 'pass' : 'fail', same ? card.id : `Loaded ${card.id}, this config expects ${c.model}. Start it with ${c.p.commands.host}.`);
+      const same = card.id === c.model || card.id === c.fam.served_model;
+      push('model', 'Profile model loaded', same ? 'pass' : 'fail', same ? card.id : `Loaded ${card.id}, this config expects ${c.model}. Start it with ${c.p.commands.host || c.p.commands.container}.`);
       const msl = card.parameters && card.parameters.max_seq_len;
       if (msl == null) push('ctx', 'Context window', 'warn', 'server did not report max_seq_len');
       else push('ctx', 'Context window', msl === c.ctx ? 'pass' : 'warn', msl === c.ctx ? `${fmt(msl)} tokens, as configured` : `server runs ${fmt(msl)} tokens, this profile ${fmt(c.ctx)}. Pick the matching profile or set the context to ${fmt(msl)}.`);
@@ -3262,8 +3318,8 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
     status: 'source',
     ref: 'serve/tabby_telemetry.py (tested by serve/test_tabby_telemetry.py)',
     render: (c) => {
-      const connected = live.status === 'online' && live.mode === 'collector';
-      const col = connected ? live.base : 'http://127.0.0.1:8097';
+      const col = collectorRoot();
+      const connected = col === companionOrigin || (live.status === 'online' && live.mode === 'collector');
       const upstream = connected && live.col.status && live.col.status.upstream ? live.col.status.upstream : (normalizeBase(setup.base) || 'http://127.0.0.1:8096');
       const auth = c.env ? ` -H "Authorization: Bearer $${KEY_ENV}"` : '';
       const urlFlag = col === 'http://127.0.0.1:8097' ? '' : ` --url ${col}`;
@@ -3282,7 +3338,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
         notes: [
           '`run` prints the run summary as JSON on stdout and exits non-zero if the command fails or nothing was recorded.',
           'The log lives in `~/.local/state/exl3-rdna4/requests.jsonl`, one JSON object per request, without prompt text unless the collector runs with `--log-text`.',
-          '`X-Client`, `X-Run-Id` and `X-Tag` are removed before the request reaches TabbyAPI. Prometheus can scrape `/metrics` on the collector.',
+          '`X-Client`, `X-Run-Id` and `X-Tag` are removed before the request reaches the server. Prometheus can scrape `/metrics` on the collector.',
         ],
       };
     },
@@ -3352,6 +3408,15 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
     const h = HARNESSES.find((x) => x.id === setup.harness) || HARNESSES[0];
     const c = setupCtx();
     const out = h.render(c);
+    const status = isRadiance(c.p) ? 'best' : h.status;
+    // Validated harness examples refer to TabbyAPI. Keep the recipe-specific badges consistent.
+    HARNESSES.forEach((item) => {
+      const badge = $(`[data-hx="${item.id}"] .tag`);
+      const level = isRadiance(c.p) ? 'best' : item.status;
+      badge.textContent = TAG[level];
+      badge.className = `tag tag--${level}`;
+      $(`#hx-pick option[value="${item.id}"]`).textContent = `${item.name} (${TAG[level]})`;
+    });
     // The key has to exist before any command that reads it.
     if (c.exportKey && Array.isArray(out.steps) && out.steps.includes(c.exportKey)) {
       out.steps = out.steps.filter((x) => x !== c.exportKey);
@@ -3363,7 +3428,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
     host.innerHTML = `<article class="hx" aria-labelledby="hx-title">
       <header class="hx__head">
         <h2 class="hx__title" id="hx-title">${esc(h.name)}</h2>
-        <span class="tag tag--${h.status}" title="${esc(VSTAT[h.status])}">${esc(TAG[h.status])}</span>
+        <span class="tag tag--${status}" title="${esc(VSTAT[status])}">${esc(TAG[status])}</span>
       </header>
       ${out.lede ? `<p class="hx__lede">${out.lede}</p>` : ''}
       ${out.before && out.before.length ? `<div class="hx__steps"><h3 class="sub">First</h3>${out.before.map((x) => cmdInline(x)).join('')}</div>` : ''}
@@ -3372,7 +3437,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
       ${(out.extra || []).map((x) => codeBlock(x.code, x.file, x.fileLabel, false)).join('')}
       ${out.steps && out.steps.length ? `<div class="hx__steps"><h3 class="sub">Then run</h3>${out.steps.map((s) => cmdInline(s)).join('')}</div>` : ''}
       ${out.notes && out.notes.length ? `<ul class="notes">${out.notes.map((n) => `<li><span>${inlineCode(n)}</span></li>`).join('')}</ul>` : ''}
-      ${h.ref ? sourceLine(h.ref) : ''}
+      ${isRadiance(c.p) ? sourceLine(c.fam.source) : h.ref ? sourceLine(h.ref) : ''}
     </article>`;
   }
 
@@ -3389,7 +3454,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
       ? `<p><b>Your server runs ${esc(live.card.id)} with ${fmt(msl)} tokens of context.</b> This profile expects ${fmt(c.ctx)}, so the context window in these configs would be wrong.</p>`
       : `<p><b>Your server is running ${esc(live.card.id)}</b>${msl ? ` with ${fmt(msl)} tokens of context` : ''}. This config is for ${esc(c.fam.served_model)}.</p>`;
     el.innerHTML += `
-<p class="callout__acts">${prof.length ? `<button type="button" class="btn btn--sm btn--primary" data-use-loaded="${esc(prof[0].id)}">Configure for the loaded model</button>` : ''}<button type="button" class="btn btn--sm btn--quiet" data-load-in-live="${esc(c.p.id)}">Load this profile in Activity</button><button type="button" class="btn btn--sm btn--quiet" data-keep-planned>Keep this profile</button></p>`;
+<p class="callout__acts">${prof.length && !live.radiance ? `<button type="button" class="btn btn--sm btn--primary" data-use-loaded="${esc(prof[0].id)}">Configure for the loaded model</button>` : ''}${live.radiance || isRadiance(c.p) ? '<a class="btn btn--sm" href="#picker">Switch with a launch command</a>' : `<button type="button" class="btn btn--sm btn--quiet" data-load-in-live="${esc(c.p.id)}">Load this profile in Activity</button>`}<button type="button" class="btn btn--sm btn--quiet" data-keep-planned>Keep this profile</button></p>`;
     if (managed) el.querySelector('.callout__acts').innerHTML =
       '<button type="button" class="btn btn--sm" data-use-loaded="">Follow the running model</button> <a class="btn btn--sm" href="#models">Switch models</a>';
     if (el.dataset.kept === `${c.model}|${c.ctx}|${live.card.id}`) el.hidden = true;
@@ -3417,14 +3482,14 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
     if (effHint) effHint.textContent = c.fam.reasoning_note || '';
     const mx = $('#hx-max');
     if (mx) { mx.max = String(c.ctx); if (root.activeElement !== mx) mx.value = String(c.maxOut); }
-    $$('input[name="hx-key"]').forEach((i) => { i.checked = i.value === setup.keyMode; });
+    $$('input[name="hx-key"]').forEach((i) => { i.checked = i.value === (c.env ? 'env' : 'none'); i.disabled = isRadiance(c.p) && i.value === 'env'; });
     $$('input[name="hx-target"]').forEach((i) => { i.checked = i.value === setup.target; });
     const base = $('#hx-base');
     if (base && root.activeElement !== base) base.value = c.base;
     base.readOnly = setup.target === 'collector';
     $('#hx-dest').textContent = c.base;
     const cp = $('#hx-colport');
-    if (cp) cp.textContent = live.status === 'online' && live.mode === 'collector' ? live.base : ':8097';
+    if (cp) cp.textContent = collectorRoot();
     $('#hx-facts').innerHTML = `${esc(c.model)}, ${fmt(c.ctx)} tokens${c.tools ? `, tools (${esc(c.fam.tool_format)})` : ''}${c.vision ? ', vision' : ''}`;
   }
 
@@ -3477,7 +3542,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
             <div class="field setupbar__profile"><label class="label" for="hx-profile">Profile</label>
               <select class="input" id="hx-profile">${managed ? '<option value="">Follow the running model</option>' : ''}${d.profiles.map((p) => `<option value="${esc(p.id)}">${esc(splitName(p.name).join(', '))}</option>`).join('')}</select></div>
             <fieldset class="field rg"><legend class="label">Send requests to</legend>
-              <div class="seg"><label><input type="radio" name="hx-target" value="tabby"><span>TabbyAPI</span></label><label><input type="radio" name="hx-target" value="collector"><span>${managed ? 'RDNA4 Lab' : 'Collector'}</span></label></div></fieldset>
+              <div class="seg"><label><input type="radio" name="hx-target" value="tabby"><span>Direct</span></label><label><input type="radio" name="hx-target" value="collector"><span>${managed ? 'RDNA4 Lab' : 'Collector'}</span></label></div></fieldset>
             <fieldset class="field rg"><legend class="label">API key</legend>
               <div class="seg"><label><input type="radio" name="hx-key" value="env"><span>Required</span></label><label><input type="radio" name="hx-key" value="none"><span>Off</span></label></div></fieldset>
             <div class="setupbar__go"><button class="btn" type="button" id="hx-verify">Check server</button></div>
@@ -3499,6 +3564,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
       </div>`;
 
     const form = $('#hx-form');
+    form.addEventListener('submit', (e) => e.preventDefault());
     form.addEventListener('change', (e) => {
       const t = e.target;
       if ((t.id === 'hx-profile' || t.id === 'hx-base' || t.name === 'hx-key' || t.name === 'hx-target') && setup.ctrl) setup.ctrl.abort('reset');
@@ -3604,6 +3670,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
     if (view === 'setup') {
       if (managed) {
         const model = session.models.find(m => m.id === session.active?.id);
+        live.radiance = model?.backend === 'radiance';
         live.card = model && session.active.state === 'ready'
           ? {id:model.served_model, parameters:{max_seq_len:session.active.context}} : null;
       }

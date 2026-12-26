@@ -4,6 +4,10 @@
 # container/run.sh, which downloads the model once and serves http://127.0.0.1:8096/v1.
 #
 #   curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | bash   Qwen4-35B-A3B (~39.6 GB, 256k; 32 GB RAM, SSD)
+#   curl -fsSL .../install.sh | MODEL=radiance-iq4r bash  Qwen4 on Radiance (43.5 GB, 256k text, 32 GB RAM, SSD)
+#   curl -fsSL .../install.sh | MODEL=radiance-iq3r bash  Smaller Qwen4 Radiance quant (40.7 GB)
+#   curl -fsSL .../install.sh | MODEL=radiance-glimmer bash  Glimmer Coder393 Calib on Radiance (17.9 GB)
+#   curl -fsSL .../install.sh | MODEL=radiance-breadchonk bash  Breadchonk 95B v3 on Radiance (39.9 GB)
 #   curl -fsSL .../install.sh | CTX=1m bash          Qwen4-35B-A3B native 1M context preset (1024k, BATCH=1, SPLIT=240, VISION=0)
 #   curl -fsSL .../install.sh | MODEL=qwen38 bash    Qwen3.8-27B (~14.3 GB, 16 GB RAM; alias: MODEL=qwen)
 #   curl -fsSL .../install.sh | MODEL=inkling bash   Inkling 2 Mini (~13.3 GB, 16 GB RAM, 128k)

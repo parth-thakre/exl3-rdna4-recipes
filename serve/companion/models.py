@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
 MODEL_JOBS = ("start_model", "download_model", "stop_model")
 RUN_JOBS = ("start_model", "stop_model")  # what a model that is already downloaded has to wait for
-BEFORE_REPLACING = ("checking", "pulling_image", "downloading_model")  # run.sh hasn't touched the running model yet
+BEFORE_REPLACING = ("checking", "pulling_image", "downloading_model", "checking_weights")  # before run.sh replaces a model
 STOPPED_ON_PURPOSE = (0, 130, 143)
 KILLED = 137  # our own stop deletes the container, so something else killed it: mostly Linux, when RAM runs out
 OUT_OF_RAM = "The model was stopped, most likely because the computer ran out of RAM. Close other apps or browser tabs, then start it again."
@@ -94,6 +94,22 @@ class Models:
     def engine(self, refresh: bool = False) -> dict[str, Any]:
         return self.system.engine(self.store.get("engine"), refresh)
 
+    def _wave3_issue(self) -> str | None:
+        """Both local recipes require the same source tree in the selected runtime."""
+        engine = self.engine()["selected"]
+        if not engine:
+            return "Choose a container engine before building Wave 3"
+        try:
+            lines = (self.recipe / "container/wave3/version.sh").read_text().splitlines()
+            pins = dict(line.split("=", 1) for line in lines if line.startswith("WAVE3_"))
+            image, tree = pins["WAVE3_IMAGE"], pins["WAVE3_TREE"]
+        except (OSError, KeyError, ValueError):
+            return "This checkout is missing the Wave 3 build files"
+        code, out, _ = run([engine, "image", "inspect", "--format", '{{index .Config.Labels "radiance.wave3.tree"}}', image])
+        if code or out.strip() != tree:
+            return f"Build Wave 3 once from the repository on Fedora 45 with CT={engine} container/wave3/build.sh"
+        return None
+
     def container(self, max_age: float = CONTAINER_TTL_S) -> dict[str, Any] | None:
         """The model's container, as the engine reports it."""
         with self._lock:
@@ -110,15 +126,22 @@ class Models:
             info = json.loads(out)[0] if code == 0 else None
             if not info:
                 return None
+            config = info["Config"]
+            labels = config.get("Labels") or {}
+            # Older EXL3 launches only had the recipe entrypoint. A name alone isn't ownership.
+            entry = "/opt/recipe/container/entrypoint.sh"
+            if labels.get(LABEL) != "1" and config.get("Entrypoint") not in (entry, [entry]):
+                return None
             st = info["State"]
             return {
                 "id": info["Id"],
+                "launch": labels.get(f"{LABEL}.launch"),
                 "running": bool(st.get("Running")),
                 "exit_code": int(st.get("ExitCode") or 0),
                 "oom": bool(st.get("OOMKilled")),
                 "started_ms": tabby_telemetry.parse_timestamp_ms(st.get("StartedAt")),
                 "finished_ms": tabby_telemetry.parse_timestamp_ms(st.get("FinishedAt")),
-                "env": dict(e.split("=", 1) for e in info["Config"].get("Env") or [] if "=" in e),
+                "env": dict(e.split("=", 1) for e in config.get("Env") or [] if "=" in e),
             }
         except (ValueError, KeyError, IndexError, TypeError):
             return None
@@ -135,13 +158,14 @@ class Models:
         if not snap["ready"]:
             return {}
         if self._card is None or self._card[0] != snap["since_ms"]:
-            code, data, _, _ = self.state.fetch_upstream_json("/v1/model", timeout=3.0)
+            code, data, _, _ = self.state.fetch_model(timeout=3.0)
             if code != 200 or not isinstance(data, dict):
                 return {}
             params = data.get("parameters") if isinstance(data.get("parameters"), dict) else {}
             card = {
                 "served_model": data.get("id"), "context": params.get("max_seq_len") or data.get("max_model_len"),
                 "vision": params.get("use_vision"), "slots": params.get("max_batch_size"),
+                "backend": data.get("backend", "tabby"),
             }
             self._card = (snap["since_ms"], card)
         return self._card[1]
@@ -152,7 +176,10 @@ class Models:
             return next((p for p in self.catalog.profiles if p.matches(c["env"])), None)
         # Not our container (a host install): go by the name and context it serves
         card = self.model_card()
-        same = [p for p in self.catalog.profiles if p["served_model"] == card.get("served_model")]
+        # Both Radiance quants advertise the same id and context. Only the launcher knows the quant.
+        if card.get("backend") == "radiance":
+            return None
+        same = [p for p in self.catalog.profiles if p.backend == "tabby" and p["served_model"] == card.get("served_model")]
         return next((p for p in same if p["context"] == card.get("context")), same[0] if same else None)
 
     def active(self) -> dict[str, Any]:
@@ -295,23 +322,26 @@ class Models:
         default = self.catalog.default_mode(m)
         best = self.catalog.recommend(m)["profile_id"]
         folder = self.models_dir
+        wave3_issue = self._wave3_issue()
         rows = []
         for p in self.catalog.profiles:
             modes = {}
             for mode in MODES:
                 recipe, fit = p.recipe(mode), p.fit(m, self.catalog.card_mib, mode)
+                if wave3_issue and p["container_model"].endswith("-wave3"):
+                    fit = {"fit": "none", "reason": wave3_issue}
                 modes[mode] = {
                     "supported": recipe["fit"] != "none", "fit": fit["fit"], "fit_reason": fit["reason"],
                     **{k: recipe[k] for k in ("context", "slots", "speed_tps", "env", "note")},
                     "vision": p.expected(mode, p.settings(mode))["vision"],
                     "free_ram_gib": p.free_ram_gib(mode), "max_held_mib": recipe.get("max_held_mib"),
-                    "draft": p.settings(mode).get("DRAFT", "mtp" if p["container_model"] == "nemochonk" else "dflash2"),
+                    "draft": p.settings(mode).get("DRAFT", "mtp" if p["container_model"] in ("nemochonk", "radiance-breadchonk", "radiance-breadchonk-wave3") else "dflash2"),
                 }
             env = p.settings(default)
             on_disk = p.disk_bytes(folder, env)
             keys = ("served_model", "tagline", "context", "slots", "tools", "min_ram_gb", "download_gb", "presets", "overrides")
             rows.append({
-                "id": p.id, "name": p.name, **{k: p[k] for k in keys},
+                "id": p.id, "name": p.name, "backend": p.backend, **{k: p[k] for k in keys},
                 "downloaded": p.downloaded(folder, env),
                 "disk_gb": round(on_disk / 1e9, 1), "fit": modes[default]["fit"], "fit_reason": modes[default]["fit_reason"],
                 "speed_tps": modes[default]["speed_tps"], "vision": modes[default]["vision"], "recommended": p.id == best,
@@ -357,8 +387,10 @@ class Models:
         n = self._in_flight()
         return [("requests_in_flight", f"{count_requests(n)} still running and will be cut off.", verb)] if n else []
 
-    def _host_install(self) -> tuple[str, str]:
+    def _host_install(self) -> tuple[str, str | None]:
         """Label and command to stop a model server that isn't ours."""
+        if self.state.radiance:
+            return "Stop Radiance where you started it", None
         return "Stop a host install", shlex.quote(str(self.recipe / "serve/stop_tabby.sh"))
 
     def start(self, profile_id: str, body: dict[str, Any]) -> Job:
@@ -502,8 +534,8 @@ class Models:
 
         def work(job: Job) -> None:
             job.update(phase="checking", message="Stopping the model")
-            run([engine, "stop", "-t", "20", CONTAINER], timeout=60)
-            code, _, err = run([engine, "rm", "-f", CONTAINER], timeout=60)
+            run([engine, "stop", "-t", "20", c["id"]], timeout=60)
+            code, _, err = run([engine, "rm", "-f", c["id"]], timeout=60)
             if code:
                 job.log(err)
                 raise JobFailed("Couldn't stop the model", "stop_failed")
@@ -569,7 +601,6 @@ class Models:
             **env, "CT": engine, "MODELS": str(folder), "PORT": port, "COMPANION_JOB": job.id,
             "NO_TRIAGE": "1", "ALLOW_NOT_STOCK": "1",  # it can't ask: the job's log has no keyboard, and start() asked already
         })
-        before = (self._inspect() or {}).get("id")
         argv = ["bash", str(self.recipe / "container/run.sh"), *([subcommand] if subcommand else [])]
         proc = subprocess.Popen(
             argv, env=full_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -590,9 +621,11 @@ class Models:
                 return
             job.log(line)
             if re.search(r"(^|; )pulling ", line):
-                job.update(phase="pulling_image", message="Downloading the runtime (about 7 GB)", done_bytes=None, total_bytes=None)
+                job.update(phase="pulling_image", message="Downloading the runtime", done_bytes=None, total_bytes=None)
             elif re.match(r"downloading .+ into ", line):
                 job.update(phase="downloading_model", message=f"Downloading {profile.name}", total_bytes=total)
+            elif line.startswith("verifying SHA-256 of "):
+                job.update(phase="checking_weights", message="Verifying SHA-256", done_bytes=None, total_bytes=None, bytes_per_s=None, eta_s=None)
             elif line.startswith(f"starting {CONTAINER} "):
                 job.update(
                     phase="starting", message=f"Starting {profile.name}",
@@ -632,9 +665,9 @@ class Models:
         except BaseException:
             self._abort(job, proc, engine)
             if subcommand is None:
-                # The model it was waiting for. One that it hadn't replaced yet (before) keeps running.
+                # A concurrent CLI launch could have reused the same container name.
                 now = self._inspect()
-                if now and now["id"] != before:
+                if now and now["launch"] == job.id:
                     run([engine, "rm", "-f", now["id"]], timeout=60)
             raise
         finally:

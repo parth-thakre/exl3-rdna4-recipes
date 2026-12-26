@@ -39,6 +39,68 @@
       "container": "Auth off on localhost (container/config*.yml: disable_auth: true); any non-empty key such as none works."
     },
     "families": {
+      "radiance": {
+        "backend": "radiance",
+        "requirements": "Keep the model on a local NVMe SSD. Radiance reads its 19 GiB n-gram table from disk.",
+        "served_model": "qwen4-35b-a3b",
+        "draft_model": "DFlash2 (bundled)",
+        "config": "container/radiance.yaml",
+        "tool_format": "OpenAI",
+        "reasoning": true,
+        "reasoning_efforts": [],
+        "reasoning_note": "Use the default reasoning settings supplied by Radiance.",
+        "source": "container/radiance.yaml, container/radiance.sh"
+      },
+      "radiance-glimmer": {
+        "served_model": "glimmer-coder393",
+        "draft_model": "DFlash2 (bundled)",
+        "config": "container/radiance-glimmer.yaml",
+        "tool_format": "OpenAI",
+        "reasoning": true,
+        "reasoning_efforts": [],
+        "reasoning_note": "Use the default reasoning settings supplied by Radiance.",
+        "source": "container/radiance-glimmer.yaml, container/radiance.sh",
+        "backend": "radiance",
+        "requirements": "INT8 KV with embeddings in system RAM. The longer rotated KV presets require a patched engine."
+      },
+      "radiance-breadchonk": {
+        "served_model": "breadchonk-95b",
+        "draft_model": "MTP (bundled)",
+        "config": "container/radiance-breadchonk.yaml",
+        "tool_format": "OpenAI",
+        "reasoning": true,
+        "reasoning_efforts": [],
+        "reasoning_note": "Use the default reasoning settings supplied by Radiance.",
+        "source": "container/radiance-breadchonk.yaml, container/radiance.sh",
+        "backend": "radiance",
+        "requirements": "Close memory-heavy apps first. The 20.5 GiB expert pool can cause swapping on 32 GB RAM. Thinking is capped at 6,144 tokens."
+      },
+      "radiance-glimmer-wave3": {
+        "served_model": "glimmer-coder393-wave3",
+        "draft_model": "DFlash2 (bundled)",
+        "config": "container/wave3/glimmer.yaml",
+        "tool_format": "OpenAI",
+        "reasoning": true,
+        "reasoning_efforts": [],
+        "reasoning_note": "Use the default reasoning settings supplied by Radiance.",
+        "source": "container/wave3/glimmer.yaml, container/radiance.sh",
+        "backend": "radiance",
+        "requirements": "Two slots share one cache. Use a single session for the full 512k window. Uses the same download as the 256k recipe.",
+        "local_build": true
+      },
+      "radiance-breadchonk-wave3": {
+        "served_model": "breadchonk-95b-wave3",
+        "draft_model": "MTP (bundled)",
+        "config": "container/wave3/breadchonk.yaml",
+        "tool_format": "OpenAI",
+        "reasoning": true,
+        "reasoning_efforts": [],
+        "reasoning_note": "Use the default reasoning settings supplied by Radiance.",
+        "source": "container/wave3/breadchonk.yaml, container/radiance.sh",
+        "backend": "radiance",
+        "requirements": "Close memory-heavy apps. The 19.5 GiB expert pool and on-demand vision can cause swapping on 32 GB RAM. Uses the same download as the 256k recipe.",
+        "local_build": true
+      },
       "qwen4": {
         "served_model": "Qwen4-35B-A3B-EXL3-3.65bpw",
         "draft_model": "Qwen4-35B-A3B-DFlash2-bf16",
@@ -649,6 +711,248 @@
         "host": "BATCH=1 CTX=64k serve/run_tabby_inkling.sh"
       },
       "source": "notes/measurements.md#dflash2-drafter-the-profile-since-2026-12-03"
+    },
+    {
+      "id": "qwen4-radiance-iq4r-256k",
+      "name": "Qwen4-35B-A3B · Radiance IQ4R",
+      "family": "radiance",
+      "model": "Qwen4-35B-A3B",
+      "quant": "IQ4R-V4 (StillDeadcode, 1215)",
+      "context_label": "256k",
+      "context_tokens": 262144,
+      "max_seq_len": 262144,
+      "kv_cache": "i4r",
+      "chunk_size": 4096,
+      "max_batch_size": 1,
+      "drafter": "DFlash2 (bundled, 3 adaptive tokens)",
+      "vision": false,
+      "tools": true,
+      "vram_after_load_mib": null,
+      "vram_peak_mib": null,
+      "min_ram_gb": 32,
+      "max_desktop_vram_gb": 0.1,
+      "disk_gb": 43.5,
+      "workloads": [
+        "coding",
+        "agents",
+        "prose"
+      ],
+      "metrics": {
+        "code_1x_tps": 204.0,
+        "code_1x_range": "198.8–207.2 tok/s",
+        "cold_prompt_tokens": 256481,
+        "cold_prefill_tps": 7214,
+        "code_max_batch_tps": null
+      },
+      "commands": {
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=radiance-iq4r bash",
+        "container": "MODEL=radiance-iq4r container/run.sh"
+      },
+      "caveats": ["Three short Python prompts generated 512 tokens each with reasoning off. The single cold recall run recovered all three markers and is excluded from prompt speed rankings. Peak VRAM was not recorded."],
+      "source": "container/radiance.sh, container/radiance.yaml, notes/measurements.md#radiance-2130-on-qwen4-2026-12-26"
+    },
+    {
+      "id": "qwen4-radiance-iq3r-256k",
+      "name": "Qwen4-35B-A3B · Radiance IQ3R",
+      "family": "radiance",
+      "model": "Qwen4-35B-A3B",
+      "quant": "IQ3R-V4 (StillDeadcode, 1215)",
+      "context_label": "256k",
+      "context_tokens": 262144,
+      "max_seq_len": 262144,
+      "kv_cache": "i4r",
+      "chunk_size": 4096,
+      "max_batch_size": 1,
+      "drafter": "DFlash2 (bundled, 3 adaptive tokens)",
+      "vision": false,
+      "tools": true,
+      "vram_after_load_mib": null,
+      "vram_peak_mib": null,
+      "min_ram_gb": 32,
+      "max_desktop_vram_gb": 0.1,
+      "disk_gb": 40.7,
+      "workloads": [
+        "coding",
+        "agents",
+        "prose"
+      ],
+      "metrics": {
+        "code_1x_tps": 225.8,
+        "code_1x_range": "210.8–242.6 tok/s",
+        "cold_prompt_tokens": 256482,
+        "cold_prefill_tps": 9882,
+        "code_max_batch_tps": null
+      },
+      "commands": {
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=radiance-iq3r bash",
+        "container": "MODEL=radiance-iq3r container/run.sh"
+      },
+      "caveats": ["Three short Python prompts generated 512 tokens each with reasoning off. The single cold recall run recovered all three markers and is excluded from prompt speed rankings. Peak VRAM was not recorded."],
+      "source": "container/radiance.sh, container/radiance.yaml, notes/measurements.md#radiance-2130-on-qwen4-2026-12-26"
+    },
+    {
+      "id": "glimmer-radiance-256k",
+      "name": "Muse-Glimmer 1.5 30B · Radiance Coder393",
+      "family": "radiance-glimmer",
+      "model": "Muse-Glimmer 1.5 30B",
+      "quant": "Coder393 IQ4R-S V4 Calib i8head",
+      "context_label": "256k",
+      "context_tokens": 262144,
+      "max_seq_len": 262144,
+      "kv_cache": "i8",
+      "chunk_size": 1024,
+      "max_batch_size": 1,
+      "drafter": "DFlash2 (bundled)",
+      "vision": false,
+      "tools": true,
+      "vram_after_load_mib": 15263,
+      "vram_peak_mib": 15383,
+      "min_ram_gb": 32,
+      "max_desktop_vram_gb": 0.1,
+      "disk_gb": 17.9,
+      "workloads": [
+        "coding",
+        "agents",
+        "prose"
+      ],
+      "metrics": {
+        "code_1x_tps": 150.9,
+        "code_1x_range": "120.3–191.3 tok/s",
+        "cold_prompt_tokens": 256607,
+        "cold_prefill_tps": 1471,
+        "code_max_batch_tps": null
+      },
+      "commands": {
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=radiance-glimmer bash",
+        "container": "MODEL=radiance-glimmer container/run.sh"
+      },
+      "caveats": [
+        "Each Python prompt generated 512 tokens with thinking_token_budget set to zero. Single uncached prefill run with all three references recovered."
+      ],
+      "source": "container/radiance-glimmer.yaml, container/radiance.sh, notes/measurements.md#radiance-2130-on-glimmer-and-breadchonk-2026-12-26"
+    },
+    {
+      "id": "breadchonk-radiance-256k",
+      "name": "Breadchonk Nano 95B · Radiance v3 DownBoost",
+      "family": "radiance-breadchonk",
+      "model": "Breadchonk Nano 95B",
+      "quant": "DownBoost 37G v3",
+      "context_label": "256k",
+      "context_tokens": 262144,
+      "max_seq_len": 262144,
+      "kv_cache": "fp8",
+      "chunk_size": 2048,
+      "max_batch_size": 1,
+      "drafter": "MTP (bundled)",
+      "vision": false,
+      "tools": true,
+      "vram_after_load_mib": 15969,
+      "vram_peak_mib": 16088,
+      "min_ram_gb": 32,
+      "max_desktop_vram_gb": 0.1,
+      "disk_gb": 39.9,
+      "workloads": [
+        "coding",
+        "agents",
+        "prose"
+      ],
+      "metrics": {
+        "code_1x_tps": 100.0,
+        "code_1x_range": "86.2–149.6 tok/s",
+        "cold_prompt_tokens": 256468,
+        "cold_prefill_tps": 4378,
+        "code_max_batch_tps": null
+      },
+      "commands": {
+        "install": "curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=radiance-breadchonk bash",
+        "container": "MODEL=radiance-breadchonk container/run.sh"
+      },
+      "caveats": [
+        "Three Python prompts generated 512, 56 and 512 tokens. The long prompt returned all three references. System swap grew by up to 786 MiB during startup."
+      ],
+      "source": "container/radiance-breadchonk.yaml, container/radiance.sh, notes/measurements.md#radiance-2130-on-glimmer-and-breadchonk-2026-12-26"
+    },
+    {
+      "id": "glimmer-radiance-wave3-512k",
+      "name": "Muse-Glimmer 1.5 30B · Radiance Wave 3",
+      "family": "radiance-glimmer-wave3",
+      "model": "Muse-Glimmer 1.5 30B",
+      "quant": "Coder393 IQ4R-S V4 Calib i8head",
+      "context_label": "512k",
+      "context_tokens": 524288,
+      "max_seq_len": 524288,
+      "kv_cache": "i6r",
+      "chunk_size": 512,
+      "max_batch_size": 2,
+      "drafter": "DFlash2 (bundled)",
+      "vision": true,
+      "tools": true,
+      "vram_after_load_mib": 16004,
+      "vram_peak_mib": 16140,
+      "min_ram_gb": 32,
+      "max_desktop_vram_gb": 0.1,
+      "disk_gb": 17.9,
+      "workloads": [
+        "coding",
+        "agents",
+        "prose",
+        "vision"
+      ],
+      "metrics": {
+        "code_1x_tps": 195.4,
+        "code_1x_range": "166.0–207.1 tok/s",
+        "cold_prompt_tokens": 514006,
+        "cold_prefill_tps": 1002,
+        "code_max_batch_tps": 276.5
+      },
+      "commands": {
+        "container": "MODEL=radiance-glimmer-wave3 container/run.sh"
+      },
+      "caveats": [
+        "One uncached prompt returned all three references. Two short coding streams completed 1,024 tokens in 3.70 seconds combined."
+      ],
+      "source": "container/wave3/glimmer.yaml, container/radiance.sh, notes/measurements.md#radiance-wave-3-2026-12-26"
+    },
+    {
+      "id": "breadchonk-radiance-wave3-512k",
+      "name": "Breadchonk Nano 95B · Radiance Wave 3",
+      "family": "radiance-breadchonk-wave3",
+      "model": "Breadchonk Nano 95B",
+      "quant": "DownBoost 37G v3",
+      "context_label": "512k",
+      "context_tokens": 524288,
+      "max_seq_len": 524288,
+      "kv_cache": "i6r",
+      "chunk_size": 1024,
+      "max_batch_size": 1,
+      "drafter": "MTP (bundled)",
+      "vision": true,
+      "tools": true,
+      "vram_after_load_mib": 15979,
+      "vram_peak_mib": 16124,
+      "min_ram_gb": 32,
+      "max_desktop_vram_gb": 0.1,
+      "disk_gb": 39.9,
+      "workloads": [
+        "coding",
+        "agents",
+        "prose",
+        "vision"
+      ],
+      "metrics": {
+        "code_1x_tps": 96.6,
+        "code_1x_range": "96.0–102.3 tok/s",
+        "cold_prompt_tokens": 513868,
+        "cold_prefill_tps": 2966,
+        "code_max_batch_tps": null
+      },
+      "commands": {
+        "container": "MODEL=radiance-breadchonk-wave3 container/run.sh"
+      },
+      "caveats": [
+        "One uncached prompt returned all three references. The bounded queue response ended at 35 tokens. Image input can temporarily increase swap use on 32 GB."
+      ],
+      "source": "container/wave3/breadchonk.yaml, container/radiance.sh, notes/measurements.md#radiance-wave-3-2026-12-26"
     }
   ],
   "benchmarks": {
