@@ -242,7 +242,12 @@ stage_runtime() (
     install -m 0644 -- "$@" "$tmp/" || exit 1
     key=$(cd "$tmp" && sha256sum -- * | sha256sum) || exit 1
     dest=$cache/${key%% *}
-    mv -Tn -- "$tmp" "$dest" || exit 1
+    # Ubuntu 24.04's mv -n returns 1 when another launch already staged these files.
+    # Check the published directory instead of relying on the skip exit status.
+    if [[ ! -e $dest ]]; then
+        mv -Tn -- "$tmp" "$dest" 2>/dev/null || [[ -d $dest ]] || exit 1
+    fi
+    [[ -d $dest && ! -L $dest ]] || exit 1
     printf '%s\n' "$dest"
 )
 
