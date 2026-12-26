@@ -12,8 +12,8 @@
 #
 # Memory footprint: 380 of each layer's 512 routed experts live in system RAM while the hot 132 experts/layer (tracked
 # dynamically by EXL3_MOE_EXPERT_CACHE=1), shared experts, attention, DeltaProduct, MTP head, and 256k Q4 KV cache stay
-# in 16 GB VRAM (16,098 MiB max post-request VRAM across 8k-250k with 12,288-token chunks; 0 allocator retries on
-# single-stream prefill, 1 recovered retry reporting 16,178 MiB occupied during the 2-concurrent 20k+30k check). Pixtral
+# in 16 GB VRAM (16,214 MiB 50 ms single-stream peak across 8k-250k on 2ebd5193 with 12,288-token chunks; 0 allocator
+# retries on single-stream prefill, 1 recovered retry peaking at 16,237 MiB during the 2-concurrent 20k+30k check). Pixtral
 # vision stays enabled via EXL3_VISION_STREAM=auto (0 MiB idle RAM/VRAM, streamed layer-by-layer during image encoding).
 # For lower host RAM use, CHUNK=8192 SPLIT=368 saves ~660 MB; for 128k context, pair CTX=128k SPLIT=352 CHUNK=8192.
 network:

@@ -331,7 +331,7 @@
       "caveats": [
         "Keeps 380 of 512 experts per layer in host RAM with NOSWAP=1 on host (close browsers/IDEs on 32 GB machines; CHUNK=8192 SPLIT=368 saves ~660 MB; pair CTX=128k SPLIT=352 CHUNK=8192 at 128k — smoke-checked to 64k only on a7c9ade2).",
         "Needs a free card (14,095 MiB after load, 16,214 MiB 50 ms single-stream peak across 8k–250k, 16,237 MiB 50 ms peak during 2-slot 20k+30k with 1 recovered retry). Raise SPLIT to 384–400 with CHUNK=8192 or lower CTX next to a desktop.",
-        "2ebd5193 depth sweep ran on pinned TabbyAPI e0a192d8 with setup/env.sh defaults (EXL3_GEMV_WMMA=1, EXL3_DEC_Q4W=0) and pre-seeded ~/.cache/exllamav3/expert_stats; on a fresh machine, run one warmup session with EXL3_MOE_EXPERT_CACHE=0 EXL3_MOE_CPU_SWAP=1 to save a profile.",
+        "2ebd5193 depth sweep ran on pinned TabbyAPI e0a192d8 with setup/env.sh + run_tabby_nemochonk.sh defaults (EXL3_GEMV_WMMA=1, EXL3_DEC_Q4W=0) and pre-seeded ~/.cache/exllamav3/expert_stats; on a fresh machine, run one warmup session with EXL3_MOE_EXPERT_CACHE=0 EXL3_MOE_CPU_SWAP=1 to save a profile.",
         "Keep reasoning effort at low, the default here. Vision stays on by default via EXL3_VISION_STREAM=auto (0 MiB idle RAM/VRAM)."
       ],
       "commands": {

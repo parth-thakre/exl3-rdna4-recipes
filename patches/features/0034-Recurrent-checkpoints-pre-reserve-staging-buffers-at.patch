@@ -1,4 +1,4 @@
-From 690e6a7f8bf3b9622de750b5fd863dc91aef3acd Mon Sep 17 00:00:00 2001
+From e4d36d81ad7ef9a32d07407afe647c2c193852f3 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 20:24:14 +0530
 Subject: [PATCH 34/45] Recurrent checkpoints: pre-reserve staging buffers at
@@ -91,7 +91,7 @@ index b5da0f7e..7886c4fa 100644
          """Move checkpoints that have reached the staging on into their own buffers. For a moment when the caller would
          only wait for the device"""
 diff --git a/exllamav3/generator/generator.py b/exllamav3/generator/generator.py
-index 9ae16168..0bae0961 100644
+index 41c08a6d..adf23989 100644
 --- a/exllamav3/generator/generator.py
 +++ b/exllamav3/generator/generator.py
 @@ -452,6 +452,9 @@ class Generator:

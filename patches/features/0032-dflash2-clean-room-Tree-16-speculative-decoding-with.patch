@@ -1,4 +1,4 @@
-From 8adb9cd45cdb0f4668537e4bbe02c6ce9c69d176 Mon Sep 17 00:00:00 2001
+From 6708f91913321127c02d63dbedd0fdb406dfafcc Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 14:11:54 +0530
 Subject: [PATCH 32/45] dflash2: clean-room Tree-16 speculative decoding with
@@ -22,16 +22,16 @@ Clean-room MIT implementation of 16-node tree speculative decoding for DFlash-2:
 - Scope guard (EXL3_DFLASH2_TREE, optional EXL3_DFLASH2_TREE_MODE) restricting tree
   mode to eligible single-sequence DFlash-2 SWA/full-KV models.
 ---
- exllamav3/architecture/dflash2.py          |  18 +
- exllamav3/exllamav3_ext/bindings.cpp       |   2 +
- exllamav3/exllamav3_ext/dflash2.cu         | 458 ++++++++++
- exllamav3/exllamav3_ext/dflash2.cuh        |  25 +
- exllamav3/generator/generator.py           | 467 +++++++++-
- exllamav3/generator/job.py                 |   6 +
- exllamav3/modules/arch_specific/dflash2.py |  78 +-
- exllamav3/util/tree.py                     | 301 +++++++
- tests/test_dflash2_tree16.py               | 999 +++++++++++++++++++++
- 9 files changed, 2333 insertions(+), 21 deletions(-)
+ exllamav3/architecture/dflash2.py          |   18 +
+ exllamav3/exllamav3_ext/bindings.cpp       |    2 +
+ exllamav3/exllamav3_ext/dflash2.cu         |  458 ++++++++
+ exllamav3/exllamav3_ext/dflash2.cuh        |   25 +
+ exllamav3/generator/generator.py           |  496 ++++++++-
+ exllamav3/generator/job.py                 |    6 +
+ exllamav3/modules/arch_specific/dflash2.py |   78 +-
+ exllamav3/util/tree.py                     |  301 ++++++
+ tests/test_dflash2_tree16.py               | 1133 ++++++++++++++++++++
+ 9 files changed, 2496 insertions(+), 21 deletions(-)
  create mode 100644 exllamav3/util/tree.py
  create mode 100644 tests/test_dflash2_tree16.py
 
@@ -592,7 +592,7 @@ index 2263eec2..7c96592d 100644
 +    const at::Tensor& dst_rows
 +);
 diff --git a/exllamav3/generator/generator.py b/exllamav3/generator/generator.py
-index 00bc6ad4..14a80c2e 100644
+index 00bc6ad4..1a4a5d14 100644
 --- a/exllamav3/generator/generator.py
 +++ b/exllamav3/generator/generator.py
 @@ -32,6 +32,8 @@ import threading
@@ -820,7 +820,7 @@ index 00bc6ad4..14a80c2e 100644
          if self.prev_ids:
              params["prev_ids"] = prev_ids([seq for job in batch_jobs for seq in job.sequences], seq_kvp, self.prev_ids)
          if self.draft_model:
-@@ -2170,13 +2328,259 @@ class Generator:
+@@ -2170,13 +2328,288 @@ class Generator:
                      r -= rp
              return num_rejected
  
@@ -899,6 +899,11 @@ index 00bc6ad4..14a80c2e 100644
 +            pre_is_finished = job.is_finished
 +            pre_ckpt_rewound = job.checkpoint_rewound
 +            pre_pinned_valid = job.pinned_ids_valid
++            pre_forced_ids = job.forced_ids
++            pre_forced_index = job.forced_index
++            pre_forced_ids_device = job.forced_ids_device
++            pre_forced_sample = job.forced_sample
++            pre_filter_jlen = [len(f_._journal) if hasattr(f_, "_journal") else None for f_ in job.filters]
 +            pre_rng_state = job.rng.getstate()
 +            pre_deferred_pages = list(job.deferred_pages)
 +            pre_checkpoint = None if job.checkpoint is None else {
@@ -923,33 +928,18 @@ index 00bc6ad4..14a80c2e 100644
 +                job.filter_futures.clear()
 +                del job.draft_stats[pre_draft_stats_len:]
 +                del results[pre_results_len:]
++                # Always cap/restore page positions FIRST so neither a surviving job nor a
++                # cancelled job's freed partial pages can ever expose uncompacted KV rows.
 +                if hit_rewind:
-+                    # An irreversible banned-string rewind already truncated earlier state inside
-+                    # the walk; clear any uncompacted deferred pages and cancel the failed job.
++                    for pg_i, prev_kvp in pre_page_kvp:
++                        if pg_i < len(seq.allocated_pages):
++                            pg_ = seq.allocated_pages[pg_i]
++                            if pg_.kv_position > prev_kvp:
++                                pg_.kv_position = prev_kvp
++                            pg_.can_revert = False
 +                    job.deferred_pages.clear()
 +                    self.cancel(job)
 +                    return
-+                rewound_tokens = job.new_tokens - pre_new_tokens
-+                if rewound_tokens > 0:
-+                    for f_ in job.filters:
-+                        f_.rewind(rewound_tokens)
-+                job.new_tokens = pre_new_tokens
-+                job.accepted_draft_tokens = pre_accepted_draft
-+                job.rejected_draft_tokens = pre_rejected_draft
-+                job.is_finished = pre_is_finished
-+                job.checkpoint_rewound = pre_ckpt_rewound
-+                job.pinned_ids_valid = pre_pinned_valid
-+                job.rng.setstate(pre_rng_state)
-+                job.deferred_pages[:] = pre_deferred_pages
-+                job.checkpoint = pre_checkpoint
-+                job.full_completion = pre_full_completion
-+                job.held_text = pre_held_text
-+                job.held_tokens = pre_held_tokens
-+                job.held_probs = pre_held_probs
-+                job.held_k_tokens = pre_held_k_tokens
-+                job.held_k_probs = pre_held_k_probs
-+                job.held_logits = pre_held_logits
-+                job.sam_match = None
 +                seq.kv_position = tree_kv0
 +                if len(seq.sequence_ids) > pre_seq_len:
 +                    seq.sequence_ids.truncate(pre_seq_len)
@@ -961,8 +951,47 @@ index 00bc6ad4..14a80c2e 100644
 +                rs_t = job.recurrent_state.target if job.recurrent_state is not None else (
 +                    batch_states[0] if batch_states is not None else None
 +                )
-+                if rs_t is not None and rs_t.position > tree_kv0:
-+                    rs_t.rewind(rs_t.position - tree_kv0)
++                rs_d = job.recurrent_state.draft if job.recurrent_state is not None else None
++                for rs_ in (rs_t, rs_d):
++                    if rs_ is not None and rs_.position > tree_kv0:
++                        if hasattr(rs_, "can_rewind_to") and not rs_.can_rewind_to(tree_kv0):
++                            job.deferred_pages.clear()
++                            self.cancel(job)
++                            return
++                        rs_.rewind(rs_.position - tree_kv0)
++                can_rewind_filters = all(
++                    prev_jlen is not None and hasattr(f_, "_journal") and len(f_._journal) >= prev_jlen
++                    for f_, prev_jlen in zip(job.filters, pre_filter_jlen)
++                )
++                if job.loop_detector is not None or not can_rewind_filters:
++                    job.deferred_pages.clear()
++                    self.cancel(job)
++                    return
++                for f_, prev_jlen in zip(job.filters, pre_filter_jlen):
++                    delta_j = len(f_._journal) - prev_jlen
++                    if delta_j > 0:
++                        f_.rewind(delta_j)
++                job.new_tokens = pre_new_tokens
++                job.accepted_draft_tokens = pre_accepted_draft
++                job.rejected_draft_tokens = pre_rejected_draft
++                job.is_finished = pre_is_finished
++                job.checkpoint_rewound = pre_ckpt_rewound
++                job.pinned_ids_valid = pre_pinned_valid
++                job.forced_ids = pre_forced_ids
++                job.forced_index = pre_forced_index
++                job.forced_ids_device = pre_forced_ids_device
++                job.forced_sample = pre_forced_sample
++                job.rng.setstate(pre_rng_state)
++                job.deferred_pages[:] = pre_deferred_pages
++                job.checkpoint = pre_checkpoint
++                job.full_completion = pre_full_completion
++                job.held_text = pre_held_text
++                job.held_tokens = pre_held_tokens
++                job.held_probs = pre_held_probs
++                job.held_k_tokens = pre_held_k_tokens
++                job.held_k_probs = pre_held_k_probs
++                job.held_logits = pre_held_logits
++                job.sam_match = None
 +
 +            tree_rollback_fn = _rollback_tree_round
 +            job._defer_completed_pages = []
@@ -1081,7 +1110,7 @@ index 00bc6ad4..14a80c2e 100644
              # Single-token results stage through one pinned buffer and one synchronize, so the
              # batch pays one launch-to-readback round trip instead of one per job
              pinned = self.sample_pinned
-@@ -2514,24 +2918,47 @@ class Generator:
+@@ -2514,24 +2947,47 @@ class Generator:
          # Accept new target_hidden if DFlash. DFlash draft models can update their cache from target-model hidden
          # states for the tokens accepted above, keeping draft and target cache layouts aligned.
          if self.dflash_draft:
@@ -1566,10 +1595,10 @@ index 00000000..7f5c6f95
 +                    row.index_copy_(0, d_idx, staged)
 diff --git a/tests/test_dflash2_tree16.py b/tests/test_dflash2_tree16.py
 new file mode 100644
-index 00000000..acb168f6
+index 00000000..d77fd279
 --- /dev/null
 +++ b/tests/test_dflash2_tree16.py
-@@ -0,0 +1,999 @@
+@@ -0,0 +1,1133 @@
 +"""
 +Clean-room DFlash-2 Tree-16 speculative decoding correctness tests:
 +  1. GPU dflash2_selector_tree bit-exact parity vs PyTorch reference & multi-seed LDS race stress
@@ -2524,7 +2553,7 @@ index 00000000..acb168f6
 +    class _FakeRecPair:
 +        def __init__(self, pos):
 +            self.target = _FakeSWAState(pos)
-+            self.draft = None
++            self.draft = _FakeSWAState(pos)
 +        def free(self):
 +            pass
 +
@@ -2536,19 +2565,153 @@ index 00000000..acb168f6
 +        rs_list = (params or {}).get("recurrent_states")
 +        if rs_list:
 +            rs_list[0].position += input_ids.shape[1]
++        job.recurrent_state.draft.position += 3
 +        return orig_fwd(input_ids, params=params, **kw)
 +    monkeypatch.setattr(target, "forward", _fwd_advance_swa)
 +    monkeypatch.setattr(draft, "update_kv_from_target", _boom_upd)
 +    kv0_swa = seq.kv_position
 +    assert job.recurrent_state.target.position == kv0_swa
++    assert job.recurrent_state.draft.position == kv0_swa
 +    with pytest.raises(RuntimeError, match="injected draft update failure"):
 +        gen.iterate()
 +    assert seq.kv_position == kv0_swa
 +    assert job.recurrent_state.target.position == kv0_swa, (
-+        f"SWA position leaked ahead after draft-update failure: {job.recurrent_state.target.position} != {kv0_swa}"
++        f"SWA target position leaked ahead after draft-update failure: {job.recurrent_state.target.position} != {kv0_swa}"
++    )
++    assert job.recurrent_state.draft.position == kv0_swa, (
++        f"SWA draft position leaked ahead after draft-update failure: {job.recurrent_state.draft.position} != {kv0_swa}"
 +    )
 +    monkeypatch.setattr(draft, "update_kv_from_target", orig_upd)
 +    monkeypatch.setattr(target, "forward", orig_fwd)
++
++
++@torch.inference_mode()
++def test_tree16_rollback_filters_forced_deferred_and_cancel_pages(monkeypatch):
++    """Tree-16 rollback covers active filters + token healing, forced_ids, non-empty #850 deferred_pages
++    across a PAGE_SIZE boundary, and capping partial page kv_position before cancel on hit_rewind."""
++    import exllamav3.generator.generator as gen_mod
++    from exllamav3.generator.filter import Filter
++
++    dev = torch.device("cuda:0")
++    monkeypatch.setenv("EXL3_DFLASH2_TREE", "1")
++    tok = _ToyTokenizer()
++
++    def _make_gen():
++        target = _ToyTargetModel(dev)
++        cache = _ToyCache(target, 4 * PAGE_SIZE, dev)
++        draft = DFlash2Model(target, dev)
++        draft.target_cache = cache
++        dcache = _ToyCache(draft, 4 * PAGE_SIZE, dev)
++        return Generator(
++            model=target, cache=cache, tokenizer=tok,
++            draft_model=draft, draft_cache=dcache,
++            num_draft_tokens=15, pipelined_prefill=False,
++        ), cache
++
++    class _CountingFilter(Filter):
++        def __init__(self, tokenizer):
++            super().__init__(tokenizer, trigger_token=None, prefix_str="", eos_after_completed=False)
++            self.active_accepts = 0
++        def reset(self):
++            self.active_accepts = 0
++        def accept_token(self, token):
++            self.active_accepts += 1
++        def is_completed(self):
++            return False
++        def get_next_logit_mask(self):
++            return torch.zeros((1, self.tokenizer.vocab_size), dtype=torch.half)
++
++    # 1. Active filter + token healing: filter _journal advances fewer tokens than new_tokens
++    gen, _ = _make_gen()
++    monkeypatch.setattr(tok, "get_tokens_with_prefix_id", lambda tid: list(range(tok.vocab_size)), raising=False)
++    flt = _CountingFilter(tok)
++    job = Job(input_ids=tok.encode("abc def"), max_new_tokens=12, filters=[flt], token_healing=True, seed=2)
++    gen.enqueue(job)
++    orig_compact = gen_mod.compact_target_kv_and_swa
++    monkeypatch.setattr(gen_mod, "compact_target_kv_and_swa", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom-flt")))
++    with pytest.raises(RuntimeError, match="boom-flt"):
++        for _ in range(3):
++            gen.iterate()
++    seq = job.sequences[0]
++    assert job.new_tokens == -1
++    assert len(flt._journal) == 0 and flt.active_accepts == 0
++    monkeypatch.setattr(gen_mod, "compact_target_kv_and_swa", orig_compact)
++
++    # 2. Forced output injection (constrain_output_now): rollback preserves full forced_ids queue
++    gen, _ = _make_gen()
++    job = Job(input_ids=tok.encode("abc"), max_new_tokens=12, seed=3)
++    gen.enqueue(job)
++    gen.iterate()  # prefill + first round
++    job.constrain_output_now("zyxw")
++    forced_before = job.forced_ids.clone()
++    monkeypatch.setattr(gen_mod, "compact_target_kv_and_swa", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom-forced")))
++    with pytest.raises(RuntimeError, match="boom-forced"):
++        gen.iterate()
++    assert job.forced_ids is not None and torch.equal(job.forced_ids, forced_before)
++    assert job.forced_index == 0 and job.forced_sample is False
++    monkeypatch.setattr(gen_mod, "compact_target_kv_and_swa", orig_compact)
++    out_chunks = []
++    for _ in range(4):
++        for r in gen.iterate():
++            out_chunks.append(r.get("text", ""))
++        if "zyxw" in "".join(out_chunks):
++            break
++    assert "zyxw" in "".join(out_chunks)
++
++    # 3. Non-empty #850 deferred_pages across PAGE_SIZE boundary (255 -> 256) rolls back cleanly
++    prompt_256 = torch.full((1, PAGE_SIZE), 1, dtype=torch.long)
++    # Probe the exact first-round output string so banned_strings holds the checkpoint across the whole walk
++    gen_probe, _ = _make_gen()
++    j_probe = Job(input_ids=prompt_256, max_new_tokens=10, seed=4)
++    gen_probe.enqueue(j_probe)
++    emitted = ""
++    while not emitted:
++        for r in gen_probe.iterate():
++            emitted += r.get("text", "")
++    gen, _ = _make_gen()
++    job = Job(input_ids=prompt_256, max_new_tokens=10, banned_strings=[emitted + "ZZZZ"], seed=4)
++    gen.enqueue(job)
++    # Run prefill only by injecting failure on first decode compaction
++    orig_compact = gen_mod.compact_target_kv_and_swa
++    seen_deferred = []
++    def _spy_boom_compact(*a, **kw):
++        seen_deferred.append(list(job.deferred_pages))
++        raise RuntimeError("boom-defer")
++    monkeypatch.setattr(gen_mod, "compact_target_kv_and_swa", _spy_boom_compact)
++    with pytest.raises(RuntimeError, match="boom-defer"):
++        for _ in range(3):
++            gen.iterate()
++    seq = job.sequences[0]
++    assert seq.kv_position == PAGE_SIZE - 1
++    assert seq.allocated_pages[0].kv_position == PAGE_SIZE - 1
++    assert job.deferred_pages == []
++    assert seen_deferred and len(seen_deferred[0]) >= 1
++    monkeypatch.setattr(gen_mod, "compact_target_kv_and_swa", orig_compact)
++
++    # 4. hit_rewind + compaction failure cancels job AND caps freed page kv_position to <= pre_kvp
++    gen, _ = _make_gen()
++    job = Job(input_ids=tok.encode("abc def"), max_new_tokens=16, seed=5)
++    gen.enqueue(job)
++    gen.iterate()  # prefill + round 1
++    seq = job.sequences[0]
++    pg0 = seq.allocated_pages[0]
++    pg0_before = pg0.kv_position
++    orig_recv = job.receive_sample
++    call_n = [0]
++    def _trigger_rewind(*a, **kw):
++        call_n[0] += 1
++        res = orig_recv(*a, **kw)
++        if call_n[0] == 2:
++            job.checkpoint_rewound = True
++        return res
++    monkeypatch.setattr(job, "receive_sample", _trigger_rewind)
++    monkeypatch.setattr(gen_mod, "compact_target_kv_and_swa", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom-rewind")))
++    with pytest.raises(RuntimeError, match="boom-rewind"):
++        gen.iterate()
++    assert job not in gen.active_jobs
++    assert pg0.kv_position <= pg0_before
++    assert pg0.can_revert is False
++    monkeypatch.setattr(gen_mod, "compact_target_kv_and_swa", orig_compact)
 +
 +
 +@torch.inference_mode()
