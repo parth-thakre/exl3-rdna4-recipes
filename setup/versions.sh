@@ -3,24 +3,24 @@
 # environment, e.g. EXLLAMAV3_GIT_URL=/path/to/local/mirror setup/build_exllamav3.sh
 # (TABBY_URL, without GIT, is the running server's address in the bench scripts; it isn't used here.)
 
-# ExLlamaV3 dev at a7c9ade2 (2026-12-25, v1.7.6 + 2 commits): adds v1.7.6 (PR #842 MTP draft cache_seqlens
-# staging fix, PR #735 cancel remaining batch jobs on error, PR #787 user-only chat template inspector, PR #846
-# Hy4.1-flash DFly2-LC MTP, Exaone4 think tags, Windows/ROCm build fixes) on top of 62258151 (NemoChonk-Nano-95B-A7B,
-# DFlash2 host codebooks, QSA/DSA hot-token cache, ROCm/gfx1201 support).
-# Our patch is `git diff <commit> d1953fbb`: 43 atomic commits (pr/5-vision-stream-a7c9ade2), combining the 5-commit
-# RDNA4 base (split-decode Q4W/tuning, gfx12 WMMA multi-row GEMV including half-integer 1.5/2.5/3.5 bpw, 32-row
-# GatedMLP, GPU-owner tests) with 23 RDNA4 + Zen 5 AVX-512 performance and hardening commits (shortcut CPU-split
-# early issue, fused WideResidual site/collect+RMSNorm, fused DS3 routing, 128x64 GDP direct scan, wave32 coop MoE,
-# single-launch fused-had GEMV, AVX-512 VBMI wide MoE + NT StagePool + act=6 streamed prefill, heterogeneous split
-# balancing, NemoChonk DFlash2 block_readout/no_rope support, and full Phase 0/5 safety hardening) and 2 vetted
-# upstream picks (fused sandwich norms, 3 bpw unpack), moving expert cache/checkpoint staging, RDNA4 MoE prefill/DPP Hadamard, QSA/DSA/GDP prefill, and layer-streamed vision offload; see patches/README.md.
+# ExLlamaV3 dev at 2ebd5193 (2026-12-26, v1.7.6 + 11 commits): adds upstream PRs #797 (ROCm gated-residual decode
+# finalize CPB sharing, EXL3_ROCM_GR_FIN_CPB), #815 (bit-identical dequant_block_x4), #843 (FP8 n-gram tables),
+# #845 (NemoChonk logit-space router bias routing_ds3_logit & Flash conversion fixes), #847 (MoE CPU split long-run
+# routing counts), #848 (CPU tier test fix), #849 (MoE CPU decode under host load), #850 (banned-string rewind into
+# shared page), and #851 (fixed-order Split-K GEMM) on top of a7c9ade2 (v1.7.6 + 2 commits).
+# Our patch is `git diff <commit> 98574ce5`: 45 atomic commits (pr/all-2ebd5193), combining the 5-commit RDNA4 base
+# (split-decode Q4W/tuning, gfx12 WMMA multi-row GEMV including half-integer 1.5/2.5/3.5 bpw, 32-row GatedMLP,
+# GPU-owner tests) with 23 RDNA4 + Zen 5 AVX-512 performance and hardening commits, 2 vetted upstream picks (fused
+# sandwich norms, 3 bpw unpack), 2 clean-room Muse-Glimmer additions (native gfx12 Q4/Q8 KV flash-decoding and opt-in
+# DFlash-2 Tree-16), moving expert cache/checkpoint staging, RDNA4 MoE prefill/DPP Hadamard, QSA/DSA/GDP prefill, and
+# layer-streamed vision offload; see patches/README.md.
 # Previous bases are still available:
 #   EXLLAMAV3_COMMIT=622581511f8c06dbf4392d07084910752101bb58 EXLLAMAV3_PATCH=patches/previous/exllamav3-rdna4-62258151.patch
 #   EXLLAMAV3_COMMIT=603c31c4bc6c209b9893dbdfcbaebba8753c3807 EXLLAMAV3_PATCH=patches/previous/exllamav3-rdna4-603c31c4.patch
 #   EXLLAMAV3_COMMIT=7c6c5b1f0abbce20ef7ef2c33148d8914f3fdbaa EXLLAMAV3_PATCH=patches/previous/exllamav3-rdna4-7c6c5b1f.patch
 #   EXLLAMAV3_COMMIT=0662fac591992c6d5f11d041b1cf2136d62e536d EXLLAMAV3_PATCH=patches/previous/exllamav3-rdna4-0662fac.patch
 EXLLAMAV3_GIT_URL=${EXLLAMAV3_GIT_URL:-https://github.com/turboderp-org/exllamav3}
-EXLLAMAV3_COMMIT=${EXLLAMAV3_COMMIT:-a7c9ade2940f58281d77a556699ccb3c1bfe8454}
+EXLLAMAV3_COMMIT=${EXLLAMAV3_COMMIT:-2ebd5193b936b4bee1851efd77520883f60919c2}
 EXLLAMAV3_PATCH=${EXLLAMAV3_PATCH:-patches/exllamav3-rdna4.patch}   # paths are relative to the repo root
 
 # Optional: upstream PR #423 (DFlash2 rejection sampling, by @rafatxf), applied after the main patch. Off by default

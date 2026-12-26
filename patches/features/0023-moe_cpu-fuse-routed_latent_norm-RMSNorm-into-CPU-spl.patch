@@ -1,7 +1,7 @@
-From 1480b2da7e680230cae901a1284584263e5f94ca Mon Sep 17 00:00:00 2001
+From ed6bcc40724867be0fea8c655063a7dc637db041 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 05:44:11 +0530
-Subject: [PATCH 23/43] moe_cpu: fuse routed_latent_norm RMSNorm into CPU-split
+Subject: [PATCH 23/45] moe_cpu: fuse routed_latent_norm RMSNorm into CPU-split
  collect kernel
 
 ---
@@ -16,10 +16,10 @@ Subject: [PATCH 23/43] moe_cpu: fuse routed_latent_norm RMSNorm into CPU-split
  8 files changed, 363 insertions(+), 5 deletions(-)
 
 diff --git a/exllamav3/exllamav3_ext/bindings.cpp b/exllamav3/exllamav3_ext/bindings.cpp
-index 2a35316e..5e201353 100644
+index 07747498..0572b887 100644
 --- a/exllamav3/exllamav3_ext/bindings.cpp
 +++ b/exllamav3/exllamav3_ext/bindings.cpp
-@@ -263,6 +263,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+@@ -265,6 +265,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
      m.def("exl3_moe_flag_wait", &exl3_moe_flag_wait, "exl3_moe_flag_wait");
      m.def("exl3_moe_split_issue_fused", &exl3_moe_split_issue_fused, "exl3_moe_split_issue_fused");
      m.def("exl3_moe_split_collect_fused", &exl3_moe_split_collect_fused, "exl3_moe_split_collect_fused");
@@ -93,10 +93,10 @@ index d937c729..45e0f612 100644
  (
      uintptr_t done_flag, int64_t seq, uintptr_t consumed_flag, uintptr_t abort_flag
 diff --git a/exllamav3/exllamav3_ext/routing.cu b/exllamav3/exllamav3_ext/routing.cu
-index 38a8dd97..1005135c 100644
+index 1c329df0..5f081037 100644
 --- a/exllamav3/exllamav3_ext/routing.cu
 +++ b/exllamav3/exllamav3_ext/routing.cu
-@@ -2270,6 +2270,246 @@ void moe_split_collect_add_flags
+@@ -2277,6 +2277,246 @@ void moe_split_collect_add_flags
      cuda_check(cudaPeekAtLastError());
  }
  
@@ -344,10 +344,10 @@ index 38a8dd97..1005135c 100644
  (
      at::Tensor final_out,
 diff --git a/exllamav3/exllamav3_ext/routing.cuh b/exllamav3/exllamav3_ext/routing.cuh
-index d830be0a..6d0f7405 100644
+index 31fffb55..26beed68 100644
 --- a/exllamav3/exllamav3_ext/routing.cuh
 +++ b/exllamav3/exllamav3_ext/routing.cuh
-@@ -130,6 +130,27 @@ void moe_split_collect_add_flags
+@@ -131,6 +131,27 @@ void moe_split_collect_add_flags
      uint64_t timeout_ns = 30000000000ull
  );
  
@@ -376,10 +376,10 @@ index d830be0a..6d0f7405 100644
  (
      const at::Tensor& hidden,
 diff --git a/exllamav3/model/moe_cpu_host.py b/exllamav3/model/moe_cpu_host.py
-index 764696e8..156272f9 100644
+index 213a7c60..8d1a343e 100644
 --- a/exllamav3/model/moe_cpu_host.py
 +++ b/exllamav3/model/moe_cpu_host.py
-@@ -1796,6 +1796,23 @@ class MoeCpuHost:
+@@ -1798,6 +1798,23 @@ class MoeCpuHost:
              self.poison(f"submit_collect_fused failed: {e}")
              raise
  
@@ -404,10 +404,10 @@ index 764696e8..156272f9 100644
          """Terminal discard op for an uncollected fused handle (called on exception/unwind):
          waits for worker done_flag then publishes consumed_flag without touching outputs. If the
 diff --git a/exllamav3/modules/block_sparse_mlp.py b/exllamav3/modules/block_sparse_mlp.py
-index 38d69932..105a5ccc 100644
+index 5d2da070..264efe05 100644
 --- a/exllamav3/modules/block_sparse_mlp.py
 +++ b/exllamav3/modules/block_sparse_mlp.py
-@@ -2102,11 +2102,34 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -2153,11 +2153,34 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
              shared_hidden_states = self.shared_experts.forward(x, params)
  
          # CPU tail partial folds in before the post norms (nonlinear: they must see the
@@ -443,7 +443,7 @@ index 38d69932..105a5ccc 100644
          else:
              final_hidden_states = self.cpu_split_combine(
                  final_hidden_states, cpu_partial, cpu_pending, eshape
-@@ -2115,8 +2138,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -2166,8 +2189,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
  
          # Latent MoE: optional RMSNorm on the routed latent sum before projecting back to residual width
          latent_reduced = False
@@ -454,10 +454,10 @@ index 38d69932..105a5ccc 100644
                  self.tp_collect(
                      params["backend"],
 diff --git a/exllamav3/modules/block_sparse_mlp_cpu.py b/exllamav3/modules/block_sparse_mlp_cpu.py
-index be56dc1d..d4e4adb0 100644
+index 3417eefd..97d561db 100644
 --- a/exllamav3/modules/block_sparse_mlp_cpu.py
 +++ b/exllamav3/modules/block_sparse_mlp_cpu.py
-@@ -952,11 +952,12 @@ class BlockSparseMLP_CPU:
+@@ -972,11 +972,12 @@ class BlockSparseMLP_CPU:
          else:
              self.cpu_host.submit_discard(cpu_pending)
  
@@ -472,7 +472,7 @@ index be56dc1d..d4e4adb0 100644
          if cpu_pending is not None:
              if isinstance(cpu_pending, tuple) and cpu_pending[0] == "streamed_prefill":
                  if fhs_ext is not None and final_hidden_states is not None:
-@@ -965,6 +966,19 @@ class BlockSparseMLP_CPU:
+@@ -985,6 +986,19 @@ class BlockSparseMLP_CPU:
                  cpu_partial = self.cpu_host.finish_prefill(cpu_pending[1])
              elif isinstance(cpu_pending, tuple) and cpu_pending[0] == "fused":
                  f2 = final_hidden_states.view(-1, final_hidden_states.shape[-1])

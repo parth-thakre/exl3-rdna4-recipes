@@ -1,7 +1,7 @@
-From e76a94fb44d150ba2d3ba7cd5a8adbaee857bf6e Mon Sep 17 00:00:00 2001
+From 982ad2fa392bc658e041f54278c7f85feaad42b4 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 06:33:48 +0530
-Subject: [PATCH 24/43] rocm: align split-K divisibility guard in fused WMMA
+Subject: [PATCH 24/45] rocm: align split-K divisibility guard in fused WMMA
  GEMV for exact row-tile invariance
 
 ---

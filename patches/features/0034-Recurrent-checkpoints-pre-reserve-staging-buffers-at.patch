@@ -1,7 +1,7 @@
-From 9e78a1db8aa104f82fe906fbd32ee405586da93c Mon Sep 17 00:00:00 2001
+From 5acd9a912fcc2ef2512412d053c349f881d7790d Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 20:24:14 +0530
-Subject: [PATCH 32/43] Recurrent checkpoints: pre-reserve staging buffers at
+Subject: [PATCH 34/45] Recurrent checkpoints: pre-reserve staging buffers at
  generator startup
 
 Reserve page-locked checkpoint staging when the Generator is constructed rather
@@ -91,10 +91,10 @@ index b5da0f7e..7886c4fa 100644
          """Move checkpoints that have reached the staging on into their own buffers. For a moment when the caller would
          only wait for the device"""
 diff --git a/exllamav3/generator/generator.py b/exllamav3/generator/generator.py
-index 8a516626..3a05ea65 100644
+index 5430800c..73b084db 100644
 --- a/exllamav3/generator/generator.py
 +++ b/exllamav3/generator/generator.py
-@@ -450,6 +450,9 @@ class Generator:
+@@ -452,6 +452,9 @@ class Generator:
              "checkpoint interval must be a multiple of the page size (256)"
          self.recurrent_checkpoint_interval = recurrent_checkpoint_interval
          self.recurrent_checkpoint_interval_pp = recurrent_checkpoint_interval_pp

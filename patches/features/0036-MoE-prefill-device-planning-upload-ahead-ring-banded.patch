@@ -1,7 +1,7 @@
-From cb139888eac0484efc69216f373a69694e18a830 Mon Sep 17 00:00:00 2001
+From d3161d80d4c27bd9c6c9fb5cd8e714cef0eeb5e8 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 20:59:54 +0530
-Subject: [PATCH 34/43] MoE prefill: device planning, upload-ahead ring, banded
+Subject: [PATCH 36/45] MoE prefill: device planning, upload-ahead ring, banded
  reads, row Hadamards, and chunk memory guard
 
 - Plan large CPU-split prefill chunks on-device via exl3_moe_plan* and upload
@@ -52,7 +52,7 @@ Subject: [PATCH 34/43] MoE prefill: device planning, upload-ahead ring, banded
  create mode 100644 tests/moe_cpu/test_stream_ahead.py
 
 diff --git a/exllamav3/exllamav3_ext/bindings.cpp b/exllamav3/exllamav3_ext/bindings.cpp
-index 92fc2257..c4907b40 100644
+index 032f74c9..2f7e739b 100644
 --- a/exllamav3/exllamav3_ext/bindings.cpp
 +++ b/exllamav3/exllamav3_ext/bindings.cpp
 @@ -36,6 +36,7 @@
@@ -63,15 +63,15 @@ index 92fc2257..c4907b40 100644
  #include "quant/exl3_moe_coop.cuh"
  
  #include "generator/strings.h"
-@@ -100,6 +101,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
-     m.attr("HAS_HGEMM_F16ACC") = cuda_only;     // hgemm_f16acc, hgemm_f16acc_status, hgemm_ragged
+@@ -102,6 +103,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
      m.attr("HAS_INT8_PREFILL") = true;          // reconstruct_int8_slice, had_r_128_quant_int8, igemm_recon, igemm_had_dequant, had_r_128_dequant_int32
      m.attr("HAS_DFLASH2") = true;               // dflash2_dynconv, dflash2_selector_walk, dflash2_topk
+     m.attr("HAS_HIP_Q_ATTN") = !cuda_only;      // hip_q_attn_supported_device, q_attn_split_hip (ROCm gfx12)
 +    m.attr("HAS_MOE_BANDED_ORDER") = !cuda_only; // exl3_moe reads trellises in the CPU worker's banded tile order (tagged pointers, RDNA pipelined kernels)
- 
-     m.def("stloader_read", &stloader_read, "stloader_read");
-     m.def("stloader_open_file", &stloader_open_file, "stloader_open_file");
-@@ -479,6 +481,17 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+     m.def("hip_q_attn_supported_device", &hip_q_attn_supported_device, py::arg("device") = 0);
+ #if defined(USE_ROCM)
+     m.def("q_attn_split_hip", &q_attn_split_hip, "q_attn_split_hip",
+@@ -496,6 +498,17 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
            py::arg("x"), py::arg("token_sorted"), py::arg("seg_start"), py::arg("seg_count"),
            py::arg("out"), py::arg("cmax") = 0);
      m.def("exl3_moe_coop", &exl3_moe_coop, "exl3_moe_coop");
@@ -1188,7 +1188,7 @@ index 00000000..bdb7516b
 +
 +}  // namespace moe_rows
 diff --git a/exllamav3/generator/generator.py b/exllamav3/generator/generator.py
-index ec3e4155..c154120f 100644
+index ea7e7588..c9c6cf58 100644
 --- a/exllamav3/generator/generator.py
 +++ b/exllamav3/generator/generator.py
 @@ -12,7 +12,7 @@ from ..util import cuda_sync_active
@@ -1200,7 +1200,7 @@ index ec3e4155..c154120f 100644
  from .pagetable import PageTable, is_content_hash
  from .cpu_cache import CPUPageCache
  from .disk_cache import DiskPageCache
-@@ -41,6 +41,12 @@ _NO_BATCH_READBACK = False
+@@ -43,6 +43,12 @@ _NO_BATCH_READBACK = False
  # Hot CPU MoE polling through plain (non-speculative) decode, see iterate(); EXL3_MOE_CPU_DECODE_HOT=0 disables
  _DECODE_HOT = os.environ.get("EXL3_MOE_CPU_DECODE_HOT", "1") != "0"
  
@@ -1213,7 +1213,7 @@ index ec3e4155..c154120f 100644
  class Generator:
  
      # Sparse drafting head and its per-round flag (set up in the constructor when enabled; class-level
-@@ -872,11 +878,16 @@ class Generator:
+@@ -875,11 +881,16 @@ class Generator:
                      deferred = [job for job in prefilling if job is not selected]
              else:
                  self.prefill_cooldown_left = 0
@@ -1231,7 +1231,7 @@ index ec3e4155..c154120f 100644
                  except Exception as e:
                      self.reap_failed_job(job, e, results)
  
-@@ -2638,6 +2649,25 @@ class Generator:
+@@ -3012,6 +3023,25 @@ class Generator:
              self.on_queue_drained()
  
  
@@ -1258,10 +1258,10 @@ index ec3e4155..c154120f 100644
          """Fail the jobs whose work in the prefill pipeline raised, which only comes out once it has moved on"""
          for job, error in self.pipeline.take_failures():
 diff --git a/exllamav3/generator/job.py b/exllamav3/generator/job.py
-index d75056c1..0f3208ce 100644
+index 72ce2160..5b9c0fb2 100644
 --- a/exllamav3/generator/job.py
 +++ b/exllamav3/generator/job.py
-@@ -320,6 +320,8 @@ class Job:
+@@ -321,6 +321,8 @@ class Job:
          # Recurrent state
          self.recurrent_state = None
          self.last_recurrent_checkpoint_pos = None
@@ -1351,7 +1351,7 @@ index 29275e81..4666ac19 100644
          # Python will not run anything in an async function without at least one yield statement
          if 'yield' in locals():
 diff --git a/exllamav3/model/moe_cpu_host.py b/exllamav3/model/moe_cpu_host.py
-index 5860b250..f6cdf002 100644
+index f017b8d5..13d586d4 100644
 --- a/exllamav3/model/moe_cpu_host.py
 +++ b/exllamav3/model/moe_cpu_host.py
 @@ -7,11 +7,12 @@ import numpy as np
@@ -1366,9 +1366,9 @@ index 5860b250..f6cdf002 100644
  from ..util.memory import check_host_memory, windows_memory_status
 +from . import moe_stream_ahead
  from .moe_cpu_affinity import (plan_host_cpus, parse_host_lps, default_worker_threads,
-                               apply_process_affinity, process_cpus,
+                               apply_process_affinity, process_cpus, request_time_slice,
                                set_host_torch_threads_cap, sync_host_torch_threads)
-@@ -1157,8 +1158,9 @@ class MoeCpuHost:
+@@ -1159,8 +1160,9 @@ class MoeCpuHost:
          self.next_wslot = 0
          self.wslot_prev_seq = [0] * MOE_MAX_WSLOTS
          self.aux = {}
@@ -1379,7 +1379,7 @@ index 5860b250..f6cdf002 100644
          # Pinned arena (config.infer_params.moe_cpu_pinned_arena, EXL3_MOE_PINNED_ARENA its
          # default): parent-side mappings of the worker's memfd chunks (mmap, int16 view) indexed
          # like the worker's chunk list, and per layer the per-expert (chunk, byte offset) of its
-@@ -1651,6 +1653,19 @@ class MoeCpuHost:
+@@ -1653,6 +1655,19 @@ class MoeCpuHost:
          self._wd_thread = t
          t.start()
  
@@ -1399,7 +1399,7 @@ index 5860b250..f6cdf002 100644
      def begin_pass(self):
          sync_host_torch_threads()
          if not self.started:
-@@ -2046,8 +2061,8 @@ class MoeCpuHost:
+@@ -2048,8 +2063,8 @@ class MoeCpuHost:
              )
              self._dev_bufs[key] = d
          if spec is not None and d["native_slots"] is None and self._stream_layout(spec)[1]:
@@ -1410,7 +1410,7 @@ index 5860b250..f6cdf002 100644
          # Reconstruct scratch sized for the largest projection registered so far; grows if a
          # later layer is larger
          if mx and (d["w_scratch"] is None or d["w_scratch"].numel() < mx):
-@@ -2062,7 +2077,7 @@ class MoeCpuHost:
+@@ -2064,7 +2079,7 @@ class MoeCpuHost:
          bufs = self._device_buffers(device)
          st = dict(
              copy_stream = torch.cuda.Stream(device = device),
@@ -1419,7 +1419,7 @@ index 5860b250..f6cdf002 100644
              native_slots = bufs["native_slots"],
              wready_ev = [torch.cuda.Event() for _ in range(self.num_wslots)],
              wconsumed_ev = [torch.cuda.Event() for _ in range(self.num_wslots)],
-@@ -2076,6 +2091,9 @@ class MoeCpuHost:
+@@ -2078,6 +2093,9 @@ class MoeCpuHost:
              recon = bufs["recon"],
          )
  
@@ -1429,7 +1429,7 @@ index 5860b250..f6cdf002 100644
          # Probe pinned->device bandwidth once: the break-even assignment count for streaming an
          # expert scales inversely with the link's bandwidth, so a chipset-attached x4 card needs
          # a much hotter expert to justify the weight DMA than a CPU-direct x16 one. An explicit
-@@ -2211,6 +2229,17 @@ class MoeCpuHost:
+@@ -2213,6 +2231,17 @@ class MoeCpuHost:
          return self._promo_state(device)["stream"]
  
  
@@ -1447,7 +1447,7 @@ index 5860b250..f6cdf002 100644
      def promo_drain(self):
          """Wait for the in-flight promote-on-miss transfers, ahead of releasing the GPU slots and arena pages they write"""
          for P in self._promo.values():
-@@ -2266,7 +2295,6 @@ class MoeCpuHost:
+@@ -2268,7 +2297,6 @@ class MoeCpuHost:
                      t.copy_(lst[cpu_local], non_blocking = True)
              ev = torch.cuda.Event()
              ev.record(stream)
@@ -1455,7 +1455,7 @@ index 5860b250..f6cdf002 100644
          return ev
  
  
-@@ -2312,6 +2340,8 @@ class MoeCpuHost:
+@@ -2314,6 +2342,8 @@ class MoeCpuHost:
              ext.cuda_memcpy_async(dst_block.data_ptr(), raw.data_ptr(), eb, 2)
              ev = torch.cuda.Event()
              ev.record(stream)
@@ -1464,7 +1464,7 @@ index 5860b250..f6cdf002 100644
              if hold:
                  # Temporaries live until their copies have landed; landed entries are dropped on the
                  # next call (no synchronization on the transfer stream)
-@@ -2378,38 +2408,36 @@ class MoeCpuHost:
+@@ -2380,38 +2410,36 @@ class MoeCpuHost:
          return heavy + mid64 + small
  
      def _enqueue_stream_batch_dma(self, layer_idx, batch, st, spec, y_device, blocks, pinned_chunks,
@@ -1511,7 +1511,7 @@ index 5860b250..f6cdf002 100644
              job = self.v_stage_jobs[stail % MOE_STAGE_RING]
              _set_job_seq(job, seq)
              job[1] = layer_idx
-@@ -2420,7 +2448,7 @@ class MoeCpuHost:
+@@ -2422,7 +2450,7 @@ class MoeCpuHost:
              job[6] = self.wslot_prev_seq[ws] & 0xFFFFFFFF
              for bi, e in enumerate(batch):
                  job[7 + bi] = e
@@ -1520,7 +1520,7 @@ index 5860b250..f6cdf002 100644
              self.wseq = seq
              self.next_wslot = (ws + 1) % self.num_wslots
              self.wslot_prev_seq[ws] = seq
-@@ -2432,7 +2460,7 @@ class MoeCpuHost:
+@@ -2434,7 +2462,7 @@ class MoeCpuHost:
                      if st["wslot_used"][ws]:
                          copy_stream.wait_event(st["wconsumed_ev"][ws])
                      ext.exl3_moe_flag_wait(self.stage_done_addr[ws], seq, abort)
@@ -1529,7 +1529,7 @@ index 5860b250..f6cdf002 100644
                      ext.exl3_moe_flag_write(self.pinned_free_addr[ws], seq, abort)
              except Exception as e:
                  self.poison(f"_enqueue_stream_batch_dma failed after publishing stage_tail: {e}")
-@@ -2446,14 +2474,15 @@ class MoeCpuHost:
+@@ -2448,14 +2476,15 @@ class MoeCpuHost:
                              continue
                          k, n, K = pd[name]
                          ext.moe_unswizzle_trellis(
@@ -1547,7 +1547,7 @@ index 5860b250..f6cdf002 100644
          return ws
  
      def arena_direct(self, layer_idx):
-@@ -2462,6 +2491,107 @@ class MoeCpuHost:
+@@ -2464,6 +2493,107 @@ class MoeCpuHost:
              return False
          return self.arena_registered is None or all(b[0] < self.arena_registered for b in self.layer_blocks[layer_idx])
  
@@ -1655,7 +1655,7 @@ index 5860b250..f6cdf002 100644
      def submit_prefill(self, layer_idx, y, selected_experts, routing_weights, precomputed_counts = None):
          """
          Split the routed-expert workload by per-expert token count (synchronous single-call wrapper).
-@@ -2552,7 +2682,7 @@ class MoeCpuHost:
+@@ -2554,7 +2684,7 @@ class MoeCpuHost:
          key = (spec["hi"], spec["proj_dims"]["u"][1])
          fbufs = st["fused_bufs"].get(key)
          if fbufs is None:
@@ -1664,7 +1664,7 @@ index 5860b250..f6cdf002 100644
              fbufs = tuple(
                  torch.empty((conc, TUNING.stream_fused_t, dim), dtype = torch.half, device = device)
                  for dim in (key[0], key[0], key[1], key[1]))
-@@ -2586,6 +2716,8 @@ class MoeCpuHost:
+@@ -2588,6 +2718,8 @@ class MoeCpuHost:
              if self._stream_fused_t(spec, aux, h):
                  self._stream_fused_bufs(bufs, spec, device)
              recon = self._stream_recon_layer(bufs, layer_idx, spec, aux, device)
@@ -1673,7 +1673,7 @@ index 5860b250..f6cdf002 100644
          dq_sub = int(os.environ.get("EXL3_PREFILL_SUB_CHUNK", "4096"))
          r = min(rows, A)
          if dq_sub > 0:
-@@ -3049,6 +3181,7 @@ class MoeCpuHost:
+@@ -3051,6 +3183,7 @@ class MoeCpuHost:
              self.wviews = None
              self.sstate = None
              self._dev_bufs = {}
@@ -1893,7 +1893,7 @@ index 00000000..0e8c449c
 +        self.live[layer_idx] = region
 +        return region
 diff --git a/exllamav3/modules/block_sparse_mlp.py b/exllamav3/modules/block_sparse_mlp.py
-index 105a5ccc..fde53015 100644
+index 264efe05..659ad510 100644
 --- a/exllamav3/modules/block_sparse_mlp.py
 +++ b/exllamav3/modules/block_sparse_mlp.py
 @@ -9,13 +9,14 @@ from ..util.tensor import to2
@@ -1912,7 +1912,7 @@ index 105a5ccc..fde53015 100644
  from .moe_batch_recon import PAD_MAX, RECON_ROWS, worst_case_bytes
  from ..model.model_tp_alloc import TPAllocation
  from ..util import profile_opt
-@@ -903,7 +904,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -904,7 +905,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
                  self.mtile_ok = MTILE and bool(self.multi_up.mul1)
                  self.fused_rows = FUSED_ROWS_WIDE if self.mtile_ok else TEMP_ROWS_FUSED
                  R = self.fused_rows
@@ -1921,7 +1921,7 @@ index 105a5ccc..fde53015 100644
                  self.fused_mode_buffers = FusedBuffers(
                      temp_state_g = g_tensor_cache.get(device, (C, R, H), torch.half, "moe2_temp_state_g"),
                      temp_state_u = g_tensor_cache.get(device, (C, R, H), torch.half, "moe2_temp_state_u"),
-@@ -1139,8 +1140,13 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -1143,8 +1144,13 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
  
      def _autosplit_worst_case(self, rows: int) -> int:
          """Upper bound on this layer's prefill transient for a `rows`-token chunk, in bytes"""
@@ -1936,7 +1936,7 @@ index 105a5ccc..fde53015 100644
          if host is not None and getattr(self, "cpu_layer_idx", None) is not None:
              # Split layers: the assignments divide between GPU-resident and CPU-resident
              # experts. Both sides' whole-call buffers live at once; the CPU side's group
-@@ -1481,6 +1487,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -1485,6 +1491,7 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
              y = x.view(-1, self.hidden_size)
          bsz = y.shape[0]
          bc_sh_exp = False
@@ -1944,7 +1944,7 @@ index 105a5ccc..fde53015 100644
          if params.get("autosplit_measure"):
              self._measure_rows = bsz
          # Shape of the routed sum: the experts' width is the latent width in a latent MoE
-@@ -1629,12 +1636,17 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -1646,12 +1653,17 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
                          f"{self.key}: runtime LoRA on routed expert projections is not supported "
                          f"with CPU expert split (tail expert weights are not resident on GPU)"
                      )
@@ -1965,10 +1965,10 @@ index 105a5ccc..fde53015 100644
                  raise RuntimeError(
                      f"{self.key}: runtime LoRA on routed expert projections is not supported "
 diff --git a/exllamav3/modules/block_sparse_mlp_cpu.py b/exllamav3/modules/block_sparse_mlp_cpu.py
-index aae3f80d..08167d3e 100644
+index d6efec93..1c384a34 100644
 --- a/exllamav3/modules/block_sparse_mlp_cpu.py
 +++ b/exllamav3/modules/block_sparse_mlp_cpu.py
-@@ -732,6 +732,8 @@ class BlockSparseMLP_CPU:
+@@ -744,6 +744,8 @@ class BlockSparseMLP_CPU:
      def _cpu_init_state(self):
          self._split_spares = 0
          self._split_cached = False     # the GPU slots follow the text, see moe_expert_cache
@@ -1977,8 +1977,8 @@ index aae3f80d..08167d3e 100644
          self._split_pending = None
          self._split_submit_rows = 0
          self.cpu_offload = False
-@@ -873,6 +875,8 @@ class BlockSparseMLP_CPU:
-                 self._split_hist = None
+@@ -893,6 +895,8 @@ class BlockSparseMLP_CPU:
+                 self._split_long = self._split_folded = None
                  self._split_pending = None
                  self.config.infer_params.moe_cpu_promote_state = None
 +        self._ahead_ptrs = None

@@ -1,7 +1,7 @@
-From 974461f952ea01182b1848071ad9d3a838c85e89 Mon Sep 17 00:00:00 2001
+From 92139c3c604e4c4657c7bec89749a35e4221e169 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 20:59:54 +0530
-Subject: [PATCH 40/43] DSA/QSA selection: running-threshold dsa_topk_filter
+Subject: [PATCH 42/45] DSA/QSA selection: running-threshold dsa_topk_filter
  for tiled top-k
 
 Keep one candidate buffer per row and append entries above a running threshold
@@ -18,10 +18,10 @@ restores per-tile radix select + merge).
  create mode 100644 tests/kernels/dsa/test_dsa_topk_filter.py
 
 diff --git a/exllamav3/exllamav3_ext/bindings.cpp b/exllamav3/exllamav3_ext/bindings.cpp
-index 8ee4b0e2..2268158c 100644
+index 50c9ba6f..755fda2e 100644
 --- a/exllamav3/exllamav3_ext/bindings.cpp
 +++ b/exllamav3/exllamav3_ext/bindings.cpp
-@@ -151,6 +151,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+@@ -166,6 +166,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
      m.def("dsa_topk", &dsa_topk, "dsa_topk");
      m.def("dsa_topk_tile", &dsa_topk_tile, "dsa_topk_tile");
      m.def("dsa_topk_merge_tiles", &dsa_topk_merge_tiles, "dsa_topk_merge_tiles");

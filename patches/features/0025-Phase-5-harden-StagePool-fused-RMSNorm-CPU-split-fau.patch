@@ -1,7 +1,7 @@
-From fe621b0de53ad38f45ea26cdda2fcf3162d9b0f8 Mon Sep 17 00:00:00 2001
+From 996eb5d8d55c1307af3d0dde0b69760dbba89290 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 13:36:23 +0530
-Subject: [PATCH 25/43] Phase 5: harden StagePool, fused RMSNorm, CPU-split
+Subject: [PATCH 25/45] Phase 5: harden StagePool, fused RMSNorm, CPU-split
  fault/abort paths, and GDN/DS3 guards
 
 Resolves all 15 consolidated Astra 6.3 + Fable 5.2 audit findings on feat/rdna4-v175-neon-turbo:
@@ -43,10 +43,10 @@ Resolves all 15 consolidated Astra 6.3 + Fable 5.2 audit findings on feat/rdna4-
  26 files changed, 1693 insertions(+), 485 deletions(-)
 
 diff --git a/exllamav3/exllamav3_ext/bindings.cpp b/exllamav3/exllamav3_ext/bindings.cpp
-index 5e201353..a8c4b375 100644
+index 0572b887..4d5142d6 100644
 --- a/exllamav3/exllamav3_ext/bindings.cpp
 +++ b/exllamav3/exllamav3_ext/bindings.cpp
-@@ -259,7 +259,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+@@ -261,7 +261,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
      m.def("exl3_moe_cpu_forward", &exl3_moe_cpu_forward, "exl3_moe_cpu_forward",
            py::call_guard<py::gil_scoped_release>());
      m.def("exl3_moe_cpu_has_avx2", &exl3_moe_cpu_has_avx2, "exl3_moe_cpu_has_avx2");
@@ -56,7 +56,7 @@ index 5e201353..a8c4b375 100644
      m.def("exl3_moe_flag_wait", &exl3_moe_flag_wait, "exl3_moe_flag_wait");
      m.def("exl3_moe_split_issue_fused", &exl3_moe_split_issue_fused, "exl3_moe_split_issue_fused");
      m.def("exl3_moe_split_collect_fused", &exl3_moe_split_collect_fused, "exl3_moe_split_collect_fused");
-@@ -274,6 +275,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+@@ -276,6 +277,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
      m.def("exl3_moe_cpu_set_memops", &exl3_moe_cpu_set_memops, "exl3_moe_cpu_set_memops");
      m.def("exl3_moe_cpu_set_prof", &exl3_moe_cpu_set_prof, "exl3_moe_cpu_set_prof");
      m.def("exl3_moe_cpu_pool_stress", &exl3_moe_cpu_pool_stress, "exl3_moe_cpu_pool_stress");
@@ -690,10 +690,10 @@ index 026237fa..71bd6320 100644
      half4 scales = ((const half4*) scale)[lane];
      v.x = __hmul2(v.x, scales.x);
 diff --git a/exllamav3/exllamav3_ext/routing.cu b/exllamav3/exllamav3_ext/routing.cu
-index 1005135c..77bab3e6 100644
+index 5f081037..57d265d7 100644
 --- a/exllamav3/exllamav3_ext/routing.cu
 +++ b/exllamav3/exllamav3_ext/routing.cu
-@@ -2270,13 +2270,26 @@ void moe_split_collect_add_flags
+@@ -2277,13 +2277,26 @@ void moe_split_collect_add_flags
      cuda_check(cudaPeekAtLastError());
  }
  
@@ -726,7 +726,7 @@ index 1005135c..77bab3e6 100644
  void moe_split_collect_add_norm_flags_kernel
  (
      float* __restrict__ final_out,       // (rows, h_) fp32, contiguous, 16-byte aligned
-@@ -2299,10 +2312,12 @@ void moe_split_collect_add_norm_flags_kernel
+@@ -2306,10 +2319,12 @@ void moe_split_collect_add_norm_flags_kernel
  )
  {
      __shared__ int s_ok;
@@ -740,7 +740,7 @@ index 1005135c..77bab3e6 100644
  
      if (t == 0)
      {
-@@ -2321,37 +2336,88 @@ void moe_split_collect_add_norm_flags_kernel
+@@ -2328,37 +2343,88 @@ void moe_split_collect_add_norm_flags_kernel
      float4* out4 = reinterpret_cast<float4*>(final_out);
      uint2* norm4 = reinterpret_cast<uint2*>(norm_out);
  
@@ -842,7 +842,7 @@ index 1005135c..77bab3e6 100644
          {
              float4 d = {0.0f, 0.0f, 0.0f, 0.0f};
              float sq = 0.0f;
-@@ -2363,28 +2429,15 @@ void moe_split_collect_add_norm_flags_kernel
+@@ -2370,28 +2436,15 @@ void moe_split_collect_add_norm_flags_kernel
                      const volatile float* vf = reinterpret_cast<const volatile float*>(h_out + ((size_t) row * ho4 + t) * 4);
                      d.x += vf[0]; d.y += vf[1]; d.z += vf[2]; d.w += vf[3];
                  }
@@ -875,7 +875,7 @@ index 1005135c..77bab3e6 100644
              {
                  float4 d = out4[(size_t) row * h4 + c];
                  if (has_cpu)
-@@ -2393,24 +2446,10 @@ void moe_split_collect_add_norm_flags_kernel
+@@ -2400,24 +2453,10 @@ void moe_split_collect_add_norm_flags_kernel
                      d.x += vf[0]; d.y += vf[1]; d.z += vf[2]; d.w += vf[3];
                      out4[(size_t) row * h4 + c] = d;
                  }
@@ -903,7 +903,7 @@ index 1005135c..77bab3e6 100644
              {
                  const float4 d = out4[(size_t) row * h4 + c];
                  apply_store(row, c, d, inv_rms);
-@@ -2475,38 +2514,26 @@ void moe_split_collect_add_norm_flags
+@@ -2482,38 +2521,26 @@ void moe_split_collect_add_norm_flags
          w_bf16 = (w.scalar_type() == at::kBFloat16);
          w_ptr = w.data_ptr();
      }
@@ -1208,10 +1208,10 @@ index ca5a4361..3d1c4d30 100644
              "job": job,
              "serial": job.serial_number,
 diff --git a/exllamav3/generator/job.py b/exllamav3/generator/job.py
-index a4a57b6d..0a04396a 100644
+index 70702192..943f0117 100644
 --- a/exllamav3/generator/job.py
 +++ b/exllamav3/generator/job.py
-@@ -1669,6 +1669,7 @@ class Job:
+@@ -1673,6 +1673,7 @@ class Job:
                      gen.pipeline.prefill(prefill_ids, params, self, to_output, then)
                  else:
                      if to_output:
@@ -1252,10 +1252,10 @@ index c92570d3..276a0dc2 100644
          return x
  
 diff --git a/exllamav3/model/moe_cpu_host.py b/exllamav3/model/moe_cpu_host.py
-index 156272f9..adb8506a 100644
+index 8d1a343e..07a9e141 100644
 --- a/exllamav3/model/moe_cpu_host.py
 +++ b/exllamav3/model/moe_cpu_host.py
-@@ -1628,12 +1628,27 @@ class MoeCpuHost:
+@@ -1630,12 +1630,27 @@ class MoeCpuHost:
          self.check_healthy()
          self.v_pass_wake[0] += 1
  
@@ -1285,7 +1285,7 @@ index 156272f9..adb8506a 100644
      def submit(self, layer_idx, y, selected_experts, routing_weights):
          """
          Enqueue the routed-expert computation for one offloaded layer onto the current CUDA
-@@ -1646,16 +1661,16 @@ class MoeCpuHost:
+@@ -1648,16 +1663,16 @@ class MoeCpuHost:
          with torch.cuda.device(y.device):
              spec = self.specs[layer_idx]
              h = y.shape[1]
@@ -1305,7 +1305,7 @@ index 156272f9..adb8506a 100644
                  except Exception:
                      self._discard_jobs(jobs, y.device)
                      raise
-@@ -1671,9 +1686,9 @@ class MoeCpuHost:
+@@ -1673,9 +1688,9 @@ class MoeCpuHost:
                                f"max {done_ms[-1]:.3f}", flush = True)
                      self._prof_ev = self._prof_ev[-1:]
              else:
@@ -1317,7 +1317,7 @@ index 156272f9..adb8506a 100644
                  except Exception:
                      self._discard_jobs(jobs, y.device)
                      raise
-@@ -1690,20 +1705,20 @@ class MoeCpuHost:
+@@ -1692,20 +1707,20 @@ class MoeCpuHost:
          with torch.cuda.device(y.device):
              spec = self.specs[layer_idx]
              h = y.shape[1]
@@ -1343,7 +1343,7 @@ index 156272f9..adb8506a 100644
          except Exception as e:
              self.poison(f"submit_collect failed: {e}")
              raise
-@@ -1832,12 +1847,15 @@ class MoeCpuHost:
+@@ -1834,12 +1849,15 @@ class MoeCpuHost:
  
      def discard_prefill(self, state):
          """Terminal discard op for an interrupted streamed-prefill handle."""
@@ -1360,7 +1360,7 @@ index 156272f9..adb8506a 100644
  
      def _issue_compute(self, layer_idx, y, selected_experts, routing_weights, spec, out, h):
          """
-@@ -1859,13 +1877,15 @@ class MoeCpuHost:
+@@ -1861,13 +1879,15 @@ class MoeCpuHost:
          # Zero-pad up to the quantized input width on the GPU so every D2H below is a contiguous
          # full-width block (see the assert in ensure_started for why this matters)
          y_pad = torch.nn.functional.pad(y, (0, hi - h_)) if hi != h_ else y
@@ -1379,7 +1379,7 @@ index 156272f9..adb8506a 100644
                  self.check_healthy()
                  b = min(a + self.cap_rows, rows)
                  n = b - a
-@@ -1901,11 +1921,11 @@ class MoeCpuHost:
+@@ -1903,11 +1923,11 @@ class MoeCpuHost:
                      # with offloaded layers spread over multiple devices, the previous tenant's collect
                      # may sit queued on a different stream than this issue
                      if self.slot_last_seq[slot_idx]:
@@ -1393,7 +1393,7 @@ index 156272f9..adb8506a 100644
                  except Exception as e:
                      self.poison(f"_issue_compute failed after publishing jobs_tail: {e}")
                      raise
-@@ -1916,27 +1936,28 @@ class MoeCpuHost:
+@@ -1918,27 +1938,28 @@ class MoeCpuHost:
          except Exception:
              self._discard_jobs(jobs, y.device)
              raise
@@ -1437,7 +1437,7 @@ index 156272f9..adb8506a 100644
  
      def _max_proj_numel(self):
          mx = 0
-@@ -2098,6 +2119,17 @@ class MoeCpuHost:
+@@ -2100,6 +2121,17 @@ class MoeCpuHost:
              a = torch.empty(g.shape, dtype = torch.half, device = g.device)
              ext.softcap_swiglu_mul(g, u, a, spec["act_limit"], spec["act_limit2"])
              return a
@@ -1455,7 +1455,7 @@ index 156272f9..adb8506a 100644
          uf = torch.nn.functional.relu(u.float())
          return (uf * uf).half()
  
-@@ -2313,12 +2345,19 @@ class MoeCpuHost:
+@@ -2315,12 +2347,19 @@ class MoeCpuHost:
  
      def _enqueue_stream_batch_dma(self, layer_idx, batch, st, spec, y_device, blocks, pinned_chunks,
                                    exp_b, gb, ub, pd, layout, restore, abort):
@@ -1479,7 +1479,7 @@ index 156272f9..adb8506a 100644
  
          if blocks is not None and (pinned_chunks is None or all(blocks[e][0] < pinned_chunks for e in batch)):
              with torch.cuda.stream(copy_stream):
-@@ -2326,11 +2365,15 @@ class MoeCpuHost:
+@@ -2328,11 +2367,15 @@ class MoeCpuHost:
                      copy_stream.wait_event(st["wconsumed_ev"][ws])
                  raw = st["vram_slots"][ws]
                  self._coalesced_h2d_arena(raw, batch, blocks, exp_b)
@@ -1496,7 +1496,7 @@ index 156272f9..adb8506a 100644
                      raise RuntimeError("CPU MoE worker failed (stage ring stall)")
                  time.sleep(0.0002)
              job = self.v_stage_jobs[stail % MOE_STAGE_RING]
-@@ -2344,29 +2387,38 @@ class MoeCpuHost:
+@@ -2346,29 +2389,38 @@ class MoeCpuHost:
              for bi, e in enumerate(batch):
                  job[7 + bi] = e
              self.v_stage_tail[0] = stail + 1
@@ -1554,7 +1554,7 @@ index 156272f9..adb8506a 100644
          st["wslot_used"][ws] = True
          return ws
  
-@@ -2523,7 +2575,7 @@ class MoeCpuHost:
+@@ -2525,7 +2577,7 @@ class MoeCpuHost:
          tail_jobs = None
          tidx = None
          out_t = None
@@ -1563,7 +1563,7 @@ index 156272f9..adb8506a 100644
          if tail_assign > 0:
              if shifted is None:
                  shifted = flat + 1
-@@ -2536,53 +2588,59 @@ class MoeCpuHost:
+@@ -2538,53 +2590,59 @@ class MoeCpuHost:
              tidx = (sel_tail >= 0).any(dim = 1).nonzero(as_tuple = True)[0]
              n_tail = tidx.shape[0]
              if n_tail:
@@ -1662,7 +1662,7 @@ index 156272f9..adb8506a 100644
          from ..modules.moe_batch_recon import RECON_ROWS
          layer_idx = state["layer_idx"]
          y = state["y"]
-@@ -2595,7 +2653,7 @@ class MoeCpuHost:
+@@ -2597,7 +2655,7 @@ class MoeCpuHost:
          tail_jobs = state["tail_jobs"]
          tidx = state["tidx"]
          out_t = state["out_t"]
@@ -1671,7 +1671,7 @@ index 156272f9..adb8506a 100644
          aux = state["aux"]
          pd = state["pd"]
          gb, ub = state["gb"], state["ub"]
-@@ -2614,175 +2672,186 @@ class MoeCpuHost:
+@@ -2616,175 +2674,186 @@ class MoeCpuHost:
          rows = y.shape[0]
          h = y.shape[1]
  
@@ -2026,7 +2026,7 @@ index 156272f9..adb8506a 100644
  
      def unregister(self):
          # Called per offloaded layer on unload; shut down when the model releases the last
-@@ -2847,6 +2916,7 @@ class MoeCpuHost:
+@@ -2849,6 +2918,7 @@ class MoeCpuHost:
              self.wviews = None
              self.sstate = None
              self._dev_bufs = {}
@@ -2035,11 +2035,11 @@ index 156272f9..adb8506a 100644
              self.v_jobs_tail = self.v_jobs_head = self.v_jobs = None
              self.v_stage_tail = self.v_stage_head = self.v_stage_jobs = None
 diff --git a/exllamav3/modules/block_sparse_mlp_cpu.py b/exllamav3/modules/block_sparse_mlp_cpu.py
-index d4e4adb0..f58885da 100644
+index 97d561db..6cf3f21c 100644
 --- a/exllamav3/modules/block_sparse_mlp_cpu.py
 +++ b/exllamav3/modules/block_sparse_mlp_cpu.py
-@@ -65,14 +65,48 @@ def _expert_stats_path(config, num_experts):
-     return os.path.join(root, key + ".json")
+@@ -73,14 +73,48 @@ _RECENT_WEIGHT = 0.3
+ _LONG_DECAY = 0.99
  
  
 -def _expert_stats_load(config, num_experts):
@@ -2090,7 +2090,7 @@ index d4e4adb0..f58885da 100644
  
  
  def save_expert_stats(infer_params):
-@@ -539,17 +573,7 @@ def plan_heterogeneous_cpu_split(config, modules):
+@@ -551,17 +585,7 @@ def plan_heterogeneous_cpu_split(config, modules):
      if len(eligible) < 2:
          return
  
@@ -2109,7 +2109,7 @@ index d4e4adb0..f58885da 100644
      profile_cache = {}
  
      dynamic = os.environ.get("EXL3_MOE_CPU_SWAP", "1") != "0"
-@@ -561,12 +585,7 @@ def plan_heterogeneous_cpu_split(config, modules):
+@@ -573,12 +597,7 @@ def plan_heterogeneous_cpu_split(config, modules):
      items = []  # (module, E, eff_split, bpe, sorted_expected_hits_per_tok, min_gpu)
      for m in eligible:
          E = m.num_experts
@@ -2123,7 +2123,7 @@ index d4e4adb0..f58885da 100644
          if not counts or len(counts) != E:
              continue
          tot = float(sum(counts))
-@@ -1197,13 +1216,9 @@ class BlockSparseMLP_CPU:
+@@ -1218,13 +1237,9 @@ class BlockSparseMLP_CPU:
          counts = None
          if not self.tid2eid_key:
              stats_path = os.environ.get("EXL3_MOE_CPU_SPLIT_STATS")
@@ -2141,10 +2141,10 @@ index d4e4adb0..f58885da 100644
              perm = sorted(range(self.num_experts), key = lambda e: -counts[e])
              self._split_perm = perm
 diff --git a/exllamav3/modules/block_sparse_mlp_routing.py b/exllamav3/modules/block_sparse_mlp_routing.py
-index e04ac226..bb198af4 100644
+index 1864b694..0273caf1 100644
 --- a/exllamav3/modules/block_sparse_mlp_routing.py
 +++ b/exllamav3/modules/block_sparse_mlp_routing.py
-@@ -255,7 +255,8 @@ def routing_ds3(bsz, cfg, y, params):
+@@ -255,7 +255,8 @@ def routing_ds3(bsz, cfg, y, params, bias_on_logits: bool = False):
      if bsz == 1:
          _gate_t(cfg)
          dev = y.device
@@ -2154,22 +2154,22 @@ index e04ac226..bb198af4 100644
          if sid == 0:
              if cfg.router_logits_f32_bsz1 is None:
                  cfg.router_logits_f32_bsz1 = torch.empty((1, E), dtype = torch.float, device = dev)
-@@ -264,7 +265,7 @@ def routing_ds3(bsz, cfg, y, params):
+@@ -264,7 +265,7 @@ def routing_ds3(bsz, cfg, y, params, bias_on_logits: bool = False):
          else:
              _, selected_experts, routing_weights = _routing_buffers(cfg, 1, dev)
              logits = g_tensor_cache.get(dev, (ROUTING_CACHE_ROWS, E), torch.float, "moe_route_logits_f32")[:1]
 -        if _ds3_bsz1_fused and cfg.n_group == 1 and cfg.topk_group == 1 and y.dtype == torch.half:
-+        if _ds3_bsz1_fused and not capturing and cfg.n_group == 1 and cfg.topk_group == 1 and y.dtype == torch.half:
++        if _ds3_bsz1_fused and not bias_on_logits and not capturing and cfg.n_group == 1 and cfg.topk_group == 1 and y.dtype == torch.half:
              y1 = y.view(-1)
              ext.routing_ds3_bsz1_fused(
                  y1 if y1.is_contiguous() else y1.contiguous(), cfg.gate_tensor_t, logits.view(-1),
-@@ -281,7 +282,8 @@ def routing_ds3(bsz, cfg, y, params):
+@@ -281,7 +282,8 @@ def routing_ds3(bsz, cfg, y, params, bias_on_logits: bool = False):
          logits = g_tensor_cache.get(y.device, (ROUTING_CACHE_ROWS, E), torch.float, "moe_route_logits_f32")[:bsz]
          y2 = y.view(-1, y.shape[-1])
          y2 = y2 if y2.is_contiguous() else y2.contiguous()
 -        if _ds3_bsz1_fused and bsz <= _DS3_FUSED_MAX_ROWS and cfg.n_group == 1 and cfg.topk_group == 1:
 +        capturing = y.device.type == "cuda" and torch.cuda.is_current_stream_capturing()
-+        if _ds3_bsz1_fused and not capturing and bsz <= _DS3_FUSED_MAX_ROWS and cfg.n_group == 1 and cfg.topk_group == 1:
++        if _ds3_bsz1_fused and not bias_on_logits and not capturing and bsz <= _DS3_FUSED_MAX_ROWS and cfg.n_group == 1 and cfg.topk_group == 1:
              # Verify windows / small batches: projection + selection in one launch (see the bsz-1 path)
              ext.routing_ds3_bsz1_fused(
                  y2, cfg.gate_tensor_t, logits, cfg.e_score_bias_f32, selected_experts, routing_weights,

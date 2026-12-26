@@ -92,6 +92,8 @@ For more than 256k tokens, use the 3.0 bpw full GPU recipe. For higher precision
 | `DRAFT` | `dflash2` (default) or `none` (drops code throughput ~3×, frees drafter VRAM). |
 | `VISION` | `1` (default, loads vision encoder in host RAM) or `0` (saves host RAM). |
 | `CHUNK` / `RESERVE` / `RECURRENT_CACHE` | Optional overrides for `chunk_size`, `autosplit_reserve`, and `sysmem_recurrent_cache` (used by `serve/run_wsl2.sh`). |
+| `EXL3_HIP_Q_ATTN` | `1` (default on `gfx12`: native WMMA Q4/Q8 KV flash-decoding for `head_dim=128`, `q_len=1..16`, speeding up 120k–245k global layers) or `0` (Triton Q4W fallback). |
+| `EXL3_DFLASH2_TREE` | `0` (default linear DFlash2 verify) or `1` (opt-in clean-room DFlash-2 Tree-16 speculative decoding for single-slot `BATCH=1` runs; `EXL3_DFLASH2_TREE_MODE=bestfirst\|spine10\|spine11\|spine8`, default `bestfirst`). |
 
 ## Benchmarks
 

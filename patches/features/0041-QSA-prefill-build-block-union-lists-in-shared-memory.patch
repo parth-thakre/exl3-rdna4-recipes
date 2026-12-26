@@ -1,7 +1,7 @@
-From f125614a199f2b3c1d3f3b8d2adce3b3a1ea9660 Mon Sep 17 00:00:00 2001
+From c5218b7cc345e505634eb3e847667e3be23a821c Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 20:29:46 +0530
-Subject: [PATCH 39/43] QSA prefill: build block union lists in shared memory
+Subject: [PATCH 41/45] QSA prefill: build block union lists in shared memory
  without torch.sort
 
 - Replace the torch.sort-based block union builder with ext.qsa_union_build
@@ -21,7 +21,7 @@ Subject: [PATCH 39/43] QSA prefill: build block union lists in shared memory
  create mode 100644 tests/kernels/attention/test_qsa_union_unwritten_tail.py
 
 diff --git a/exllamav3/exllamav3_ext/bindings.cpp b/exllamav3/exllamav3_ext/bindings.cpp
-index c4907b40..8ee4b0e2 100644
+index 2f7e739b..50c9ba6f 100644
 --- a/exllamav3/exllamav3_ext/bindings.cpp
 +++ b/exllamav3/exllamav3_ext/bindings.cpp
 @@ -38,6 +38,7 @@
@@ -32,7 +32,7 @@ index c4907b40..8ee4b0e2 100644
  
  #include "generator/strings.h"
  #include "generator/staging.h"
-@@ -481,6 +482,10 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+@@ -498,6 +499,10 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
            py::arg("x"), py::arg("token_sorted"), py::arg("seg_start"), py::arg("seg_count"),
            py::arg("out"), py::arg("cmax") = 0);
      m.def("exl3_moe_coop", &exl3_moe_coop, "exl3_moe_coop");

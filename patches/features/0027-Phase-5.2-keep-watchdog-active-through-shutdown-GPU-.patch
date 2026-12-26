@@ -1,7 +1,7 @@
-From 627421356116cee8b8e694c37c99dfcd0b0fdf90 Mon Sep 17 00:00:00 2001
+From bf662a6baca5fcaf8be455a2a6eb66357a8d3683 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 14:09:44 +0530
-Subject: [PATCH 27/43] Phase 5.2: keep watchdog active through shutdown() GPU
+Subject: [PATCH 27/45] Phase 5.2: keep watchdog active through shutdown() GPU
  drain and guard shm teardown on wd.is_alive()
 
 - MoeCpuHost.shutdown() (moe_cpu_host.py): poison immediately if abort is latched / host is poisoned / worker died, drain active GPU streams (_drain_gpu_streams) while the watchdog remains live so mid-drain non-monotonic memop writes cannot re-block subsequent waits, then stop + join the watchdog after streams drain and skip cuda_host_unregister/shm.close if wd_thread.is_alive()
@@ -12,10 +12,10 @@ Subject: [PATCH 27/43] Phase 5.2: keep watchdog active through shutdown() GPU
  2 files changed, 192 insertions(+), 23 deletions(-)
 
 diff --git a/exllamav3/model/moe_cpu_host.py b/exllamav3/model/moe_cpu_host.py
-index 8c1bb049..dedaba03 100644
+index e377b82e..a5c975c3 100644
 --- a/exllamav3/model/moe_cpu_host.py
 +++ b/exllamav3/model/moe_cpu_host.py
-@@ -2893,19 +2893,72 @@ class MoeCpuHost:
+@@ -2895,19 +2895,72 @@ class MoeCpuHost:
          if self.live_layers == 0:
              self.shutdown()
  
@@ -93,7 +93,7 @@ index 8c1bb049..dedaba03 100644
                      self.v_quit[0] = 1
                      # The child's main thread serves the pipe at runtime (expert installs);
                      # the flag stops its compute thread, the message unblocks the recv loop
-@@ -2937,13 +2990,13 @@ class MoeCpuHost:
+@@ -2939,13 +2992,13 @@ class MoeCpuHost:
          self.slot_last_seq = [0] * MOE_MAX_SLOTS
          self.wslot_prev_seq = [0] * MOE_MAX_WSLOTS
          cleanupper.unregister_atexit(self.shutdown)
@@ -109,7 +109,7 @@ index 8c1bb049..dedaba03 100644
              try:
                  cuda_host_unregister(self.base_ptr)
              except Exception:
-@@ -2962,7 +3015,7 @@ class MoeCpuHost:
+@@ -2964,7 +3017,7 @@ class MoeCpuHost:
              gc.collect()
          # Pinned arena mappings: unpin, drop the views, unmap. The pages themselves die with
          # the worker (memfd, no name to unlink; a Windows section goes with its last handle)
@@ -118,7 +118,7 @@ index 8c1bb049..dedaba03 100644
              if view is None:
                  continue
              try:
-@@ -2973,8 +3026,8 @@ class MoeCpuHost:
+@@ -2975,8 +3028,8 @@ class MoeCpuHost:
          self.layer_blocks = []
          self.layer_auxloc = []
          self._promo = {}
@@ -129,7 +129,7 @@ index 8c1bb049..dedaba03 100644
              maps.append(self._arena_pending[3])
              self._arena_pending = None
          if maps:
-@@ -2987,21 +3040,21 @@ class MoeCpuHost:
+@@ -2989,21 +3042,21 @@ class MoeCpuHost:
                      m.close()
                  except Exception:
                      pass

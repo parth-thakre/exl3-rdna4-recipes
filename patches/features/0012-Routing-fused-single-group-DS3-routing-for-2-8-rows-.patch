@@ -1,7 +1,7 @@
-From 7bd25b1ad908d785ad343cc883a78a1c4d64f363 Mon Sep 17 00:00:00 2001
+From 28f7f3fa824557088b69d411480aeb555b7c8882 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 00:25:35 +0530
-Subject: [PATCH 12/43] Routing: fused single-group DS3 routing for 2-8 rows
+Subject: [PATCH 12/45] Routing: fused single-group DS3 routing for 2-8 rows
  (verify windows, small batches)
 
 routing_ds3_bsz1_fused now takes (R, k) inputs for R <= 8. The projection
@@ -21,10 +21,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 71 insertions(+), 39 deletions(-)
 
 diff --git a/exllamav3/exllamav3_ext/routing.cu b/exllamav3/exllamav3_ext/routing.cu
-index 12e331d4..ef73ccf1 100644
+index 6e6ab739..fcf5f9ce 100644
 --- a/exllamav3/exllamav3_ext/routing.cu
 +++ b/exllamav3/exllamav3_ext/routing.cu
-@@ -980,16 +980,18 @@ void routing_gemv_f32_kernel
+@@ -982,16 +982,18 @@ void routing_gemv_f32_kernel
  // finish (device-scope fence + arrival counter, reset by that block) runs the selection with the same
  // activation, bias, warp top-K and normalization (with a single group the group stage keeps every
  // expert). Bit-identical to the two launches it replaces
@@ -49,7 +49,7 @@ index 12e331d4..ef73ccf1 100644
      const float scaling_factor,
      const int k,
      const int E,
-@@ -997,26 +999,39 @@ void routing_ds3_bsz1_fused_kernel
+@@ -999,26 +1001,39 @@ void routing_ds3_bsz1_fused_kernel
      unsigned int* __restrict__ counter
  )
  {
@@ -99,7 +99,7 @@ index 12e331d4..ef73ccf1 100644
      }
  
      __shared__ int s_last;
-@@ -1027,30 +1042,31 @@ void routing_ds3_bsz1_fused_kernel
+@@ -1029,30 +1044,31 @@ void routing_ds3_bsz1_fused_kernel
      if (!s_last) return;
      __threadfence();
  
@@ -144,7 +144,7 @@ index 12e331d4..ef73ccf1 100644
  }
  
  
-@@ -1360,11 +1376,11 @@ void routing_gemv_f32
+@@ -1367,11 +1383,11 @@ void routing_gemv_f32
  
  
  /*
@@ -159,7 +159,7 @@ index 12e331d4..ef73ccf1 100644
  counter: (1) int32 zero-initialized arrival counter (left at zero after every call)
  */
  
-@@ -1393,9 +1409,12 @@ void routing_ds3_bsz1_fused
+@@ -1400,9 +1416,12 @@ void routing_ds3_bsz1_fused
      TORCH_CHECK(gate_t.dim() == 2, "routing_ds3_bsz1_fused: gate_t must be (E, k)");
      int E = (int) gate_t.size(0);
      int k = (int) gate_t.size(1);
@@ -175,7 +175,7 @@ index 12e331d4..ef73ccf1 100644
      TORCH_CHECK(E <= MAX_NUM_EXPERTS, "routing_ds3_bsz1_fused: too many experts");
      TORCH_CHECK(!bias.has_value() || bias.value().numel() == E, "routing_ds3_bsz1_fused: bias size");
      TORCH_CHECK(hidden.is_contiguous() && gate_t.is_contiguous() && scores.is_contiguous() &&
-@@ -1403,9 +1422,11 @@ void routing_ds3_bsz1_fused
+@@ -1410,9 +1429,11 @@ void routing_ds3_bsz1_fused
                  "routing_ds3_bsz1_fused: tensors must be contiguous");
      TORCH_CHECK(!(k & 1) && !(((uintptr_t) hidden.data_ptr() | (uintptr_t) gate_t.data_ptr()) & 3),
                  "routing_ds3_bsz1_fused: k must be even and inputs 4-byte aligned");
@@ -191,7 +191,7 @@ index 12e331d4..ef73ccf1 100644
      (
          (const half*) hidden.data_ptr(),
 diff --git a/exllamav3/modules/block_sparse_mlp_routing.py b/exllamav3/modules/block_sparse_mlp_routing.py
-index 56613431..d263fbd0 100644
+index 330b62da..c417eaf1 100644
 --- a/exllamav3/modules/block_sparse_mlp_routing.py
 +++ b/exllamav3/modules/block_sparse_mlp_routing.py
 @@ -25,6 +25,7 @@ _ROUTING_F32_FAST_MIN_R = 64
@@ -202,7 +202,7 @@ index 56613431..d263fbd0 100644
  # Grouped DS3 routers project decode/MTP-class row counts (<= _ROUTING_F32_FAST_MIN_R) with the fixed-order fp32
  # kernel (the same bits per row as the single-row GEMV) instead of an fp32 matmul; 0 keeps the matmul
  _ds3_rows_fixed = os.environ.get("EXL3_ROUTING_DS3_ROWS", "1") != "0"
-@@ -255,7 +256,17 @@ def routing_ds3(bsz, cfg, y, params):
+@@ -255,7 +256,17 @@ def routing_ds3(bsz, cfg, y, params, bias_on_logits: bool = False):
          _, selected_experts, routing_weights = _routing_buffers(cfg, bsz, y.device)
          logits = g_tensor_cache.get(y.device, (ROUTING_CACHE_ROWS, E), torch.float, "moe_route_logits_f32")[:bsz]
          y2 = y.view(-1, y.shape[-1])

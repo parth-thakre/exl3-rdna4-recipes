@@ -4,7 +4,7 @@
 
 **NemoChonk-Nano-95B-A7B-Preview** (Mistral 5 Nano) is a 95.2B-total / 6.7B-active hybrid MoE multimodal reasoning model combining 3-stream WideResidual connections, Gated DeltaProduct linear attention, NoPE Sparse MQA, 512 routed experts per layer, an MTP head, and Pixtral Vision.
 
-In turboderp's self-calibrated **EXL3 `2.60 bpw`** quant (`0.0376` KLD, 34.1 GB / 31.8 GiB), it fits cleanly on a single **16 GB RX 9070 XT** paired with **32 GB of host RAM** (`380/512` routed experts on the CPU at `256k` Q4 KV with `CHUNK=12288`, `EXL3_MOE_EXPERT_CACHE=1`, and layer-streamed Pixtral vision `EXL3_VISION_STREAM=auto`). On the shipped ExLlamaV3 `v1.7.6+` (`a7c9ade2`) 43-commit RDNA4 + Zen 5 AVX-512 patch stack (pure ExLlamaV3 + MIT FLA, `EXL3_ROCM_GDN_PREFILL=0`), live TabbyAPI serving hits **4,024–4,630 tok/s** cold prompt prefill across **8k–250k** (**6/6** needles, `16,098 MiB` max post-request VRAM / `16,178 MiB` observed mid-concurrency during 1 recovered `20k+30k` allocator retry; 0 single-stream retries) and **124.2 tok/s** coding / **134.8 tok/s** explanation solo decode (single 400-token runs; `129.5 tok/s` mixed mean), with Pixtral vision kept ON by default at **0 MiB idle RAM/VRAM**.
+In turboderp's self-calibrated **EXL3 `2.60 bpw`** quant (`0.0376` KLD, 34.1 GB / 31.8 GiB), it fits cleanly on a single **16 GB RX 9070 XT** paired with **32 GB of host RAM** (`380/512` routed experts on the CPU at `256k` Q4 KV with `CHUNK=12288`, `EXL3_MOE_EXPERT_CACHE=1`, and layer-streamed Pixtral vision `EXL3_VISION_STREAM=auto`). On the shipped ExLlamaV3 `v1.7.6+` (`2ebd5193`, 45-commit RDNA4 + Zen 5 AVX-512 stack; pure ExLlamaV3 + MIT FLA, `EXL3_ROCM_GDN_PREFILL=0`), live pinned-TabbyAPI (`e0a192d8`) serving hits **4,069–4,466 tok/s** cold prompt prefill across **8k–250k** (**4/4** needles, `16,178 MiB` 50 ms single-stream peak VRAM / `16,219 MiB` during 2-slot `20k+30k` with 1 recovered retry; 0 single-stream retries; `4,024–4,630 tok/s` across the full 6-depth `a7c9ade2` sweep) and **125.7 tok/s** coding / **122.3 tok/s** explanation solo decode (400-token runs), with Pixtral vision kept ON by default at **0 MiB idle RAM/VRAM**.
 
 ---
 
@@ -26,7 +26,7 @@ From an existing clone, run `MODEL=nemochonk container/run.sh`. See [container/R
 
 ### Host install
 
-After running the [host build steps](../README.md#host-install) (ExLlamaV3 `a7c9ade2` + TabbyAPI `e0a192d8`), download the weights and launch:
+After running the [host build steps](../README.md#host-install) (ExLlamaV3 `2ebd5193` + TabbyAPI `e0a192d8`), download the weights and launch:
 
 ```bash
 setup/download_models.sh nemochonk     # ~34.1 GB / 31.8 GiB (MTP head + Pixtral vision included)
@@ -43,7 +43,7 @@ Stop any running TabbyAPI instance with `serve/stop_tabby.sh` first. Query the [
 |:---|:---|
 | `CTX` | `4k`–`1024k`. Default `256k` (`SPLIT=380 CHUNK=12288`); use `CTX=128k SPLIT=352 CHUNK=8192` for more GPU experts at `128k`. |
 | `SPLIT` | CPU experts per layer out of 512 (default `380`, matching `CHUNK=12288` at `256k`; pair `CHUNK=8192 SPLIT=368` for `~660 MB` less host RAM, `CTX=128k SPLIT=352 CHUNK=8192` for `128k`, or `SPLIT=384–400 CHUNK=8192` alongside a desktop). |
-| `CHUNK` | Prefill chunk size, `256`–`16384` (default `12288` → `4,024–4,630 tok/s` across `8k–250k`; `CHUNK=8192 SPLIT=368` saves `~660 MB` host RAM). |
+| `CHUNK` | Prefill chunk size, `256`–`16384` (default `12288` → `4,069–4,466 tok/s` across `8k–250k` on `2ebd5193`; `CHUNK=8192 SPLIT=368` saves `~660 MB` host RAM). |
 | `BATCH` | Concurrent slots sharing the KV cache (default `2`). |
 | `DRAFT` | `mtp` (default: `dyn3 c=0.55 + sparse_draft_head: 65536`), `mtp-d2` (fixed 2), `mtp-d1` (peak 2-slot concurrency), `dflash2` (local 4.0 bpw EXL3 requant), `dflash2-bf16` (1.84 GB BF16), or `none`. |
 | `VISION` | `1` (default: Pixtral vision enabled with `EXL3_VISION_STREAM=auto` → `0 MiB` idle RAM/VRAM) or `0` (disabled). |
@@ -84,7 +84,19 @@ Even at `"low"`, NemoChonk still spends ~85% of its tokens thinking (`116.9k` re
 
 ## Benchmarks
 
-### Live TabbyAPI `8k–250k` depth sweep on shipped ExLlamaV3 `v1.7.6+` 43-commit stack (`35cba8d0`, 2026-12-25)
+### Live pinned-TabbyAPI (`e0a192d8`) check on shipped ExLlamaV3 `2ebd5193` 45-commit stack (`98574ce5`, 2026-12-26)
+
+Measured directly on the shipped 45-commit stack (`2ebd5193` + `0001`–`0045`, `98574ce5`, tree `8116caeb`) with pinned TabbyAPI `e0a192d8` and continuous 50 ms sysfs VRAM polling on Parth's dedicated 16 GB RX 9070 XT (`gfx1201`, ROCm 7.2) + Ryzen 7 9700X (32 GB DDR5): `CHUNK=12288`, `SPLIT=380`, `NOSWAP=1`, `VISION=1`, `EXL3_MOE_EXPERT_CACHE=1`, `EXL3_VISION_STREAM=auto`, `EXL3_ROCM_GDN_PREFILL=0`, 256k Q4 KV, pre-seeded `expert_stats` (`EXL3_GEMV_WMMA` unset). Ready in `22.5 s` (`14,004.5 MiB` VRAM after load); **4/4** needles recalled verbatim, **0** server errors, **0** single-stream allocator retries (**1** recovered `214 MiB` retry during 2-slot `20k+30k`, `16,219.1 MiB` 50 ms peak), and Pixtral OCR (`"CHONK-7319-LIME"`), tool calling, JSON schema, 2-slot concurrency, and prefix reuse (`0.298 s`) all passed ([full cross-model check](../notes/measurements.md#2ebd5193-since-2026-12-26)):
+
+| Prompt depth (`98574ce5`, `CHUNK=12288`, `SPLIT=380`, `256k`) | Cold prefill (`tok/s`) | TTFT | Decode (`tok/s`) | 50 ms Peak VRAM | Notes |
+|---:|---:|---:|---:|---:|---|
+| 8k (`8,168` tok) | 4,374 | 1.87 s | 99.1 | 15,731 MiB | Needle PASS |
+| 64k (`65,477` tok) | **4,466** | 14.66 s | 94.4 | 16,172 MiB | Needle PASS |
+| 128k (`131,046` tok) | **4,362** | 30.04 s | 123.8 | 16,178 MiB | Needle PASS |
+| 250k (`255,330` tok) | **4,069** | 62.75 s | 109.9 | **16,178 MiB** | Needle PASS (`16,082 MiB` post-req; `16,219 MiB` mid-2-slot) |
+| Solo decode (1 code + 1 prose, 400 tok each) | — | — | **125.7** / **122.3** | 16,082 MiB | Python LRU cache (57% accept) · B-tree explanation (58% accept) |
+
+### Full 6-depth `8k–250k` & preset sweep on `a7c9ade2` 43-commit stack (`35cba8d0`, 2026-12-25)
 
 Measured directly on the shipped 43-commit stack (`a7c9ade2` + `0001`–`0043`, `35cba8d0`; only 3 pure-Python files changed in final tip `d1953fbb`) on Parth's dedicated 16 GB RX 9070 XT (`gfx1201`, ROCm 7.2) + Ryzen 7 9700X (32 GB DDR5) with `depth/run.py` (TabbyAPI `tabby-v175-new` at `88e237f`, `d6c644d` + 1 local commit), `CHUNK=12288`, `SPLIT=380`, `NOSWAP=1`, `VISION=1`, `EXL3_MOE_EXPERT_CACHE=1`, `EXL3_VISION_STREAM=auto`, `EXL3_ROCM_GDN_PREFILL=0` (pure ExLlamaV3 + MIT FLA), 256k Q4 KV cache, pre-seeded `expert_stats`, adaptive MTP (`dyn3 c=0.55 + sparse_draft_head: 65536`), and real code/docs text. *(Separately, the shipped `serve/run_tabby_nemochonk.sh` launcher was smoke-checked against pinned TabbyAPI `e0a192d8` with an empty cache: 7k & 46k needles + image passed with `MemorySwapMax=0` and 0 retries.)* **6/6** needles recalled verbatim, **0** server errors, **0** single-stream allocator retries (**1** recovered `211.8 MB` `HIPCachingAllocator` retry during the 2-concurrent `20k+30k` check reporting `16,178 MiB` occupied), and Pixtral image OCR (`"CHONK-7319-LIME"`), tool calling, JSON schema, 2 concurrent prompts, and prefix reuse (`0.144 s`) all passed. VRAM values in the table below are post-request samples from `depth/run.py` (not continuous 50 ms peaks). Full details and preset checks in [notes/measurements.md](../notes/measurements.md#nemochonk-nano-95b-a7b-v176-prefill--vision-2026-12-25):
 

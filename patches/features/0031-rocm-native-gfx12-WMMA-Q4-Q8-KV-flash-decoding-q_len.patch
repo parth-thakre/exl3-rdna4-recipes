@@ -1,0 +1,2565 @@
+From eefdb721e7bb7784c5481a4f417a7d9975405ad8 Mon Sep 17 00:00:00 2001
+From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 14:11:54 +0530
+Subject: [PATCH 31/45] rocm: native gfx12 WMMA Q4/Q8 KV flash-decoding (q_len
+ 1..16) with tree-mask support
+
+Clean-room MIT implementation of native RDNA4 (gfx12, wave32) WMMA split-decode
+attention for packed Q4 and Q8 paged KV caches (head_dim=128, q_len=1..16):
+
+- Bank-conflict-free +8-half padded LDS layout for K and V tiles with zero scratch
+  spills across all 32 instantiations (bits in {4, 8}, waves 1..16).
+- Centralized gfx12 wave32 + hipFuncGetAttributes non-empty device probe and full
+  C++ shape/dtype/contiguity/device/workspace validation (head_dim==128, bits in
+  {4,8}, q_len<=16, page_size%64==0, group_size<=16, compand_a==0.0).
+- Graph-capture-safe BC_Attention integration: freezes Slot::used_hip and
+  Slot::has_tree_mask at configure_slot time (no env reads during replay) and
+  patches GP_attn_tree_mask alongside block_table/seqlens/splits.
+- Native ancestor tree-mask support (low 16-bit visibility mask + depth<<16 for
+  exact SWA window bounds) in both BC graph slots (regime 3) and eager HIP/Triton
+  fallbacks, with dedicated dispatch routes so tree-masked calls never fall back
+  silently to ordinary causal attention.
+- Uses g_tensor_cache.get_scratch() for eager partial workspaces.
+---
+ exllamav3/exllamav3_ext/bindings.cpp          |  13 +
+ exllamav3/exllamav3_ext/graph.cuh             |   1 +
+ .../exllamav3_ext/libtorch/attention.cpp      |  87 ++-
+ exllamav3/exllamav3_ext/libtorch/attention.h  |  21 +-
+ .../exllamav3_ext/libtorch/attention_bc.h     |  10 +-
+ .../rocm/q_attn_kernels_rdna.cuh              | 381 +++++++++++
+ exllamav3/exllamav3_ext/rocm/q_attn_rdna.cu   | 264 ++++++++
+ exllamav3/exllamav3_ext/rocm/q_attn_rdna.cuh  |  74 +++
+ exllamav3/modules/attention_fn/bc_attn.py     | 166 +++--
+ exllamav3/modules/attention_fn/common.py      |   2 +
+ exllamav3/modules/attention_fn/dispatch.py    |  41 +-
+ .../modules/attention_fn/triton_paged.py      | 303 ++++++++-
+ exllamav3/modules/attn.py                     |  18 +-
+ exllamav3/modules/sliding_attn.py             |  18 +-
+ tests/test_hip_q_attn.py                      | 620 ++++++++++++++++++
+ 15 files changed, 1922 insertions(+), 97 deletions(-)
+ create mode 100644 exllamav3/exllamav3_ext/rocm/q_attn_kernels_rdna.cuh
+ create mode 100644 exllamav3/exllamav3_ext/rocm/q_attn_rdna.cu
+ create mode 100644 exllamav3/exllamav3_ext/rocm/q_attn_rdna.cuh
+ create mode 100644 tests/test_hip_q_attn.py
+
+diff --git a/exllamav3/exllamav3_ext/bindings.cpp b/exllamav3/exllamav3_ext/bindings.cpp
+index 58dfaff9..2d560c6a 100644
+--- a/exllamav3/exllamav3_ext/bindings.cpp
++++ b/exllamav3/exllamav3_ext/bindings.cpp
+@@ -80,6 +80,7 @@
+ #include "ngram.cuh"
+ 
+ #include "attention.cuh"
++#include "rocm/q_attn_rdna.cuh"
+ 
+ #include "sam.h"
+ 
+@@ -99,6 +100,18 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+     m.attr("HAS_HGEMM_F16ACC") = cuda_only;     // hgemm_f16acc, hgemm_f16acc_status, hgemm_ragged
+     m.attr("HAS_INT8_PREFILL") = true;          // reconstruct_int8_slice, had_r_128_quant_int8, igemm_recon, igemm_had_dequant, had_r_128_dequant_int32
+     m.attr("HAS_DFLASH2") = true;               // dflash2_dynconv, dflash2_selector_walk, dflash2_topk
++    m.attr("HAS_HIP_Q_ATTN") = !cuda_only;      // hip_q_attn_supported_device, q_attn_split_hip (ROCm gfx12)
++    m.def("hip_q_attn_supported_device", &hip_q_attn_supported_device, py::arg("device") = 0);
++#if defined(USE_ROCM)
++    m.def("q_attn_split_hip", &q_attn_split_hip, "q_attn_split_hip",
++          py::arg("q"), py::arg("k_cache"), py::arg("v_cache"),
++          py::arg("k_scales"), py::arg("v_scales"),
++          py::arg("block_table"), py::arg("cache_seqlens"),
++          py::arg("tree_mask"), py::arg("partial_o"), py::arg("partial_ml"),
++          py::arg("bits"), py::arg("split_len"), py::arg("num_splits"),
++          py::arg("block_rows"), py::arg("n_kv_heads"), py::arg("causal"),
++          py::arg("sm_scale"));
++#endif
+ 
+     m.def("stloader_read", &stloader_read, "stloader_read");
+     m.def("stloader_open_file", &stloader_open_file, "stloader_open_file");
+diff --git a/exllamav3/exllamav3_ext/graph.cuh b/exllamav3/exllamav3_ext/graph.cuh
+index c2e021d1..3d53bb6d 100644
+--- a/exllamav3/exllamav3_ext/graph.cuh
++++ b/exllamav3/exllamav3_ext/graph.cuh
+@@ -80,6 +80,7 @@ enum GraphedParams
+ 
+     GP_attn_seqlens,
+     GP_attn_block_table,
++    GP_attn_tree_mask,
+     GP_attn_num_pages,
+     GP_attn_split_len,
+     GP_attn_num_splits,
+diff --git a/exllamav3/exllamav3_ext/libtorch/attention.cpp b/exllamav3/exllamav3_ext/libtorch/attention.cpp
+index d4832551..f643f72c 100644
+--- a/exllamav3/exllamav3_ext/libtorch/attention.cpp
++++ b/exllamav3/exllamav3_ext/libtorch/attention.cpp
+@@ -16,6 +16,7 @@
+ #include "../dsa_topk.cuh"
+ #include "../attn_res.cuh"
+ #include "../gdn.cuh"
++#include "../rocm/q_attn_rdna.cuh"
+ 
+ // Whether separate query, key and value inputs are consecutive slabs of one tensor, in that order (as the
+ // residual site hands over its three normed mixes)
+@@ -402,10 +403,16 @@ void BC_Attention::configure_slot
+     int splits_cap,
+     int programs,
+     c10::optional<at::Tensor> xp,
+-    c10::optional<at::Tensor> yp
++    c10::optional<at::Tensor> yp,
++    bool use_hip,
++    int hip_bits,
++    int hip_block_rows,
++    bool hip_causal,
++    float hip_sm_scale
+ )
+ {
+-    TORCH_CHECK(regime == 0 || (qsa && regime == 1) || (kv_conv && regime < MAX_REGIMES) || (!kv_conv && regime == 2), "BC_Attention: bad regime for this module");
++    TORCH_CHECK(regime == 0 || (qsa && regime == 1) || (kv_conv && regime < 3) || (!kv_conv && (regime == 2 || regime == 3)),
++                "BC_Attention: bad regime for this module");
+     Slot& s = slot(bsz, q_len, regime);
+     int R = bsz * q_len;
+ 
+@@ -421,6 +428,28 @@ void BC_Attention::configure_slot
+     s.k_update = k_update;
+     s.block_n = block_n;
+     s.splits_cap = splits_cap;
++    s.used_hip = use_hip;
++    s.has_tree_mask = (regime == 3);
++    s.hip_bits = hip_bits;
++    s.hip_block_rows = hip_block_rows;
++    s.hip_causal = hip_causal;
++    s.hip_sm_scale = hip_sm_scale;
++
++    if (use_hip)
++    {
++        TORCH_CHECK(quant_cache && !per_query && !hot, "BC_Attention: HIP q_attn requires direct quantized cache without per_query/hot");
++        TORCH_CHECK(hip_q_attn_supported_device(s.q.get_device()), "BC_Attention: HIP q_attn unsupported on this device/build");
++        TORCH_CHECK(head_dim == 128 && (page_size % 64) == 0 && (hip_bits == 4 || hip_bits == 8),
++                    "BC_Attention: HIP q_attn requires head_dim==128, page_size%64==0, bits in {4,8}");
++        TORCH_CHECK(q_len >= 1 && q_len <= 16 && (num_q_heads % num_kv_heads) == 0 && (num_q_heads / num_kv_heads) <= 16,
++                    "BC_Attention: HIP q_attn shape out of range");
++        TORCH_CHECK(block_n == 64 && programs == bsz * num_kv_heads,
++                    "BC_Attention: HIP q_attn requires block_n==64 and programs==bsz*num_kv_heads");
++    }
++    else
++    {
++        TORCH_CHECK(k_split, "BC_Attention: split kernel required when not using HIP q_attn");
++    }
+ 
+     if (hidden_size_padded != hidden_size || g_weight || qsa_dsa)
+     {
+@@ -820,6 +849,7 @@ void BC_Attention::run_gr
+     const c10::optional<at::Tensor>& conv_slots,
+     const c10::optional<at::Tensor>& clip_positions,
+     bool active_lora,
++    const c10::optional<at::Tensor>& tree_mask,
+     Graph* graph
+ )
+ {
+@@ -1444,6 +1474,31 @@ void BC_Attention::run_gr
+     void* scales_v = quant_cache ? (hot ? hot_v_scales.value().data_ptr() : cache_v_scales.value().data_ptr()) : s.q.data_ptr();
+     int num_splits, split_len;
+     split_config((int) block_table.size(1), page_size, q_len, s.block_n, s.splits_cap, &num_splits, &split_len);
++    if (s.used_hip)
++    {
++        q_attn_split_gr(
++            s.q4,
++            cache_k,
++            cache_v,
++            cache_k_scales.value(),
++            cache_v_scales.value(),
++            block_table,
++            cache_seqlens,
++            s.has_tree_mask ? tree_mask : c10::nullopt,
++            s.partial_o,
++            s.partial_ml,
++            s.hip_bits,
++            split_len,
++            num_splits,
++            s.splits_cap,
++            s.hip_block_rows,
++            num_kv_heads,
++            s.hip_causal,
++            s.hip_sm_scale,
++            graph
++        );
++    }
++    else
+     {
+         std::vector<void*> args =
+         {
+@@ -1469,6 +1524,12 @@ void BC_Attention::run_gr
+             args.push_back((void*) s.rel_st.data_ptr());
+             args.push_back((void*) rel_bank.data_ptr());
+         }
++        int tree_arg_idx = -1;
++        if (s.has_tree_mask)
++        {
++            tree_arg_idx = (int) args.size();
++            args.push_back((void*) tree_mask.value().data_ptr());
++        }
+         // Launched at the split cap so the captured grid never changes; splits at or above the
+         // live count exit without storing
+         s.k_split->launch(s.programs, s.splits_cap, 1, args, stream);
+@@ -1481,6 +1542,8 @@ void BC_Attention::run_gr
+             if (!hot)
+                 graph->record_param(s.k_split->handle(), GP_attn_num_pages, 12, 4);
+             graph->record_param(s.k_split->handle(), GP_attn_num_splits, 13, 4);
++            if (s.has_tree_mask)
++                graph->record_param(s.k_split->handle(), GP_attn_tree_mask, tree_arg_idx);
+             graph->record_param(s.k_split->handle(), GP_end, 0);
+         }
+     }
+@@ -1554,7 +1617,8 @@ void BC_Attention::run
+     const c10::optional<at::Tensor>& conv_state,
+     const c10::optional<at::Tensor>& conv_slots,
+     const c10::optional<at::Tensor>& clip_positions,
+-    bool use_lora
++    bool use_lora,
++    const c10::optional<at::Tensor>& tree_mask
+ )
+ {
+     py::gil_scoped_release release;
+@@ -1564,7 +1628,16 @@ void BC_Attention::run
+     Slot& s = slot(bsz, q_len, regime);
+     TORCH_CHECK(s.configured, "BC_Attention: slot not configured");
+     TORCH_CHECK(x.is_contiguous() && y.is_contiguous(), "BC_Attention: x and y must be contiguous");
+-    TORCH_CHECK(regime == 0 || qsa || kv_conv || regime == 2, "BC_Attention: regime without a QSA indexer or convolutions");
++    TORCH_CHECK(regime == 0 || qsa || kv_conv || regime == 2 || regime == 3, "BC_Attention: invalid regime");
++    if (s.has_tree_mask)
++    {
++        TORCH_CHECK(tree_mask.has_value(), "BC_Attention: tree-masked regime requires tree_mask");
++        const at::Tensor& tm = tree_mask.value();
++        TORCH_CHECK(tm.is_cuda() && tm.get_device() == x.get_device() &&
++                    tm.dim() == 2 && tm.size(0) == bsz && tm.size(1) == q_len &&
++                    tm.dtype() == at::kInt && tm.is_contiguous(),
++                    "BC_Attention: tree_mask must be contiguous int32 (bsz, q_len) on x's device");
++    }
+     TORCH_CHECK(!hot || bsz <= hot_vbt.size(0), "BC_Attention: batch exceeds hot block table rows");
+     TORCH_CHECK(xk.has_value() == xv.has_value() && (!xk || (xk.value().is_contiguous() && xv.value().is_contiguous())),
+                 "BC_Attention: xk and xv come together, contiguous");
+@@ -1594,7 +1667,7 @@ void BC_Attention::run
+     if (s.runs[gi] == 0 || g->disabled)
+     {
+         run_gr(bsz, q_len, s, x, y, cache_seqlens, block_table, position, positions, position_ids, inv_freq_override, regime, t_total,
+-               xk, xv, conv_state, conv_slots, clip_positions, active_lora, nullptr);
++               xk, xv, conv_state, conv_slots, clip_positions, active_lora, tree_mask, nullptr);
+         s.runs[gi] = 1;
+         return;
+     }
+@@ -1603,7 +1676,7 @@ void BC_Attention::run
+     {
+         GraphCapture capture(*g);
+         run_gr(bsz, q_len, s, x, y, cache_seqlens, block_table, position, positions, position_ids, inv_freq_override, regime, t_total,
+-               xk, xv, conv_state, conv_slots, clip_positions, active_lora, g);
++               xk, xv, conv_state, conv_slots, clip_positions, active_lora, tree_mask, g);
+         capture.finish();
+         s.runs[gi] = 2;
+     }
+@@ -1893,6 +1966,8 @@ void BC_Attention::run
+         if (!hot)
+             params.emplace_back(GP_attn_num_pages, (void*) (uintptr_t) bt_width);
+         params.emplace_back(GP_attn_num_splits, (void*) (uintptr_t) num_splits);
++        if (s.has_tree_mask)
++            params.emplace_back(GP_attn_tree_mask, (void*) tree_mask.value().data_ptr());
+         params.emplace_back(GP_attn_num_splits, (void*) (uintptr_t) num_splits);   // combine kernel
+     }
+     void* yptr = padded ? s.yp.data_ptr() : (void*) y.data_ptr();
+diff --git a/exllamav3/exllamav3_ext/libtorch/attention.h b/exllamav3/exllamav3_ext/libtorch/attention.h
+index d8e10a9a..74cb7e28 100644
+--- a/exllamav3/exllamav3_ext/libtorch/attention.h
++++ b/exllamav3/exllamav3_ext/libtorch/attention.h
+@@ -44,7 +44,7 @@ struct BC_Attention
+ {
+     static constexpr int MAX_BSZ = 32;
+     static constexpr int MAX_QLEN = 16;
+-    static constexpr int MAX_REGIMES = 3;   // QSA: dense / sparse; kv_conv: the three conv modes
++    static constexpr int MAX_REGIMES = 4;   // 0: causal dense, 1: QSA sparse / conv1, 2: non-causal / conv2, 3: tree-masked dense
+ 
+     // Model config. hidden_size_padded > hidden_size when the model dim is not a multiple of
+     // the EXL3 tile alignment (gpt-oss): the projections' K/N pad to 128 and the graph stages
+@@ -228,6 +228,14 @@ struct BC_Attention
+         int programs = 0;
+         dim3 upd_grid;
+ 
++        // Frozen per-slot backend and tree-mask selection (never re-read env during replay)
++        bool used_hip = false;
++        bool has_tree_mask = false;
++        int hip_bits = 0;
++        int hip_block_rows = 0;
++        bool hip_causal = true;
++        float hip_sm_scale = 0.0f;
++
+         // Static intermediates (python tensor cache) and precomputed views. gate_a/gate_b by
+         // gate mode: full = qg (2, R, qh*hd) with q aliasing qg[0]; interleaved = qg_i
+         // (R, 2*qh*hd) staging + g (R, qh*hd). xp: input staging, present when the hidden dim
+@@ -457,7 +465,12 @@ struct BC_Attention
+         int splits_cap,
+         int programs,
+         c10::optional<at::Tensor> xp,
+-        c10::optional<at::Tensor> yp
++        c10::optional<at::Tensor> yp,
++        bool use_hip = false,
++        int hip_bits = 0,
++        int hip_block_rows = 0,
++        bool hip_causal = true,
++        float hip_sm_scale = 0.0f
+     );
+ 
+     // Attaches the QSA statics/kernels to an already-configured slot. Selection pieces are
+@@ -541,7 +554,8 @@ struct BC_Attention
+         const c10::optional<at::Tensor>& conv_state,
+         const c10::optional<at::Tensor>& conv_slots,
+         const c10::optional<at::Tensor>& clip_positions,
+-        bool use_lora = true
++        bool use_lora = true,
++        const c10::optional<at::Tensor>& tree_mask = c10::nullopt
+     );
+ 
+     void run_gr
+@@ -565,6 +579,7 @@ struct BC_Attention
+         const c10::optional<at::Tensor>& conv_slots,
+         const c10::optional<at::Tensor>& clip_positions,
+         bool active_lora,
++        const c10::optional<at::Tensor>& tree_mask,
+         Graph* graph
+     );
+ 
+diff --git a/exllamav3/exllamav3_ext/libtorch/attention_bc.h b/exllamav3/exllamav3_ext/libtorch/attention_bc.h
+index 2e63eeb6..8feeb4ec 100644
+--- a/exllamav3/exllamav3_ext/libtorch/attention_bc.h
++++ b/exllamav3/exllamav3_ext/libtorch/attention_bc.h
+@@ -188,7 +188,12 @@ py::class_<BC_Attention, std::shared_ptr<BC_Attention>>(m, "BC_Attention").def
+     py::arg("splits_cap"),
+     py::arg("programs"),
+     py::arg("xp"),
+-    py::arg("yp")
++    py::arg("yp"),
++    py::arg("use_hip") = false,
++    py::arg("hip_bits") = 0,
++    py::arg("hip_block_rows") = 0,
++    py::arg("hip_causal") = true,
++    py::arg("hip_sm_scale") = 0.0f
+ )
+ .def("configure_slot_qsa", &BC_Attention::configure_slot_qsa,
+     py::arg("bsz"),
+@@ -287,5 +292,6 @@ py::class_<BC_Attention, std::shared_ptr<BC_Attention>>(m, "BC_Attention").def
+     py::arg("conv_state") = c10::nullopt,
+     py::arg("conv_slots") = c10::nullopt,
+     py::arg("clip_positions") = c10::nullopt,
+-    py::arg("use_lora") = true
++    py::arg("use_lora") = true,
++    py::arg("tree_mask") = c10::nullopt
+ );
+diff --git a/exllamav3/exllamav3_ext/rocm/q_attn_kernels_rdna.cuh b/exllamav3/exllamav3_ext/rocm/q_attn_kernels_rdna.cuh
+new file mode 100644
+index 00000000..341f0f7c
+--- /dev/null
++++ b/exllamav3/exllamav3_ext/rocm/q_attn_kernels_rdna.cuh
+@@ -0,0 +1,381 @@
++#pragma once
++
++#include "rdna_wmma.cuh"
++
++/*
++Flash-decoding split kernel over the packed Q4 / Q8 paged K/V cache, gfx12 (RDNA4) WMMA, wave32.
++
++One program per (batch, kv head, key split), like _paged_attn_decode_split_kernel (triton_paged.py), and the
++same partials: partial_o holds the split's weighted value sum per row, partial_ml its (max, sum) in the log2
++domain, rows in the dense (sibling head * q_len + query position) order. The Triton combine kernels finish
++the job, so sinks, output gates and the inverse rotation need nothing here.
++
++A program takes ALL rows of its kv head (q_len * group size, at most 16 * 16), 16 per wave, so that each K/V
++tile is fetched and dequantized once however long the query. Per step of TN keys:
++
++  - the threads split the tile's packed words among themselves, dequantize them and write K as
++    [key][dim] and V as [dim][key] into shared memory. These are the orders in which the gfx12 B operand is
++    contiguous per lane (8 consecutive K-axis values of one column), so the WMMA loops only do 16-byte loads
++  - Q K^T: A = the wave's 16 rotated query rows, held in registers. The accumulator's gfx12 layout (row =
++    lane % 16, 8 consecutive columns from 8 * (lane / 16)) is also the A operand layout, so exp2 of
++    the scores is the A operand of P V as it stands
++  - the online softmax rescales the accumulators only in the steps that raise a row's maximum
++  - the next tile's words are requested before the current tile is computed, which hides the memory latency
++
++The attention mask of the last q_len keys (the rows being verified) is one 16-bit set per query position: the
++usual causal triangle, or the ancestor sets of a token tree (see util/tree.py for the descriptor). Older keys are
++visible to every row.
++*/
++
++#define QA_BLOCK_N 64       // split boundaries are multiples of this; every kernel's step (QaStep) divides it
++#define QA_HD 128           // head dim
++#define QA_MAX_WAVES 16
++
++// Keys per step (each divides QA_BLOCK_N = 64):
++//   W == 1: 16 keeps U = 8 units/thread so single-wave Q4/Q8 decode has zero register spills
++//   W == 2..7: 32
++//   W >= 8: 64 amortizes barriers and softmax overhead across wide multi-wave queries
++#if !defined(QA_WIDE_TN)
++    #define QA_WIDE_TN 64
++#endif
++template <int W> struct QaStep { static constexpr int TN = W >= 8 ? QA_WIDE_TN : (W == 1 ? 16 : 32); };
++
++#if !defined(QA_VGPRS)
++    #define QA_VGPRS 256
++#endif
++
++#if RDNA_WMMA_GFX12
++
++// Barrier that orders shared memory only. __syncthreads also waits for outstanding global loads and invalidates the
++// vector cache, which would turn the prefetch of the next tile into a stall on every step
++__device__ __forceinline__ void qa_barrier()
++{
++    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup", "local");
++    __builtin_amdgcn_s_barrier();
++    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup", "local");
++}
++
++__device__ __forceinline__ float qa_swap16(float v)
++{
++    // Exchange with lane ^ 16
++    uint32_t u = __float_as_uint(v);
++    return __uint_as_float(__builtin_amdgcn_permlanex16(u, u, 0x76543210u, 0xfedcba98u, true, false));
++}
++
++// Bank-conflict-free LDS strides (+8 halfs = 16 bytes, preserving 16-byte alignment for ds_load_b128):
++//   s_k row stride = 136 halfs = 17 chunks of 16B; gcd(17, 8) = 1 -> 0 bank conflicts on ds_load_b128 across lr=0..7/8..15
++//   s_v row stride = TN + 8 halfs = (TN/8 + 1) chunks of 16B; odd (5 for TN=32, 9 for TN=64) -> 0 bank conflicts on ds_load_b128
++// Constant stride keeps one base address VGPR with immediate offsets, avoiding register spills.
++#define QA_SK_STRIDE (QA_HD + 8)
++
++template <int BITS> struct QaWords;
++template <> struct QaWords<4> { typedef uint32_t T __attribute__((ext_vector_type(2))); };
++template <> struct QaWords<8> { typedef uint32_t T __attribute__((ext_vector_type(4))); };
++
++#endif
++
++template <int BITS, int W>
++__global__ __launch_bounds__(W * 32) __attribute__((amdgpu_num_vgpr(QA_VGPRS)))
++void q_attn_split_kernel
++(
++    const half* __restrict__ q,             // (bsz * q_len, n_q_heads, 128)
++    const uint32_t* __restrict__ k_cache,   // (pages, page_size, n_kv_heads * 4 * BITS)
++    const uint32_t* __restrict__ v_cache,
++    const half* __restrict__ k_scales,      // (pages, page_size, n_kv_heads * 4)
++    const half* __restrict__ v_scales,
++    const int* __restrict__ block_table,
++    const int* __restrict__ cache_seqlens,
++    const int* __restrict__ tree,           // (bsz, q_len) tree descriptors, or null for causal/non-causal
++    float* __restrict__ partial_o,
++    float* __restrict__ partial_ml,
++    const int split_len,
++    const int num_pages,
++    const int num_total_pages,              // k_cache.size(0); guards invalid physical page ids
++    const int num_splits,                   // splits at or above it idle (the grid is fixed in a captured graph)
++    const int page_size,                    // multiple of QA_BLOCK_N (64)
++    const int q_len,
++    const int n_q_heads,
++    const int n_kv_heads,
++    const int block_rows,                   // row stride of the partials
++    const int causal,                       // ignored when tree != nullptr; 0 = bidirectional within the block
++    const float score_scale                 // softmax scale * log2(e)
++)
++{
++#if RDNA_WMMA_GFX12
++    typedef typename QaWords<BITS>::T words_t;
++    constexpr int TN = QaStep<W>::TN;
++    constexpr int NB = TN / 16;                         // key blocks per step
++    constexpr int UNITS = 2 * TN * (QA_HD / 16);     // 16-value units per step, K then V
++    constexpr int U = (UNITS + W * 32 - 1) / (W * 32);  // per thread
++    constexpr int WORDS = 16 * BITS / 32;               // words per unit
++
++    constexpr int SV_STRIDE = TN + 8;
++    __shared__ __align__(16) half s_k[TN * QA_SK_STRIDE];   // [key][dim], padded
++    __shared__ __align__(16) half s_v[QA_HD * SV_STRIDE];   // [dim][key], padded
++
++    const int split = blockIdx.y;
++    if (split >= num_splits) return;
++
++    const int pid = blockIdx.x;
++    const int batch = pid / n_kv_heads;
++    const int kv_head = pid % n_kv_heads;
++    const int group = n_q_heads / n_kv_heads;
++
++    const int t = threadIdx.x;
++    const int lane = t & 31;
++    const int lr = lane & 15;
++    const int k0 = (lane & 16) >> 1;                    // first of the lane's 8 K-axis / column positions
++    const int row = (t >> 5) * 16 + lr;
++    const bool valid_row = row < q_len * group;
++    const int row_q = row % q_len;
++    const int q_head = kv_head * group + row / q_len;
++
++    const int total = cache_seqlens[batch] + q_len;
++    const int q_abs = total - q_len;                    // first key of the block being verified
++    const int n_start = split * split_len;
++    const int n_end = min(n_start + split_len, total);
++
++    float* po = partial_o + ((size_t) (pid * num_splits + split) * block_rows + row) * QA_HD;
++    float* pml = partial_ml + ((size_t) (pid * num_splits + split) * block_rows + row) * 2;
++
++    if (n_start >= n_end)
++    {
++        // Nothing to attend to; the combine kernel skips a split whose maximum is -inf
++        if (lane < 16) { pml[0] = -INFINITY; pml[1] = 0.0f; }
++        return;
++    }
++
++    const uint32_t visible = tree
++        ? ((uint32_t) tree[batch * q_len + row_q] & 0xffffu)
++        : (causal ? ((2u << row_q) - 1u) : 0xffffu);
++
++    // Query rows, rotated by H32 / sqrt(32) like the cached keys. A lane holds dims d % 16 in [k0, k0 + 8) of its
++    // row: three butterfly stages run inside its 8 values, one between lane and lane ^ 16, one between slices
++    WmmaFragA qf[QA_HD / 16];
++    {
++        const half* qp = q + ((size_t) (batch * q_len + row_q) * n_q_heads + q_head) * QA_HD + k0;
++        #pragma unroll
++        for (int g = 0; g < QA_HD / 32; ++g)
++        {
++            float x[2][8];
++            #pragma unroll
++            for (int s = 0; s < 2; ++s)
++            {
++                half8_t h = {};
++                if (valid_row) h = *((const half8_t*) (qp + (g * 2 + s) * 16));
++                #pragma unroll
++                for (int i = 0; i < 8; ++i) x[s][i] = (float) h[i] * 0.17677669529663688110f;
++                #pragma unroll
++                for (int b = 1; b < 8; b <<= 1)
++                    #pragma unroll
++                    for (int i = 0; i < 8; ++i)
++                        if (!(i & b)) { float a = x[s][i], c = x[s][i | b]; x[s][i] = a + c; x[s][i | b] = a - c; }
++                #pragma unroll
++                for (int i = 0; i < 8; ++i)
++                {
++                    float o = qa_swap16(x[s][i]);
++                    x[s][i] = (lane & 16) ? o - x[s][i] : o + x[s][i];
++                }
++            }
++            #pragma unroll
++            for (int i = 0; i < 8; ++i)
++            {
++                qf[g * 2].data[i] = (_Float16) (x[0][i] + x[1][i]);
++                qf[g * 2 + 1].data[i] = (_Float16) (x[0][i] - x[1][i]);
++            }
++        }
++    }
++
++    WmmaFragC acc[QA_HD / 16];
++    #pragma unroll
++    for (int d = 0; d < QA_HD / 16; ++d) acc[d].clear();
++    float m = -INFINITY;
++    float l = 0.0f;                                     // over the lane's own 8 columns per block
++
++    const int row_words = n_kv_heads * (QA_HD * BITS / 32);
++    const int row_groups = n_kv_heads * (QA_HD / 32);
++    const int* bt = block_table + (size_t) batch * num_pages;
++
++    words_t pw[U];
++    half ps[U];
++    auto fetch = [&] (int n0)
++    {
++        const int pg_idx = n0 / page_size;
++        const int phys = (pg_idx >= 0 && pg_idx < num_pages) ? bt[pg_idx] : -1;
++        const bool pg_ok = (phys >= 0 && phys < num_total_pages);
++        const size_t base = pg_ok ? ((size_t) phys * (size_t) page_size + (size_t) (n0 % page_size)) : 0;
++        #pragma unroll
++        for (int i = 0; i < U; ++i)
++        {
++            const int u = t + i * W * 32;
++            if (UNITS % (W * 32) != 0 && u >= UNITS) break;
++            const bool is_v = u >= UNITS / 2;
++            const int key = (u >> 3) & (TN - 1);
++            const int d16 = u & 7;
++            if (pg_ok && n0 + key < n_end)
++            {
++                const uint32_t* c = is_v ? v_cache : k_cache;
++                const half* sc = is_v ? v_scales : k_scales;
++                pw[i] = *((const words_t*) (c + (base + key) * row_words + kv_head * (QA_HD * BITS / 32) + d16 * WORDS));
++                ps[i] = sc[(base + key) * row_groups + kv_head * (QA_HD / 32) + (d16 >> 1)];
++            }
++            else
++            {
++                pw[i] = {};
++                ps[i] = __float2half(0.0f);
++            }
++        }
++    };
++
++    fetch(n_start);
++    for (int n0 = n_start; n0 < n_end; n0 += TN)
++    {
++        // Dequantize this step's tile. (q - (2^bits - 1) / 2) / 2^(bits - 1) is exact in fp16, so the product with the
++        // scale rounds once. Out-of-range tail keys (n0 + key >= n_end) are zeroed to prevent NaN/Inf contamination.
++        #pragma unroll
++        for (int i = 0; i < U; ++i)
++        {
++            const int u = t + i * W * 32;
++            if (UNITS % (W * 32) != 0 && u >= UNITS) break;
++            const int key = (u >> 3) & (TN - 1);
++            const int d16 = u & 7;
++            const bool key_valid = (n0 + key) < n_end;
++            const _Float16 sc = key_valid ? *((const _Float16*) &ps[i]) : (_Float16) 0.0f;
++            half8_t xlo = {}, xhi = {};
++            if (key_valid)
++            {
++                constexpr _Float16 step = (_Float16) (1.0f / (1 << (BITS - 1)));
++                constexpr _Float16 zero = (_Float16) (((1 << (BITS - 1)) - 0.5f) / (1 << (BITS - 1)));
++                #pragma unroll
++                for (int j = 0; j < 8; ++j)
++                {
++                    const uint32_t n0_ = (pw[i][j * BITS / 32] >> ((j * BITS) & 31)) & ((1u << BITS) - 1);
++                    xlo[j] = ((_Float16) (unsigned short) n0_ * step - zero) * sc;
++                    const int jh = j + 8;
++                    const uint32_t n1_ = (pw[i][jh * BITS / 32] >> ((jh * BITS) & 31)) & ((1u << BITS) - 1);
++                    xhi[j] = ((_Float16) (unsigned short) n1_ * step - zero) * sc;
++                }
++            }
++            if (u < UNITS / 2)
++            {
++                // Two 16-byte-aligned stores: s_k row stride is 136 halfs (272B, 16B-aligned but not 32B-aligned)
++                half* sk_dst = s_k + key * QA_SK_STRIDE + d16 * 16;
++                *((half8_t*) sk_dst) = xlo;
++                *((half8_t*) (sk_dst + 8)) = xhi;
++            }
++            else
++            {
++                #pragma unroll
++                for (int j = 0; j < 8; ++j)
++                {
++                    ((_Float16*) s_v)[(d16 * 16 + j) * SV_STRIDE + key] = xlo[j];
++                    ((_Float16*) s_v)[(d16 * 16 + j + 8) * SV_STRIDE + key] = xhi[j];
++                }
++            }
++        }
++        if (n0 + TN < n_end) fetch(n0 + TN);
++        qa_barrier();
++
++        // Scores
++        float sc[NB][8];
++        float m_new = m;
++        const bool tail = n0 + TN > min(q_abs, n_end);
++        #pragma unroll
++        for (int b = 0; b < NB; ++b)
++        {
++            WmmaFragC c;
++            c.clear();
++            #pragma unroll
++            for (int d = 0; d < QA_HD / 16; ++d)
++            {
++                WmmaFragB kf;
++                kf.data = *((const half8_t*) (s_k + (b * 16 + lr) * QA_SK_STRIDE + d * 16 + k0));
++                rdna_wmma::mma_sync(c, qf[d], kf);
++            }
++            #pragma unroll
++            for (int i = 0; i < 8; ++i) sc[b][i] = c[i] * score_scale;
++            if (tail)
++            {
++                #pragma unroll
++                for (int i = 0; i < 8; ++i)
++                {
++                    const int n = n0 + b * 16 + k0 + i;
++                    const bool ok = n < n_end && (n < q_abs || ((visible >> (n - q_abs)) & 1u));
++                    if (!ok) sc[b][i] = -INFINITY;
++                }
++            }
++            #pragma unroll
++            for (int i = 0; i < 8; ++i) m_new = fmaxf(m_new, sc[b][i]);
++        }
++        m_new = fmaxf(m_new, qa_swap16(m_new));
++
++        // Softmax over the step, relative to the running maximum
++        if (m_new != m)
++        {
++            const float alpha = m == -INFINITY ? 0.0f : exp2f(m - m_new);
++            l *= alpha;
++            #pragma unroll
++            for (int d = 0; d < QA_HD / 16; ++d)
++                #pragma unroll
++                for (int i = 0; i < 8; ++i) acc[d][i] *= alpha;
++            m = m_new;
++        }
++        const float m_ref = m == -INFINITY ? 0.0f : m;
++        WmmaFragA pf[NB];
++        float p_sum = 0.0f, p_max = 0.0f;
++        #pragma unroll
++        for (int b = 0; b < NB; ++b)
++            #pragma unroll
++            for (int i = 0; i < 8; ++i)
++            {
++                const float p = exp2f(sc[b][i] - m_ref);
++                p_sum += p;
++                p_max = fmaxf(p_max, p);
++                pf[b].data[i] = (_Float16) p;
++            }
++        l += p_sum;
++
++        // Values, unless every weight of the wave rounds to zero in fp16
++        if (__builtin_amdgcn_ballot_w32(p_max > 0x1p-25f) != 0)
++        {
++            #pragma unroll
++            for (int b = 0; b < NB; ++b)
++                #pragma unroll
++                for (int d = 0; d < QA_HD / 16; ++d)
++                {
++                    WmmaFragB vf;
++                    vf.data = *((const half8_t*) (s_v + (d * 16 + lr) * SV_STRIDE + b * 16 + k0));
++                    rdna_wmma::mma_sync(acc[d], pf[b], vf);
++                }
++        }
++        qa_barrier();
++    }
++
++    #pragma unroll
++    for (int d = 0; d < QA_HD / 16; ++d)
++    {
++        // Two 16-byte-aligned float4 stores (partial_o is guaranteed 16-byte aligned, not necessarily 32-byte)
++        float* dst = po + d * 16 + k0;
++        *((float4*) dst) = make_float4(acc[d].data[0], acc[d].data[1], acc[d].data[2], acc[d].data[3]);
++        *((float4*) (dst + 4)) = make_float4(acc[d].data[4], acc[d].data[5], acc[d].data[6], acc[d].data[7]);
++    }
++    l += qa_swap16(l);
++    if (lane < 16)
++    {
++        pml[0] = valid_row ? m : -INFINITY;
++        pml[1] = valid_row ? l : 0.0f;
++    }
++#endif
++}
++
++#define __(b) \
++    { \
++        (void*) q_attn_split_kernel<b, 1>,  (void*) q_attn_split_kernel<b, 2>,  (void*) q_attn_split_kernel<b, 3>, \
++        (void*) q_attn_split_kernel<b, 4>,  (void*) q_attn_split_kernel<b, 5>,  (void*) q_attn_split_kernel<b, 6>, \
++        (void*) q_attn_split_kernel<b, 7>,  (void*) q_attn_split_kernel<b, 8>,  (void*) q_attn_split_kernel<b, 9>, \
++        (void*) q_attn_split_kernel<b, 10>, (void*) q_attn_split_kernel<b, 11>, (void*) q_attn_split_kernel<b, 12>, \
++        (void*) q_attn_split_kernel<b, 13>, (void*) q_attn_split_kernel<b, 14>, (void*) q_attn_split_kernel<b, 15>, \
++        (void*) q_attn_split_kernel<b, 16> \
++    }
++static void* const q_attn_split_kernels[2][QA_MAX_WAVES] = { __(4), __(8) };   // [bits == 8][waves - 1]
++#undef __
+diff --git a/exllamav3/exllamav3_ext/rocm/q_attn_rdna.cu b/exllamav3/exllamav3_ext/rocm/q_attn_rdna.cu
+new file mode 100644
+index 00000000..949e54e8
+--- /dev/null
++++ b/exllamav3/exllamav3_ext/rocm/q_attn_rdna.cu
+@@ -0,0 +1,264 @@
++#include <ATen/ATen.h>
++#include <c10/cuda/CUDAGuard.h>
++#include <ATen/cuda/CUDAContext.h>
++#include <hip/hip_runtime.h>
++#include <cstring>
++#include <mutex>
++
++#include "../util.h"
++#include "../util.cuh"
++#include "q_attn_kernels_rdna.cuh"
++#include "q_attn_rdna.cuh"
++
++namespace
++{
++
++constexpr float LOG2E_F = 1.44269504088896340736f;
++
++bool probe_gfx12_q_attn_device(int device_idx)
++{
++#if defined(USE_ROCM) && !defined(EXL3_WMMA_EMULATED)
++    int count = 0;
++    if (hipGetDeviceCount(&count) != hipSuccess || device_idx < 0 || device_idx >= count)
++        return false;
++    hipDeviceProp_t prop{};
++    if (hipGetDeviceProperties(&prop, device_idx) != hipSuccess)
++        return false;
++    if (prop.warpSize != 32)
++        return false;
++    if (std::strncmp(prop.gcnArchName, "gfx12", 5) != 0)
++        return false;
++
++    // Verify the compiled code object actually contains non-empty device code for this gfx12
++    // device (e.g., rejects a gfx11-only build or stubbed #if RDNA_WMMA_GFX12 kernel).
++    const at::cuda::CUDAGuard guard(device_idx);
++    hipFuncAttributes attr{};
++    if (hipFuncGetAttributes(&attr, q_attn_split_kernels[0][0]) != hipSuccess)
++    {
++        (void) hipGetLastError();
++        return false;
++    }
++    if (attr.numRegs <= 0)
++        return false;
++    return true;
++#else
++    (void) device_idx;
++    return false;
++#endif
++}
++
++} // namespace
++
++bool hip_q_attn_supported_device(int device_idx)
++{
++    static constexpr int MAX_DEVS = 32;
++    static int8_t cache[MAX_DEVS] = {};   // 0 = unknown, 1 = unsupported, 2 = supported
++    static std::mutex mu;
++
++    if (device_idx < 0)
++        return false;
++    if (device_idx < MAX_DEVS)
++    {
++        int8_t v = __atomic_load_n(&cache[device_idx], __ATOMIC_ACQUIRE);
++        if (v != 0) return v == 2;
++    }
++    std::lock_guard<std::mutex> lock(mu);
++    if (device_idx < MAX_DEVS && cache[device_idx] != 0)
++        return cache[device_idx] == 2;
++    bool ok = probe_gfx12_q_attn_device(device_idx);
++    if (device_idx < MAX_DEVS)
++        __atomic_store_n(&cache[device_idx], ok ? 2 : 1, __ATOMIC_RELEASE);
++    return ok;
++}
++
++void q_attn_split_gr
++(
++    const at::Tensor& q,
++    const at::Tensor& k_cache,
++    const at::Tensor& v_cache,
++    const at::Tensor& k_scales,
++    const at::Tensor& v_scales,
++    const at::Tensor& block_table,
++    const at::Tensor& cache_seqlens,
++    const c10::optional<at::Tensor>& tree_mask,
++    at::Tensor& partial_o,
++    at::Tensor& partial_ml,
++    int bits,
++    int split_len,
++    int num_splits,
++    int splits_cap,
++    int block_rows,
++    int n_kv_heads,
++    bool causal,
++    float sm_scale,
++    Graph* graph
++)
++{
++    TORCH_CHECK(q.is_cuda(), "q_attn_split_hip: q must be a GPU tensor");
++    const int dev_idx = q.get_device();
++    TORCH_CHECK(hip_q_attn_supported_device(dev_idx),
++                "q_attn_split_hip: requires ROCm gfx12 wave32 build and device");
++
++    const at::cuda::CUDAGuard device_guard(q.device());
++    hipStream_t stream = graph ? (hipStream_t) graph->capture_stream
++                               : (hipStream_t) at::cuda::getCurrentCUDAStream().stream();
++
++    // Validate dtypes, ranks, contiguity, and device consistency
++    TORCH_CHECK(q.dim() == 4 && q.dtype() == at::kHalf && q.is_contiguous(),
++                "q_attn_split_hip: q must be contiguous fp16 (bsz, q_len, n_q_heads, 128)");
++    TORCH_CHECK(k_cache.dim() == 3 && v_cache.dim() == 3 &&
++                k_cache.dtype() == at::kInt && v_cache.dtype() == at::kInt &&
++                k_cache.is_contiguous() && v_cache.is_contiguous(),
++                "q_attn_split_hip: k_cache and v_cache must be contiguous int32 (pages, page_size, row_words)");
++    TORCH_CHECK(k_scales.dim() == 3 && v_scales.dim() == 3 &&
++                k_scales.dtype() == at::kHalf && v_scales.dtype() == at::kHalf &&
++                k_scales.is_contiguous() && v_scales.is_contiguous(),
++                "q_attn_split_hip: k_scales and v_scales must be contiguous fp16 (pages, page_size, row_groups)");
++    TORCH_CHECK(block_table.dim() == 2 && block_table.dtype() == at::kInt && block_table.is_contiguous(),
++                "q_attn_split_hip: block_table must be contiguous int32 (bsz, num_pages)");
++    TORCH_CHECK(cache_seqlens.dim() == 1 && cache_seqlens.dtype() == at::kInt && cache_seqlens.is_contiguous(),
++                "q_attn_split_hip: cache_seqlens must be contiguous int32 (bsz,)");
++    TORCH_CHECK(partial_o.dtype() == at::kFloat && partial_o.is_contiguous() &&
++                partial_ml.dtype() == at::kFloat && partial_ml.is_contiguous(),
++                "q_attn_split_hip: partial_o and partial_ml must be contiguous fp32");
++
++    auto same_dev = [&](const at::Tensor& t) { return t.is_cuda() && t.get_device() == dev_idx; };
++    TORCH_CHECK(same_dev(k_cache) && same_dev(v_cache) && same_dev(k_scales) && same_dev(v_scales) &&
++                same_dev(block_table) && same_dev(cache_seqlens) && same_dev(partial_o) && same_dev(partial_ml),
++                "q_attn_split_hip: all tensors must be on the same GPU device");
++
++    int bsz = (int) q.size(0);
++    int q_len = (int) q.size(1);
++    int n_q_heads = (int) q.size(2);
++    int head_dim = (int) q.size(3);
++    int num_total_pages = (int) k_cache.size(0);
++    int page_size = (int) k_cache.size(1);
++    int num_pages = (int) block_table.size(1);
++
++    TORCH_CHECK(bsz >= 1, "q_attn_split_hip: bsz must be >= 1");
++    TORCH_CHECK(num_total_pages >= 1 && num_pages >= 1,
++                "q_attn_split_hip: k_cache and block_table must be non-empty");
++    TORCH_CHECK(head_dim == QA_HD, "q_attn_split_hip: head_dim must be 128");
++    TORCH_CHECK(bits == 4 || bits == 8, "q_attn_split_hip: bits must be 4 or 8");
++    TORCH_CHECK(q_len >= 1 && q_len <= 16, "q_attn_split_hip: q_len must be in 1..16");
++    TORCH_CHECK(page_size > 0 && (page_size % QA_BLOCK_N) == 0,
++                "q_attn_split_hip: page_size must be a positive multiple of 64");
++    TORCH_CHECK(n_kv_heads >= 1 && (n_q_heads % n_kv_heads) == 0,
++                "q_attn_split_hip: n_q_heads must be divisible by n_kv_heads");
++
++    const int group_size = n_q_heads / n_kv_heads;
++    TORCH_CHECK(group_size <= 16, "q_attn_split_hip: group_size must be <= 16");
++    const int rows = q_len * group_size;
++    const int waves = (rows + 15) / 16;
++    TORCH_CHECK(waves >= 1 && waves <= QA_MAX_WAVES, "q_attn_split_hip: waves out of range 1..16");
++
++    TORCH_CHECK(k_cache.sizes() == v_cache.sizes(), "q_attn_split_hip: k_cache and v_cache shapes must match");
++    TORCH_CHECK(k_scales.sizes() == v_scales.sizes(), "q_attn_split_hip: k_scales and v_scales shapes must match");
++    TORCH_CHECK(k_scales.size(0) == k_cache.size(0) && k_scales.size(1) == k_cache.size(1),
++                "q_attn_split_hip: cache and scale page dimensions must match");
++    const int expected_row_words = n_kv_heads * (QA_HD * bits / 32);
++    const int expected_row_groups = n_kv_heads * (QA_HD / 32);
++    TORCH_CHECK(k_cache.size(2) == expected_row_words,
++                "q_attn_split_hip: k_cache last dim mismatch (expected ", expected_row_words, ")");
++    TORCH_CHECK(k_scales.size(2) == expected_row_groups,
++                "q_attn_split_hip: k_scales last dim mismatch (expected ", expected_row_groups, ")");
++    TORCH_CHECK(block_table.size(0) == bsz && cache_seqlens.size(0) == bsz,
++                "q_attn_split_hip: batch size mismatch in block_table/cache_seqlens");
++
++    TORCH_CHECK(split_len > 0 && (split_len % QA_BLOCK_N) == 0,
++                "q_attn_split_hip: split_len must be a positive multiple of 64");
++    TORCH_CHECK(num_splits >= 1 && num_splits <= splits_cap && splits_cap <= 128,
++                "q_attn_split_hip: invalid num_splits/splits_cap");
++    TORCH_CHECK(block_rows >= waves * 16 && (block_rows & (block_rows - 1)) == 0,
++                "q_attn_split_hip: block_rows must be a power of 2 >= waves * 16");
++
++    const int programs = bsz * n_kv_heads;
++    const int64_t need_o = (int64_t) programs * splits_cap * block_rows * QA_HD;
++    const int64_t need_ml = (int64_t) programs * splits_cap * block_rows * 2;
++    TORCH_CHECK(partial_o.numel() >= need_o, "q_attn_split_hip: partial_o buffer too small");
++    TORCH_CHECK(partial_ml.numel() >= need_ml, "q_attn_split_hip: partial_ml buffer too small");
++
++    const int* tree_ptr = nullptr;
++    if (tree_mask.has_value())
++    {
++        const at::Tensor& tm = tree_mask.value();
++        TORCH_CHECK(same_dev(tm) && tm.dim() == 2 && tm.dtype() == at::kInt && tm.is_contiguous() &&
++                    tm.size(0) == bsz && tm.size(1) == q_len,
++                    "q_attn_split_hip: tree_mask must be contiguous int32 (bsz, q_len) on the same GPU");
++        tree_ptr = (const int*) tm.data_ptr();
++    }
++
++    const half* q_ptr = (const half*) q.data_ptr();
++    const uint32_t* kc_ptr = (const uint32_t*) k_cache.data_ptr();
++    const uint32_t* vc_ptr = (const uint32_t*) v_cache.data_ptr();
++    const half* ks_ptr = (const half*) k_scales.data_ptr();
++    const half* vs_ptr = (const half*) v_scales.data_ptr();
++    const int* bt_ptr = (const int*) block_table.data_ptr();
++    const int* sl_ptr = (const int*) cache_seqlens.data_ptr();
++    float* po_ptr = (float*) partial_o.data_ptr();
++    float* pml_ptr = (float*) partial_ml.data_ptr();
++    const int cache_align = (bits == 8) ? 16 : 8;
++    TORCH_CHECK((((uintptr_t) q_ptr) & 15) == 0 && (((uintptr_t) po_ptr) & 15) == 0 &&
++                (((uintptr_t) kc_ptr) % cache_align) == 0 && (((uintptr_t) vc_ptr) % cache_align) == 0 &&
++                (((uintptr_t) pml_ptr) & 3) == 0,
++                "q_attn_split_hip: tensor pointers do not meet vector alignment requirements");
++    int causal_i = causal ? 1 : 0;
++    float score_scale = sm_scale * LOG2E_F;
++
++    void* fn = q_attn_split_kernels[bits == 8 ? 1 : 0][waves - 1];
++    void* args[] = {
++        &q_ptr, &kc_ptr, &vc_ptr, &ks_ptr, &vs_ptr,
++        &bt_ptr, &sl_ptr, &tree_ptr,
++        &po_ptr, &pml_ptr,
++        &split_len, &num_pages, &num_total_pages, &num_splits, &page_size,
++        &q_len, &n_q_heads, &n_kv_heads, &block_rows,
++        &causal_i, &score_scale,
++    };
++
++    hipError_t err = hipLaunchKernel(fn, dim3(programs, splits_cap, 1), dim3(waves * 32, 1, 1), args, 0, stream);
++    TORCH_CHECK(err == hipSuccess, "q_attn_split_hip: hipLaunchKernel failed: ", hipGetErrorString(err));
++
++    if (graph)
++    {
++        // Arg indices matching q_attn_split_kernel signature above:
++        // 5: block_table, 6: cache_seqlens, 7: tree, 10: split_len, 11: num_pages, 13: num_splits
++        graph->record_param(fn, GP_attn_block_table, 5);
++        graph->record_param(fn, GP_attn_seqlens, 6);
++        graph->record_param(fn, GP_attn_split_len, 10, 4);
++        graph->record_param(fn, GP_attn_num_pages, 11, 4);
++        graph->record_param(fn, GP_attn_num_splits, 13, 4);
++        if (tree_mask.has_value())
++            graph->record_param(fn, GP_attn_tree_mask, 7);
++        graph->record_param(fn, GP_end, 0);
++    }
++}
++
++void q_attn_split_hip
++(
++    const at::Tensor& q,
++    const at::Tensor& k_cache,
++    const at::Tensor& v_cache,
++    const at::Tensor& k_scales,
++    const at::Tensor& v_scales,
++    const at::Tensor& block_table,
++    const at::Tensor& cache_seqlens,
++    const c10::optional<at::Tensor>& tree_mask,
++    at::Tensor& partial_o,
++    at::Tensor& partial_ml,
++    int64_t bits,
++    int64_t split_len,
++    int64_t num_splits,
++    int64_t block_rows,
++    int64_t n_kv_heads,
++    bool causal,
++    double sm_scale
++)
++{
++    q_attn_split_gr(
++        q, k_cache, v_cache, k_scales, v_scales,
++        block_table, cache_seqlens, tree_mask,
++        partial_o, partial_ml,
++        (int) bits, (int) split_len, (int) num_splits, (int) num_splits,
++        (int) block_rows, (int) n_kv_heads, causal, (float) sm_scale, nullptr
++    );
++}
+diff --git a/exllamav3/exllamav3_ext/rocm/q_attn_rdna.cuh b/exllamav3/exllamav3_ext/rocm/q_attn_rdna.cuh
+new file mode 100644
+index 00000000..f087f7fd
+--- /dev/null
++++ b/exllamav3/exllamav3_ext/rocm/q_attn_rdna.cuh
+@@ -0,0 +1,74 @@
++#pragma once
++
++#include <ATen/Tensor.h>
++#include <c10/util/Optional.h>
++#include "../graph.cuh"
++
++// Native HIP gfx12 (RDNA4) WMMA split-decode attention over packed Q4 / Q8 paged K/V caches.
++// Always safe to include on both CUDA and ROCm builds; CUDA builds stub out to unsupported.
++
++#if defined(USE_ROCM)
++
++bool hip_q_attn_supported_device(int device_idx);
++
++void q_attn_split_gr
++(
++    const at::Tensor& q,
++    const at::Tensor& k_cache,
++    const at::Tensor& v_cache,
++    const at::Tensor& k_scales,
++    const at::Tensor& v_scales,
++    const at::Tensor& block_table,
++    const at::Tensor& cache_seqlens,
++    const c10::optional<at::Tensor>& tree_mask,
++    at::Tensor& partial_o,
++    at::Tensor& partial_ml,
++    int bits,
++    int split_len,
++    int num_splits,
++    int splits_cap,
++    int block_rows,
++    int n_kv_heads,
++    bool causal,
++    float sm_scale,
++    Graph* graph
++);
++
++void q_attn_split_hip
++(
++    const at::Tensor& q,
++    const at::Tensor& k_cache,
++    const at::Tensor& v_cache,
++    const at::Tensor& k_scales,
++    const at::Tensor& v_scales,
++    const at::Tensor& block_table,
++    const at::Tensor& cache_seqlens,
++    const c10::optional<at::Tensor>& tree_mask,
++    at::Tensor& partial_o,
++    at::Tensor& partial_ml,
++    int64_t bits,
++    int64_t split_len,
++    int64_t num_splits,
++    int64_t block_rows,
++    int64_t n_kv_heads,
++    bool causal,
++    double sm_scale
++);
++
++#else
++
++inline bool hip_q_attn_supported_device(int) { return false; }
++
++inline void q_attn_split_gr
++(
++    const at::Tensor&, const at::Tensor&, const at::Tensor&,
++    const at::Tensor&, const at::Tensor&, const at::Tensor&,
++    const at::Tensor&, const c10::optional<at::Tensor>&,
++    at::Tensor&, at::Tensor&,
++    int, int, int, int, int, int, bool, float, Graph*
++)
++{
++    TORCH_CHECK(false, "q_attn_split_gr: only available on ROCm gfx12 builds");
++}
++
++#endif
+diff --git a/exllamav3/modules/attention_fn/bc_attn.py b/exllamav3/modules/attention_fn/bc_attn.py
+index b95db64d..9292e4c9 100644
+--- a/exllamav3/modules/attention_fn/bc_attn.py
++++ b/exllamav3/modules/attention_fn/bc_attn.py
+@@ -505,11 +505,34 @@ class BCAttn:
+         for b, q, r in sorted(slots, key = lambda s: -s[0] * s[1]):
+             self._configure(b, q, True, r)
+ 
++    def _use_hip_q_attn(self, bsz: int, q_len: int) -> bool:
++        """Whether this BCAttn instance's dense slots should use the native HIP gfx12 Q4/Q8 split kernel.
++        Evaluated at slot configure time and frozen per slot in C++ (Slot::used_hip)."""
++        if not self.quant or self.hot is not None or self.per_query or self.qsa:
++            return False
++        from .triton_paged import hip_q_attn_eligible, _normalize_window
++        window_left, window_right = _normalize_window(self.window_size)
++        return hip_q_attn_eligible(
++            self.device, q_len, self.num_q_heads, self.num_kv_heads,
++            self.head_dim, PAGE_SIZE, self.k_bits, self.v_bits,
++            window_left = window_left, window_right = window_right,
++            softcap = self.softcap or 0.0, per_query = self.per_query,
++            compand_a = 0.0,   # build_bc_attn already enforces layer.compand_a == 0.0
++        )
++
+     def _dense_geometry(self, bsz: int, q_len: int):
+         import triton
+-        from .triton_paged import decode_row_layout, decode_wide_config, decode_launch_overrides, decode_split_target
++        from .triton_paged import (
++            decode_row_layout, decode_wide_config, decode_launch_overrides, decode_split_target,
++            hip_q_attn_geometry,
++        )
+         hd_pad = triton.next_power_of_2(self.head_dim)
+         kvh = self.num_kv_heads
++        if self._use_hip_q_attn(bsz, q_len):
++            block_n, block_rows, programs, splits_cap = hip_q_attn_geometry(
++                self.device, bsz, q_len, self.num_q_heads, kvh
++            )
++            return hd_pad, block_n, 4, 1, block_rows, programs, splits_cap, False, False
+         wide = decode_wide_config(
+             self.device, q_len, self.num_q_heads // kvh, hd_pad,
+             self.k_bits, self.v_bits, self.softcap or 0.0,
+@@ -575,65 +598,78 @@ class BCAttn:
+         hd_pad, block_n, split_warps, split_stages, block_rows, programs, splits_cap, fp16_qk, fp16_pv = \
+             self._dense_geometry(bsz, q_len)
+         window_left, window_right = _normalize_window(self.window_size)
++        use_hip = self._use_hip_q_attn(bsz, q_len)
++        has_tree_mask = (regime == 3)
+ 
+-        cache_t = "*i32" if self.quant else "*fp16"
+-        # These pointers are whole allocations (cache tensors, graph statics, bucketed partials, the
+-        # generator's block table), so the 16-byte divisibility the JIT would infer holds
+-        cache_t += ":16"
+-        sig = {
+-            "q": "*fp16:16", "k_cache": cache_t, "v_cache": cache_t,
+-            "block_table": "*i32:16", "cache_seqlens": "*i32", "out": "*fp16:16",
+-            "partial_o": "*fp32:16", "partial_ml": "*fp32:16",
+-            "k_scales": "*fp16:16", "v_scales": "*fp16:16", "h32": "*fp16:16",
+-            "split_len": "i32", "num_pages_per_seq": "i32", "num_splits": "i32",
+-            "sinks": "*fp32",
+-        } | {n: "constexpr" for n in (
+-            "QCK", "QCV", "q_len", "kv_append_len", "n_q_heads", "n_kv_heads",
+-            "page_size", "head_dim", "HD_PAD", "scale", "CAUSAL", "WINDOW_LEFT", "WINDOW_RIGHT",
+-            "SOFTCAP", "FINAL", "HAS_SINKS", "BLOCK_ROWS", "BLOCK_N")}
+-        consts = dict(
+-            QCK = self.k_bits, QCV = self.v_bits,
+-            q_len = q_len, kv_append_len = q_len, n_q_heads = qh, n_kv_heads = kvh,
+-            page_size = PAGE_SIZE if self.hot is None else self.hot.block,
+-            head_dim = hd, HD_PAD = hd_pad, scale = float(self.sm_scale),
+-            CAUSAL = bool(causal), WINDOW_LEFT = window_left, WINDOW_RIGHT = window_right,
+-            SOFTCAP = float(self.softcap or 0.0), FINAL = False, HAS_SINKS = False,
+-            BLOCK_ROWS = block_rows, BLOCK_N = block_n,
+-        )
+-        split_kernel = decode_split_kernel_for(self.k_bits if self.quant else 0, self.v_bits if self.quant else 0, hd, hd_pad)
+-        combine_kernel = _paged_attn_decode_combine_kernel
+-        if self.per_query:
+-            # Per-query forms: factored relative states + flipped fp16 bank, sinks per (row, head) in the combine
+-            rb = self.module.rel_bias
+-            d_rel = rb.d_rel
+-            d_rel_pad = max(16, triton.next_power_of_2(d_rel))
+-            if q_len > 1 and not _HAS_GATHER:
+-                raise BCKernelTooLarge("BC_Attention: factored rel_bias with q_len > 1 requires tl.gather")
+-            t_w = triton.next_power_of_2(block_n + max(q_len - 1, 0)) if q_len > 1 else 16
+-            if q_len > 1 and not ROCM:
+-                split_warps, split_stages = 8, 1
+-            split_kernel, combine_kernel = _paged_attn_decode_split_kernel_pq, _paged_attn_decode_combine_kernel_pq
+-            sig = sig | {
+-                "rel": "*fp16:16", "rel_bank": "*fp16:16",
+-                "SINK_ROWS": "constexpr", "REL_EXTENT": "constexpr",
+-                "D_REL": "constexpr", "D_REL_PAD": "constexpr", "T_W": "constexpr",
++        if use_hip:
++            k_split = None
++        else:
++            cache_t = "*i32" if self.quant else "*fp16"
++            # These pointers are whole allocations (cache tensors, graph statics, bucketed partials, the
++            # generator's block table), so the 16-byte divisibility the JIT would infer holds
++            cache_t += ":16"
++            sig = {
++                "q": "*fp16:16", "k_cache": cache_t, "v_cache": cache_t,
++                "block_table": "*i32:16", "cache_seqlens": "*i32", "out": "*fp16:16",
++                "partial_o": "*fp32:16", "partial_ml": "*fp32:16",
++                "k_scales": "*fp16:16", "v_scales": "*fp16:16", "h32": "*fp16:16",
++                "split_len": "i32", "num_pages_per_seq": "i32", "num_splits": "i32",
++                "sinks": "*fp32",
+             }
+-            consts = consts | dict(
+-                SINK_ROWS = True, REL_EXTENT = rb.extent,
+-                D_REL = d_rel, D_REL_PAD = d_rel_pad, T_W = t_w,
++            if has_tree_mask:
++                sig = sig | {"tree_mask": "*i32"}
++            sig = sig | {n: "constexpr" for n in (
++                "QCK", "QCV", "q_len", "kv_append_len", "n_q_heads", "n_kv_heads",
++                "page_size", "head_dim", "HD_PAD", "scale", "CAUSAL", "WINDOW_LEFT", "WINDOW_RIGHT",
++                "SOFTCAP", "FINAL", "HAS_SINKS", "BLOCK_ROWS", "BLOCK_N")}
++            consts = dict(
++                QCK = self.k_bits, QCV = self.v_bits,
++                q_len = q_len, kv_append_len = q_len, n_q_heads = qh, n_kv_heads = kvh,
++                page_size = PAGE_SIZE if self.hot is None else self.hot.block,
++                head_dim = hd, HD_PAD = hd_pad, scale = float(self.sm_scale),
++                CAUSAL = bool(causal), WINDOW_LEFT = window_left, WINDOW_RIGHT = window_right,
++                SOFTCAP = float(self.softcap or 0.0), FINAL = False, HAS_SINKS = False,
++                BLOCK_ROWS = block_rows, BLOCK_N = block_n,
+             )
+-        else:
+-            sig = sig | {"FP16_QK": "constexpr", "FP16_PV": "constexpr"}
+-            consts = consts | dict(FP16_QK = fp16_qk, FP16_PV = fp16_pv)
+-        try:
+-            k_split = _compile_kernel(dev, split_kernel, sig, consts, split_warps, split_stages,
+-                                      pointer_range_32 = self._pointer_range_32())
+-        except BCKernelTooLarge:
+-            # Same fallback as the eager launch: a multi-stage pick that overflows at this row tile retries single-stage
+-            if split_stages <= 1:
+-                raise
+-            k_split = _compile_kernel(dev, split_kernel, sig, consts, split_warps, 1,
+-                                      pointer_range_32 = self._pointer_range_32())
++            split_kernel = decode_split_kernel_for(
++                self.k_bits if self.quant else 0, self.v_bits if self.quant else 0, hd, hd_pad, has_tree_mask
++            )
++            combine_kernel = _paged_attn_decode_combine_kernel
++            if self.per_query:
++                assert not has_tree_mask, "BC_Attention: tree_mask not supported with per_query"
++                # Per-query forms: factored relative states + flipped fp16 bank, sinks per (row, head) in the combine
++                rb = self.module.rel_bias
++                d_rel = rb.d_rel
++                d_rel_pad = max(16, triton.next_power_of_2(d_rel))
++                if q_len > 1 and not _HAS_GATHER:
++                    raise BCKernelTooLarge("BC_Attention: factored rel_bias with q_len > 1 requires tl.gather")
++                t_w = triton.next_power_of_2(block_n + max(q_len - 1, 0)) if q_len > 1 else 16
++                if q_len > 1 and not ROCM:
++                    split_warps, split_stages = 8, 1
++                split_kernel, combine_kernel = _paged_attn_decode_split_kernel_pq, _paged_attn_decode_combine_kernel_pq
++                sig = sig | {
++                    "rel": "*fp16:16", "rel_bank": "*fp16:16",
++                    "SINK_ROWS": "constexpr", "REL_EXTENT": "constexpr",
++                    "D_REL": "constexpr", "D_REL_PAD": "constexpr", "T_W": "constexpr",
++                }
++                consts = consts | dict(
++                    SINK_ROWS = True, REL_EXTENT = rb.extent,
++                    D_REL = d_rel, D_REL_PAD = d_rel_pad, T_W = t_w,
++                )
++            else:
++                sig = sig | {"FP16_QK": "constexpr", "FP16_PV": "constexpr"}
++                consts = consts | dict(FP16_QK = fp16_qk, FP16_PV = fp16_pv)
++            try:
++                k_split = _compile_kernel(dev, split_kernel, sig, consts, split_warps, split_stages,
++                                          pointer_range_32 = self._pointer_range_32())
++            except BCKernelTooLarge:
++                # Same fallback as the eager launch: a multi-stage pick that overflows at this row tile retries single-stage
++                if split_stages <= 1:
++                    raise
++                k_split = _compile_kernel(dev, split_kernel, sig, consts, split_warps, 1,
++                                          pointer_range_32 = self._pointer_range_32())
++        if use_hip:
++            combine_kernel = _paged_attn_decode_combine_kernel
+ 
+         sig_c = {
+             "partial_o": "*fp32:16", "partial_ml": "*fp32:16", "out": "*fp16:16", "h32": "*fp16:16",
+@@ -726,6 +762,11 @@ class BCAttn:
+             k_split, k_combine, k_update,
+             block_n, splits_cap, programs,
+             xp, yp,
++            use_hip = use_hip,
++            hip_bits = self.k_bits if use_hip else 0,
++            hip_block_rows = block_rows if use_hip else 0,
++            hip_causal = bool(causal),
++            hip_sm_scale = float(self.sm_scale),
+         )
+ 
+         if self.qsa:
+@@ -1036,6 +1077,7 @@ class BCAttn:
+         conv_mode: int = 0,
+         clip_positions: torch.Tensor | None = None,
+         use_lora: bool = True,
++        tree_mask: torch.Tensor | None = None,
+     ) -> torch.Tensor | None:
+         bsz, q_len, _ = x.shape
+ 
+@@ -1047,7 +1089,7 @@ class BCAttn:
+             assert host_seqlens is not None, "BC_Attention: QSA step requires host seqlens"
+             t_total = int(host_seqlens.max().item()) + q_len
+             if t_total > self.qsa_threshold:
+-                if not causal or position_ids is not None:
++                if not causal or position_ids is not None or tree_mask is not None:
+                     return None
+                 regime = 1
+                 if bsz == 1:
+@@ -1055,8 +1097,14 @@ class BCAttn:
+                     # 0; the single-job scoring/expansion bounds consume the scalar
+                     position = int(host_seqlens[0].item())
+         if self.kv_conv:
++            if tree_mask is not None:
++                return None
+             # The conv mode picks the convolution kernel, so each mode has its own slots
+             regime = conv_mode
++        elif tree_mask is not None:
++            if self.per_query or not causal or regime != 0:
++                return None
++            regime = 3
+         elif not causal and regime == 0:
+             # Dedicated non-causal dense slot so bidirectional drafting (SoloSpec) and causal
+             # verification at the same (bsz, q_len) keep separate captured graphs without thrashing
+@@ -1085,7 +1133,7 @@ class BCAttn:
+         y = torch.empty((bsz, q_len, self.hidden_size), dtype = self.o_dtype, device = x.device)
+         self.bc.run(bsz, q_len, x, y, cache_seqlens, block_table, position, positions,
+                     position_ids, inv_freq, regime, t_total, xk, xv, conv_state, conv_slots, clip_positions,
+-                    use_lora = use_lora)
++                    use_lora = use_lora, tree_mask = tree_mask)
+         return y
+ 
+ 
+diff --git a/exllamav3/modules/attention_fn/common.py b/exllamav3/modules/attention_fn/common.py
+index 357bdc66..a20253d7 100644
+--- a/exllamav3/modules/attention_fn/common.py
++++ b/exllamav3/modules/attention_fn/common.py
+@@ -34,6 +34,8 @@ class AttnArgs(NamedTuple):
+     rel_bias: torch.Tensor | None = None    # (bsz, q_len, q_heads, extent) bias on the logit of the key
+                                             # `distance` positions back, distance < extent (Inkling2). With it,
+                                             # sinks may be per query: (bsz, q_len, q_heads)
++    tree_mask: torch.Tensor | None = None   # (bsz, q_len) int32 ancestor bitmask (bits 0..15) + depth<<16
++    allow_hip_q_attn: bool = True           # allow native HIP gfx12 Q4/Q8 split kernel on eager dense decode
+ 
+     def per_query(self) -> bool:
+         """Logit terms that vary per query row; only the functions in dispatch._fns_per_query take them"""
+diff --git a/exllamav3/modules/attention_fn/dispatch.py b/exllamav3/modules/attention_fn/dispatch.py
+index 8d42d294..61bed252 100644
+--- a/exllamav3/modules/attention_fn/dispatch.py
++++ b/exllamav3/modules/attention_fn/dispatch.py
+@@ -47,6 +47,15 @@ _fns_per_query_qc: list[AttnFn] = [
+     fn_triton_paged_attn_prefill_qc,
+ ]
+ 
++# Calls carrying a speculative tree ancestor mask only ever dispatch to tree-mask-aware decode kernels;
++# never fall back silently to ordinary causal attention across sibling tree nodes.
++_fns_tree_mask: list[AttnFn] = [
++    fn_triton_paged_attn_decode,
++]
++_fns_tree_mask_qc: list[AttnFn] = [
++    fn_triton_paged_attn_decode_qc,
++]
++
+ # Quantized caches feed the attention kernels directly (online dequant or prefill staging by
+ # EXL3_QC_STAGING level, see triton_paged); level 2 restores the dequantize-then-attend path
+ # with full-size fp16 temporaries for A/B testing
+@@ -114,6 +123,8 @@ def attn_dispatch(
+     max_kv_len: int | None = None,
+     staging_pages: int | None = None,
+     rel_bias: torch.Tensor | None = None,
++    tree_mask: torch.Tensor | None = None,
++    allow_hip_q_attn: bool = True,
+ ):
+     """
+     Select and run the first compatible attention implementation for the supplied tensors.
+@@ -125,6 +136,25 @@ def attn_dispatch(
+     bsz, q_len, num_q_heads, dim = q.shape
+     _, kv_len, num_kv_heads, _ = k.shape
+ 
++    if tree_mask is not None:
++        if (
++            cache is None
++            or non_causal_spans
++            or cu_seqlens is not None
++            or q_len > 16
++            or rel_bias is not None
++            or (sinks is not None and sinks.ndim > 1)
++            or not isinstance(tree_mask, torch.Tensor)
++            or tree_mask.dtype != torch.int32
++            or tree_mask.shape != (bsz, q_len)
++            or not tree_mask.is_contiguous()
++            or tree_mask.device != q.device
++        ):
++            raise ValueError(
++                "attn_dispatch: tree_mask requires contiguous int32 (bsz, q_len) on q's device, cached paged "
++                "attention with q_len<=16, no non_causal_spans/cu_seqlens/rel_bias/per-query sinks"
++            )
++
+     # Get cache tensors. Quantized layers pass their packed tensors straight to the attention
+     # kernels when possible: new K/V are quantized into the cache up front and never
+     # materialized as full fp16 cache-sized temporaries
+@@ -173,14 +203,19 @@ def attn_dispatch(
+         sink_key0 = sink_key0,
+         staging_pages = staging_pages,
+         rel_bias = rel_bias,
++        tree_mask = tree_mask,
++        allow_hip_q_attn = allow_hip_q_attn,
+     )
+     # Quant-direct calls select among the qc-aware backends only; a separate hint slot keeps a function that
+     # won a cache-less or fp16-cache call from being retried on quant-direct arguments (it cannot see q_cache
+     # and would accept them as cache-less)
+-    candidates = _fns_qc if q_cache is not None else attn_fns
+-    hint_key = "fn_qc" if q_cache is not None else "fn"
+-    if args.per_query():
++    if args.tree_mask is not None:
++        candidates, hint_key = (_fns_tree_mask_qc, "fn_tree_qc") if q_cache is not None else (_fns_tree_mask, "fn_tree")
++    elif args.per_query():
+         candidates, hint_key = (_fns_per_query_qc, "fn_pq_qc") if q_cache is not None else (_fns_per_query, "fn_pq")
++    else:
++        candidates = _fns_qc if q_cache is not None else attn_fns
++        hint_key = "fn_qc" if q_cache is not None else "fn"
+ 
+     # Retry the backend that matched last time for this caller before scanning the full list.
+     # Candidate functions return None on incompatible arguments, so a stale hint self-corrects
+diff --git a/exllamav3/modules/attention_fn/triton_paged.py b/exllamav3/modules/attention_fn/triton_paged.py
+index fa5a1aab..f7e2ddd0 100644
+--- a/exllamav3/modules/attention_fn/triton_paged.py
++++ b/exllamav3/modules/attention_fn/triton_paged.py
+@@ -1161,6 +1161,8 @@ def _decode_split_body(
+     T_W: tl.constexpr,         # next_pow2(BLOCK_N + q_len - 1) for q_len > 1 gather
+     FP16_QK: tl.constexpr = False,  # per-tile fp16 QK^T accum, immediately upcast to fp32 before softmax
+     FP16_PV: tl.constexpr = False,  # per-tile fp16 P@V accum (quantized V only), accumulated into fp32 acc
++    tree_mask = None,               # (bsz, q_len) int32: bits 0..15 ancestor mask, bits 16..30 node depth
++    HAS_TREE_MASK: tl.constexpr = False,
+ ):
+     """Flash-decoding phase 1: one program per (batch, kv_head, row block, kv split). The rows of a
+     kv head are its (query position, sibling q head) pairs packed densely (decode_row_layout), so a
+@@ -1219,6 +1221,10 @@ def _decode_split_body(
+ 
+     q_abs_0 = total_k_len - q_len
+     q_abs = q_abs_0 + row_q
++    if HAS_TREE_MASK:
++        tree_desc = tl.load(tree_mask + batch * q_len + row_q, mask=valid_row, other=0)
++        tree_vis = tree_desc & 0xffff
++        tree_depth = (tree_desc >> 16) & 0xffff
+     qk_scale_log2e = scale * 1.4426950408889634
+     if FP16_QK:
+         q_tile = (q_tile.to(tl.float32) * qk_scale_log2e).to(tl.float16)
+@@ -1371,12 +1377,25 @@ def _decode_split_body(
+                 scores += bias.to(tl.float32) * 1.4426950408889634
+ 
+         valid = valid_row[:, None] & (offs_n[None, :] < n_end)
+-        if CAUSAL and q_len > 1:
+-            valid = valid & (offs_n[None, :] <= q_abs[:, None])
+-        if WINDOW_LEFT >= 0:
+-            valid = valid & (offs_n[None, :] >= q_abs[:, None] - WINDOW_LEFT)
+-        if WINDOW_RIGHT >= 0 and not CAUSAL:
+-            valid = valid & (offs_n[None, :] <= q_abs[:, None] + WINDOW_RIGHT)
++        if HAS_TREE_MASK:
++            in_block = offs_n[None, :] >= q_abs_0
++            rel_k = tl.where(in_block, offs_n[None, :] - q_abs_0, 0)
++            tree_ok = ((tree_vis[:, None] >> rel_k) & 1) != 0
++            valid = valid & tl.where(in_block, tree_ok, True)
++            if WINDOW_LEFT >= 0:
++                k_desc = tl.load(
++                    tree_mask + batch * q_len + tl.where(offs_n >= q_abs_0, offs_n - q_abs_0, 0),
++                    mask=(offs_n >= q_abs_0) & (offs_n < n_end), other=0,
++                )
++                k_pos = tl.where(in_block, q_abs_0 + ((k_desc[None, :] >> 16) & 0xffff), offs_n[None, :])
++                valid = valid & (k_pos >= (q_abs_0 + tree_depth[:, None]) - WINDOW_LEFT)
++        else:
++            if CAUSAL and q_len > 1:
++                valid = valid & (offs_n[None, :] <= q_abs[:, None])
++            if WINDOW_LEFT >= 0:
++                valid = valid & (offs_n[None, :] >= q_abs[:, None] - WINDOW_LEFT)
++            if WINDOW_RIGHT >= 0 and not CAUSAL:
++                valid = valid & (offs_n[None, :] <= q_abs[:, None] + WINDOW_RIGHT)
+         scores = tl.where(valid, scores, -float("inf"))
+ 
+         m_new = tl.maximum(m, tl.max(scores, axis=1))
+@@ -1462,15 +1481,16 @@ def _q4w_slice(words, s8, j: tl.constexpr):
+ 
+ 
+ @triton.jit
+-def _paged_attn_decode_split_q4w_kernel(
++def _decode_split_q4w_body(
+     q, k_cache, v_cache, block_table, cache_seqlens, out, partial_o, partial_ml, k_scales, v_scales, h32,
+-    split_len, num_pages_per_seq, num_splits, sinks,
++    split_len, num_pages_per_seq, num_splits, sinks, tree_mask,
+     QCK: tl.constexpr, QCV: tl.constexpr, q_len: tl.constexpr, kv_append_len: tl.constexpr,
+     n_q_heads: tl.constexpr, n_kv_heads: tl.constexpr, page_size: tl.constexpr, head_dim: tl.constexpr,
+     HD_PAD: tl.constexpr, scale: tl.constexpr, CAUSAL: tl.constexpr, WINDOW_LEFT: tl.constexpr,
+     WINDOW_RIGHT: tl.constexpr, SOFTCAP: tl.constexpr, FINAL: tl.constexpr, HAS_SINKS: tl.constexpr,
+     BLOCK_ROWS: tl.constexpr, BLOCK_N: tl.constexpr,
+-    FP16_QK: tl.constexpr = False, FP16_PV: tl.constexpr = False,   # unused: the accumulators here are always fp32
++    FP16_QK: tl.constexpr = False, FP16_PV: tl.constexpr = False,
++    HAS_TREE_MASK: tl.constexpr = False,
+ ):
+     pid = tl.program_id(0)
+     split = tl.program_id(1)
+@@ -1511,7 +1531,12 @@ def _paged_attn_decode_split_q4w_kernel(
+     q7 = tl.dot(q_tile, _q4w_sel(HD_PAD, WPH, 7)).to(tl.float16)
+ 
+     total_k_len = tl.load(cache_seqlens + batch) + kv_append_len
+-    q_abs = total_k_len - q_len + row_q
++    q_abs_0 = total_k_len - q_len
++    q_abs = q_abs_0 + row_q
++    if HAS_TREE_MASK:
++        tree_desc = tl.load(tree_mask + batch * q_len + row_q, mask=valid_row, other=0)
++        tree_vis = tree_desc & 0xffff
++        tree_depth = (tree_desc >> 16) & 0xffff
+     if WINDOW_LEFT >= 0:
+         w_lo = tl.maximum(total_k_len - q_len - WINDOW_LEFT, 0)
+         w_lo = (w_lo // BLOCK_N) * BLOCK_N
+@@ -1559,12 +1584,25 @@ def _paged_attn_decode_split_q4w_kernel(
+             scores = scores * qk_scale_log2e
+ 
+         valid = valid_row[:, None] & mask_n[None, :]
+-        if CAUSAL:
+-            valid = valid & (offs_n[None, :] <= q_abs[:, None])
+-        if WINDOW_LEFT >= 0:
+-            valid = valid & (offs_n[None, :] >= q_abs[:, None] - WINDOW_LEFT)
+-        if WINDOW_RIGHT >= 0:
+-            valid = valid & (offs_n[None, :] <= q_abs[:, None] + WINDOW_RIGHT)
++        if HAS_TREE_MASK:
++            in_block = offs_n[None, :] >= q_abs_0
++            rel_k = tl.where(in_block, offs_n[None, :] - q_abs_0, 0)
++            tree_ok = ((tree_vis[:, None] >> rel_k) & 1) != 0
++            valid = valid & tl.where(in_block, tree_ok, True)
++            if WINDOW_LEFT >= 0:
++                k_desc = tl.load(
++                    tree_mask + batch * q_len + tl.where(offs_n >= q_abs_0, offs_n - q_abs_0, 0),
++                    mask=(offs_n >= q_abs_0) & mask_n, other=0,
++                )
++                k_pos = tl.where(in_block, q_abs_0 + ((k_desc[None, :] >> 16) & 0xffff), offs_n[None, :])
++                valid = valid & (k_pos >= (q_abs_0 + tree_depth[:, None]) - WINDOW_LEFT)
++        else:
++            if CAUSAL:
++                valid = valid & (offs_n[None, :] <= q_abs[:, None])
++            if WINDOW_LEFT >= 0:
++                valid = valid & (offs_n[None, :] >= q_abs[:, None] - WINDOW_LEFT)
++            if WINDOW_RIGHT >= 0:
++                valid = valid & (offs_n[None, :] <= q_abs[:, None] + WINDOW_RIGHT)
+         scores = tl.where(valid, scores, -float("inf"))
+ 
+         m_new = tl.maximum(m, tl.max(scores, axis=1))
+@@ -1630,12 +1668,52 @@ def _paged_attn_decode_split_q4w_kernel(
+             tl.store(partial_ml + ml_base + rows * 2 + 1, l)
+ 
+ 
+-def decode_split_kernel_for(qck, qcv, head_dim, hd_pad):
++@triton.jit
++def _paged_attn_decode_split_q4w_kernel(
++    q, k_cache, v_cache, block_table, cache_seqlens, out, partial_o, partial_ml, k_scales, v_scales, h32,
++    split_len, num_pages_per_seq, num_splits, sinks,
++    QCK: tl.constexpr, QCV: tl.constexpr, q_len: tl.constexpr, kv_append_len: tl.constexpr,
++    n_q_heads: tl.constexpr, n_kv_heads: tl.constexpr, page_size: tl.constexpr, head_dim: tl.constexpr,
++    HD_PAD: tl.constexpr, scale: tl.constexpr, CAUSAL: tl.constexpr, WINDOW_LEFT: tl.constexpr,
++    WINDOW_RIGHT: tl.constexpr, SOFTCAP: tl.constexpr, FINAL: tl.constexpr, HAS_SINKS: tl.constexpr,
++    BLOCK_ROWS: tl.constexpr, BLOCK_N: tl.constexpr,
++    FP16_QK: tl.constexpr = False, FP16_PV: tl.constexpr = False,
++):
++    _decode_split_q4w_body(
++        q, k_cache, v_cache, block_table, cache_seqlens, out, partial_o, partial_ml, k_scales, v_scales, h32,
++        split_len, num_pages_per_seq, num_splits, sinks, q,
++        QCK, QCV, q_len, kv_append_len, n_q_heads, n_kv_heads, page_size, head_dim, HD_PAD, scale,
++        CAUSAL, WINDOW_LEFT, WINDOW_RIGHT, SOFTCAP, FINAL, HAS_SINKS, BLOCK_ROWS, BLOCK_N,
++        FP16_QK, FP16_PV, False,
++    )
++
++
++@triton.jit
++def _paged_attn_decode_split_q4w_kernel_tree(
++    q, k_cache, v_cache, block_table, cache_seqlens, out, partial_o, partial_ml, k_scales, v_scales, h32,
++    split_len, num_pages_per_seq, num_splits, sinks, tree_mask,
++    QCK: tl.constexpr, QCV: tl.constexpr, q_len: tl.constexpr, kv_append_len: tl.constexpr,
++    n_q_heads: tl.constexpr, n_kv_heads: tl.constexpr, page_size: tl.constexpr, head_dim: tl.constexpr,
++    HD_PAD: tl.constexpr, scale: tl.constexpr, CAUSAL: tl.constexpr, WINDOW_LEFT: tl.constexpr,
++    WINDOW_RIGHT: tl.constexpr, SOFTCAP: tl.constexpr, FINAL: tl.constexpr, HAS_SINKS: tl.constexpr,
++    BLOCK_ROWS: tl.constexpr, BLOCK_N: tl.constexpr,
++    FP16_QK: tl.constexpr = False, FP16_PV: tl.constexpr = False,
++):
++    _decode_split_q4w_body(
++        q, k_cache, v_cache, block_table, cache_seqlens, out, partial_o, partial_ml, k_scales, v_scales, h32,
++        split_len, num_pages_per_seq, num_splits, sinks, tree_mask,
++        QCK, QCV, q_len, kv_append_len, n_q_heads, n_kv_heads, page_size, head_dim, HD_PAD, scale,
++        CAUSAL, WINDOW_LEFT, WINDOW_RIGHT, SOFTCAP, FINAL, HAS_SINKS, BLOCK_ROWS, BLOCK_N,
++        FP16_QK, FP16_PV, True,
++    )
++
++
++def decode_split_kernel_for(qck, qcv, head_dim, hd_pad, has_tree_mask: bool = False):
+     """The split-decode kernel to use: Q4W when enabled and applicable, else the generic one."""
+     if (os.environ.get("EXL3_DEC_Q4W", "0") != "0" and qck == 4 and qcv == 4 and hd_pad == head_dim
+             and head_dim >= 128):
+-        return _paged_attn_decode_split_q4w_kernel
+-    return _paged_attn_decode_split_kernel
++        return _paged_attn_decode_split_q4w_kernel_tree if has_tree_mask else _paged_attn_decode_split_q4w_kernel
++    return _paged_attn_decode_split_kernel_tree if has_tree_mask else _paged_attn_decode_split_kernel
+ 
+ 
+ 
+@@ -1685,6 +1763,50 @@ def _paged_attn_decode_split_kernel(
+     )
+ 
+ 
++@triton.jit
++def _paged_attn_decode_split_kernel_tree(
++    q,
++    k_cache,
++    v_cache,
++    block_table,
++    cache_seqlens,
++    out,
++    partial_o,
++    partial_ml,
++    k_scales,
++    v_scales,
++    h32,
++    split_len,
++    num_pages_per_seq,
++    num_splits,
++    sinks,
++    tree_mask,
++    QCK: tl.constexpr,
++    QCV: tl.constexpr,
++    q_len: tl.constexpr,
++    kv_append_len: tl.constexpr,
++    n_q_heads: tl.constexpr,
++    n_kv_heads: tl.constexpr,
++    page_size: tl.constexpr,
++    head_dim: tl.constexpr,
++    HD_PAD: tl.constexpr,
++    scale: tl.constexpr,
++    CAUSAL: tl.constexpr,
++    WINDOW_LEFT: tl.constexpr,
++    WINDOW_RIGHT: tl.constexpr,
++    SOFTCAP: tl.constexpr,
++    FINAL: tl.constexpr,
++    HAS_SINKS: tl.constexpr,
++    BLOCK_ROWS: tl.constexpr,
++    BLOCK_N: tl.constexpr,
++    FP16_QK: tl.constexpr = False,
++    FP16_PV: tl.constexpr = False,
++):
++    _decode_split_body(
++        q, k_cache, v_cache, block_table, cache_seqlens, out, partial_o, partial_ml, k_scales, v_scales, h32, split_len, num_pages_per_seq, num_splits, sinks, q, q, QCK, QCV, q_len, kv_append_len, n_q_heads, n_kv_heads, page_size, head_dim, HD_PAD, scale, CAUSAL, WINDOW_LEFT, WINDOW_RIGHT, SOFTCAP, FINAL, HAS_SINKS, BLOCK_ROWS, BLOCK_N, False, 0, 0, 16, 16, FP16_QK, FP16_PV, tree_mask, True,
++    )
++
++
+ @triton.jit
+ def _paged_attn_decode_split_kernel_pq(
+     q,
+@@ -2009,6 +2131,79 @@ def decode_split_target(sm_count: int, q_len: int, wide_mult: int | None = None)
+         return (8 if q_len == 1 else 4) * sm_count
+     return 2 * sm_count
+ 
++def hip_q_attn_enabled() -> bool:
++    """Whether native HIP gfx12 WMMA Q4/Q8 KV flash-decoding is enabled (EXL3_HIP_Q_ATTN, default 1 on ROCm)."""
++    if not ROCM:
++        return False
++    return os.environ.get("EXL3_HIP_Q_ATTN", "1") != "0"
++
++
++def hip_q_attn_eligible(
++    device,
++    q_len: int,
++    n_q_heads: int,
++    n_kv_heads: int,
++    head_dim: int,
++    page_size: int,
++    k_bits: int,
++    v_bits: int,
++    window_left: int = -1,
++    window_right: int = -1,
++    softcap: float = 0.0,
++    per_query: bool = False,
++    compand_a: float = 0.0,
++) -> bool:
++    """Centralized architecture and shape eligibility check for the native HIP gfx12 Q4/Q8 split kernel.
++    Shared by BCAttn (frozen per slot at configure time) and the eager paged_attn_triton_decode path."""
++    if not hip_q_attn_enabled():
++        return False
++    from ...ext import exllamav3_ext as ext
++    if not getattr(ext, "HAS_HIP_Q_ATTN", False):
++        return False
++    if isinstance(device, int):
++        dev_idx = device
++    else:
++        dev = torch.device(device)
++        if dev.type != "cuda":
++            return False
++        dev_idx = dev.index if dev.index is not None else torch.cuda.current_device()
++    if not ext.hip_q_attn_supported_device(dev_idx):
++        return False
++    if k_bits not in (4, 8) or k_bits != v_bits:
++        return False
++    if compand_a != 0.0:
++        return False
++    if head_dim != 128 or page_size <= 0 or (page_size % 64) != 0:
++        return False
++    if not (1 <= q_len <= 16) or n_kv_heads <= 0 or (n_q_heads % n_kv_heads) != 0:
++        return False
++    group_size = n_q_heads // n_kv_heads
++    if group_size > 16:
++        return False
++    if window_left >= 0 or window_right >= 0 or (softcap or 0.0) != 0.0 or per_query:
++        return False
++    return True
++
++
++def hip_q_attn_geometry(device, bsz: int, q_len: int, n_q_heads: int, n_kv_heads: int):
++    """(block_n, block_rows, programs, splits_cap) for the native HIP gfx12 Q4/Q8 split kernel."""
++    group_size = n_q_heads // n_kv_heads
++    rows = q_len * group_size
++    block_rows = max(16, 1 << (rows - 1).bit_length())
++    waves = -(-rows // 16)
++    programs = bsz * n_kv_heads
++    if isinstance(device, int):
++        dev_idx = device
++    else:
++        dev = torch.device(device)
++        dev_idx = dev.index if dev.index is not None else torch.cuda.current_device()
++    if dev_idx not in _decode_sm_count:
++        _decode_sm_count[dev_idx] = torch.cuda.get_device_properties(dev_idx).multi_processor_count
++    mult = 4 if waves <= 4 else (2 if waves <= 8 else 1)
++    splits_cap = max(1, min((mult * _decode_sm_count[dev_idx]) // programs, 128))
++    return 64, block_rows, programs, splits_cap
++
++
+ def paged_attn_triton_decode(
+     q: torch.Tensor,
+     k: torch.Tensor | None,
+@@ -2033,6 +2228,9 @@ def paged_attn_triton_decode(
+     num_stages: int | None = None,      # None: EXL3_DEC_STAGES, else the backend default
+     rel_bias: torch.Tensor | None = None,   # (bsz, q_len, q_heads, extent), see AttnArgs.rel_bias; sinks may
+                                             # then also be per query, (bsz, q_len, q_heads)
++    tree_mask: torch.Tensor | None = None,  # (bsz, q_len) int32 ancestor bitmask + depth<<16
++    compand_a: float = 0.0,
++    allow_hip_q_attn: bool = True,
+ ) -> torch.Tensor:
+     """Flash-decoding paged attention for short queries: the kv sequence is split across
+     programs (sized from the block table, so no host sync on cache_seqlens) and reduced in a
+@@ -2096,7 +2294,63 @@ def paged_attn_triton_decode(
+     else:
+         k_scales, v_scales, qck, qcv = q, q, 0, 0
+         h32 = q
+-    split_kernel = _paged_attn_decode_split_kernel_pq if per_query else decode_split_kernel_for(qck, qcv, head_dim, hd_pad)
++
++    if tree_mask is not None:
++        _check_tensor("tree_mask", tree_mask, torch.int32)
++        if tree_mask.shape != (bsz, q_len) or not _same_device(q, tree_mask):
++            raise ValueError("tree_mask must be a contiguous int32 tensor of shape (bsz, q_len) on q's device")
++        if per_query:
++            raise ValueError("paged_attn_triton_decode: tree_mask is not supported with per_query rel_bias/sinks")
++
++    # Native HIP gfx12 WMMA Q4/Q8 split kernel + Triton combine (eager path).
++    # Workspace partials come from g_tensor_cache.get_scratch so no per-call allocation churn occurs;
++    # decline during external CUDA/HIP graph capture (BC_Attention uses fixed-capacity buffers for graphs).
++    if (
++        allow_hip_q_attn and
++        qc is not None and
++        k is None and v is None and kv_append_len == q_len and
++        block_table.dtype == torch.int32 and cache_seqlens.dtype == torch.int32 and
++        not torch.cuda.is_current_stream_capturing() and
++        hip_q_attn_eligible(
++            q.device, q_len, n_q_heads, n_kv_heads, head_dim, page_size, qck, qcv,
++            window_left = window_left, window_right = window_right, softcap = softcap or 0.0,
++            per_query = per_query, compand_a = compand_a,
++        )
++    ):
++        from ...ext import exllamav3_ext as ext
++        hip_bn, hip_br, hip_prog, hip_cap = hip_q_attn_geometry(q.device, bsz, q_len, n_q_heads, n_kv_heads)
++        num_pages_per_seq = block_table.shape[1]
++        max_k_len = num_pages_per_seq * page_size + kv_append_len
++        if max_kv_len is not None:
++            max_k_len = min(max_k_len, max_kv_len + kv_append_len)
++        splits = num_splits if num_splits is not None else max(1, min(hip_cap, triton.cdiv(max_k_len, hip_bn), 128))
++        split_len = triton.cdiv(triton.cdiv(max_k_len, splits), hip_bn) * hip_bn
++        rows = bsz * q_len
++        partial_o = g_tensor_cache.get_scratch(
++            q.device, hip_prog * splits * hip_br * head_dim, torch.float32, "hip_qattn_po", rows
++        )
++        partial_ml = g_tensor_cache.get_scratch(
++            q.device, hip_prog * splits * hip_br * 2, torch.float32, "hip_qattn_ml", rows
++        )
++        with torch.cuda.device(q.device):
++            ext.q_attn_split_hip(
++                q, k_cache, v_cache, k_scales, v_scales, block_table, cache_seqlens,
++                tree_mask, partial_o, partial_ml,
++                qck, split_len, splits, hip_br, n_kv_heads, bool(causal), float(softmax_scale),
++            )
++            rows_sub, d_sub = combine_subtiles(hip_br, head_dim)
++            combine_kernel = _paged_attn_decode_combine_kernel_pq if sink_rows else _paged_attn_decode_combine_kernel
++            r_subs = triton.cdiv(min(hip_br, q_len * (n_q_heads // n_kv_heads)), rows_sub)
++            combine_kernel[(hip_prog, r_subs * (head_dim // d_sub))](
++                partial_o, partial_ml, out, h32,
++                splits, sinks, qcv, has_sinks, q_len, n_q_heads, n_kv_heads, head_dim, head_dim, head_dim,
++                hip_br, rows_sub, d_sub, *((True, out, False) if sink_rows else ()),
++                num_warps=4, num_stages=1,
++            )
++        return out
++
++    has_tree_mask = tree_mask is not None
++    split_kernel = _paged_attn_decode_split_kernel_pq if per_query else decode_split_kernel_for(qck, qcv, head_dim, hd_pad, has_tree_mask)
+ 
+     # Tile and launch shape: explicit arguments win over the EXL3_DEC_* overrides, which win over the wide-row
+     # geometry (CUDA) or the per backend / architecture defaults (util/backend.py)
+@@ -2158,7 +2412,7 @@ def paged_attn_triton_decode(
+             q, k_cache, v_cache, block_table, cache_seqlens, out, partial_o, partial_ml,
+             k_scales, v_scales, h32,
+             split_len, num_pages_per_seq, splits, sinks,
+-        ) + ((rel, rel_bank) if per_query else ()) + (
++        ) + ((rel, rel_bank) if per_query else ()) + ((tree_mask,) if has_tree_mask else ()) + (
+             qck, qcv, q_len, kv_append_len, n_q_heads, n_kv_heads,
+             page_size, head_dim, hd_pad, float(softmax_scale),
+             bool(causal), int(window_left), int(window_right), float(softcap or 0.0),
+@@ -2172,7 +2426,7 @@ def paged_attn_triton_decode(
+         finals = tuple(split_count(bn) == 1 for _, bn in candidates)
+         pick_key = (head_dim, hd_pad, qck, qcv, q_len, block_rows, h_blocks, bool(causal), window_left >= 0,
+                     window_right >= 0, has_sinks, fp16_qk, fp16_pv, num_warps, tuple(candidates), finals,
+-                    split_kernel.__name__) + \
++                    split_kernel.__name__, has_tree_mask) + \
+                    ((sink_rows, rel_extent, d_rel, d_rel_pad) if per_query else ())
+         num_stages, block_n = pick_config(
+             q.device, "paged_attn_decode", pick_key, candidates,
+@@ -2213,6 +2467,8 @@ def fn_triton_paged_attn_decode(args: AttnArgs) -> torch.Tensor | None:
+         return None
+ 
+     if args.non_causal_spans:
++        if args.tree_mask is not None:
++            raise ValueError("paged_attn_triton_decode: tree_mask is not supported with non_causal_spans")
+         if args.per_query():
+             return None
+         arglist = get_non_causal_span_arglist(args)
+@@ -2233,6 +2489,7 @@ def fn_triton_paged_attn_decode(args: AttnArgs) -> torch.Tensor | None:
+         sinks=args.sinks,
+         max_kv_len=args.max_kv_len,
+         rel_bias=args.rel_bias,
++        tree_mask=args.tree_mask,
+     )
+ 
+ 
+@@ -4256,6 +4513,8 @@ def fn_triton_paged_attn_decode_qc(args: AttnArgs) -> torch.Tensor | None:
+         pre_appended_len=args.q_len,
+         n_kv_heads_override=args.num_kv_heads,
+         max_kv_len=args.max_kv_len,
++        tree_mask=args.tree_mask,
++        allow_hip_q_attn=args.allow_hip_q_attn,
+     )
+ 
+ 
+diff --git a/exllamav3/modules/attn.py b/exllamav3/modules/attn.py
+index a7f7eae7..1c16353b 100644
+--- a/exllamav3/modules/attn.py
++++ b/exllamav3/modules/attn.py
+@@ -697,6 +697,18 @@ class Attention(Module):
+                 x = tuple(t.contiguous() for t in x.unbind(2))
+             bsz, seqlen = (x[0] if isinstance(x, tuple) else x).shape[:2]
+             attn_mode = params.get("attn_mode", "flash_attn_nc")
++            if params.get("tree_mask") is not None:
++                if (
++                    attn_mode != "flash_attn"
++                    or seqlen > 16
++                    or params.get("non_causal_spans")
++                    or self.qsa_indexer is not None
++                    or params.get("cache") is None
++                ):
++                    raise ValueError(
++                        "Attention: tree_mask requires attn_mode='flash_attn', cached KV, seqlen<=16, "
++                        "no non_causal_spans, and no qsa_indexer"
++                    )
+             match attn_mode:
+                 case "flash_attn":
+                     x = self.decode_flash_attn(x, bsz, seqlen, params)
+@@ -1119,6 +1131,7 @@ class Attention(Module):
+         positions = get_for_device(params, "positions", self.device, None)
+         position_ids = get_for_device(params, "position_ids", self.device, None)
+         inv_freq = get_for_device(params, "inv_freq", self.device, None)
++        tree_mask = get_for_device(params, "tree_mask", self.device, None)
+         position = params.get("position", 0)
+ 
+         layer = cache if isinstance(cache, CacheLayer) else cache.layers[self.layer_idx, params.get("layer_instance") or 0]
+@@ -1132,7 +1145,8 @@ class Attention(Module):
+         return bca.step(
+             x, cache_seqlens, block_table, position, positions, position_ids, inv_freq,
+             causal = params.get("causal", True), host_seqlens = host_seqlens,
+-            xk = xk, xv = xv, use_lora = params.get("use_lora", True), **extras
++            xk = xk, xv = xv, use_lora = params.get("use_lora", True),
++            tree_mask = tree_mask, **extras
+         )
+ 
+ 
+@@ -1500,6 +1514,8 @@ class Attention(Module):
+                 dispatch_cache = self.dispatch_cache,
+                 max_kv_len = max_kv_len,
+                 staging_pages = staging_pages,
++                tree_mask = get_for_device(params, "tree_mask", self.device, None),
++                allow_hip_q_attn = self.qsa_indexer is None,
+             )
+ 
+         if self.headwise_gate:
+diff --git a/exllamav3/modules/sliding_attn.py b/exllamav3/modules/sliding_attn.py
+index caadad33..7b7ced16 100644
+--- a/exllamav3/modules/sliding_attn.py
++++ b/exllamav3/modules/sliding_attn.py
+@@ -836,6 +836,17 @@ class SlidingAttention(Module):
+                 x = tuple(t.contiguous() for t in x.unbind(2))
+             bsz, seqlen = (x[0] if isinstance(x, tuple) else x).shape[:2]
+             attn_mode = params.get("attn_mode", "flash_attn_nc")
++            if params.get("tree_mask") is not None:
++                if (
++                    attn_mode != "flash_attn"
++                    or seqlen > 16
++                    or params.get("non_causal_spans")
++                    or params.get("recurrent_states") is None
++                ):
++                    raise ValueError(
++                        "SlidingAttention: tree_mask requires attn_mode='flash_attn', recurrent_states, "
++                        "seqlen<=16, and no non_causal_spans"
++                    )
+             match attn_mode:
+                 case "flash_attn":
+                     x = self.decode_flash_attn(x, bsz, seqlen, params)
+@@ -1193,12 +1204,13 @@ class SlidingAttention(Module):
+         positions = get_for_device(params, "positions", self.device, None)
+         position_ids = get_for_device(params, "position_ids", self.device, None)
+         inv_freq = get_for_device(params, "inv_freq", self.device, None)
++        tree_mask = get_for_device(params, "tree_mask", self.device, None)
+         position = params.get("position", 0)
+ 
+         k_states, v_states = rsl.get_state_tensors()
+         bt, cache_seqlens = self._decode_state_prep(rsg, k_states, v_states, seqlen, params)
+         return bca.step(x, cache_seqlens, bt, position, positions, position_ids, inv_freq, causal = causal,
+-                        xk = xk, xv = xv, use_lora = params.get("use_lora", True), **extras)
++                        xk = xk, xv = xv, use_lora = params.get("use_lora", True), tree_mask = tree_mask, **extras)
+ 
+ 
+     def decode_flash_attn_nc(
+@@ -1397,6 +1409,9 @@ class SlidingAttention(Module):
+         def pad(z):
+             return (z + PAGE_SIZE - 1) // PAGE_SIZE * PAGE_SIZE
+ 
++        if force_prefill and params.get("tree_mask") is not None:
++            raise ValueError("SlidingAttention: tree_mask is not supported on prefill path")
++
+         if not force_prefill and seqlen <= 16 and not non_causal_spans:
+             # Decode: append into the state (shifting it left first on the rare step where the
+             # window run reaches the end of the buffer) and attend over the pages
+@@ -1411,6 +1426,7 @@ class SlidingAttention(Module):
+                 sinks = sinks,
+                 rel_bias = rel_bias,
+                 max_kv_len = S,
++                tree_mask = get_for_device(params, "tree_mask", self.device, None),
+             )
+ 
+         else:
+diff --git a/tests/test_hip_q_attn.py b/tests/test_hip_q_attn.py
+new file mode 100644
+index 00000000..8157bf1d
+--- /dev/null
++++ b/tests/test_hip_q_attn.py
+@@ -0,0 +1,620 @@
++"""
++Parity, validation, graph-capture, and fallback tests for native HIP gfx12 Q4/Q8 KV
++flash-decoding (q_len 1..16, causal, non-causal, and ancestor tree-mask support).
++"""
++import os
++import pytest
++import torch
++
++from exllamav3.ext import exllamav3_ext as ext
++from exllamav3.modules.attention_fn import triton_paged as tp
++from exllamav3.modules.attention_fn.dispatch import attn_dispatch
++from exllamav3.modules.attention_fn.bc_attn import BCAttn, build_bc_attn
++from exllamav3.cache.quant import CacheLayer_quant
++from exllamav3.constants import PAGE_SIZE
++
++
++pytestmark = pytest.mark.skipif(
++    not torch.cuda.is_available(), reason="CUDA/ROCm GPU required"
++)
++
++
++def _make_random_tree(bsz: int, q_len: int, device, seed: int = 0):
++    g = torch.Generator(device="cpu").manual_seed(seed)
++    vis = torch.zeros(bsz, q_len, q_len, dtype=torch.bool)
++    desc = torch.zeros(bsz, q_len, dtype=torch.int32)
++    depths = torch.zeros(bsz, q_len, dtype=torch.int32)
++    for b in range(bsz):
++        # Always include branching when q_len >= 3 so tree mask differs from causal
++        parents = [-1]
++        for j in range(1, q_len):
++            if j == 2 and q_len >= 3:
++                p = 0  # sibling of node 1
++            else:
++                p = int(torch.randint(0, j, (1,), generator=g).item())
++            parents.append(p)
++        for j in range(q_len):
++            vis[b, j, j] = True
++            if parents[j] >= 0:
++                vis[b, j] |= vis[b, parents[j]]
++            d = int(vis[b, j].sum().item()) - 1
++            depths[b, j] = d
++            mask16 = sum(1 << k for k in range(q_len) if vis[b, j, k])
++            desc[b, j] = mask16 | (d << 16)
++    return vis.to(device), desc.to(device), depths.to(device)
++
++
++def _make_quant_cache(depth: int, bits: int, bsz: int, n_kv_heads: int = 2, head_dim: int = 128,
++                      page_size: int = PAGE_SIZE, real: bool = True, device: str = "cuda:0", seed: int = 0):
++    g = torch.Generator(device=device).manual_seed(seed)
++    pages_per_seq = (depth + 16) // page_size + 2
++    total_pages = pages_per_seq * bsz
++    w_groups = n_kv_heads * (head_dim // 32)
++    if real:
++        k = (torch.randn(1, total_pages * page_size, n_kv_heads, head_dim, device=device, generator=g) * 0.3
++             + torch.randn(1, 1, n_kv_heads, head_dim, device=device, generator=g)).half()
++        v = (torch.randn(1, total_pages * page_size, n_kv_heads, head_dim, device=device, generator=g) * 0.3
++             + torch.randn(1, 1, n_kv_heads, head_dim, device=device, generator=g)).half()
++        qk = torch.empty(total_pages * page_size, w_groups * bits, dtype=torch.int32, device=device)
++        qv = torch.empty(total_pages * page_size, w_groups * bits, dtype=torch.int32, device=device)
++        sk = torch.empty(total_pages * page_size, w_groups, dtype=torch.half, device=device)
++        sv = torch.empty(total_pages * page_size, w_groups, dtype=torch.half, device=device)
++        ext.quant_cache_cont(k.view(-1, w_groups * 32), qk, sk, 0.0)
++        ext.quant_cache_cont(v.view(-1, w_groups * 32), qv, sv, 0.0)
++        qk = qk.view(total_pages, page_size, -1)
++        qv = qv.view(total_pages, page_size, -1)
++        sk = sk.view(total_pages, page_size, -1)
++        sv = sv.view(total_pages, page_size, -1)
++    else:
++        qk = torch.randint(-2**31, 2**31, (total_pages, page_size, w_groups * bits),
++                           dtype=torch.int64, device=device, generator=g).int()
++        qv = torch.randint(-2**31, 2**31, (total_pages, page_size, w_groups * bits),
++                           dtype=torch.int64, device=device, generator=g).int()
++        sk = (torch.rand(total_pages, page_size, w_groups, device=device, generator=g) * 0.5 + 0.1).half()
++        sv = (torch.rand(total_pages, page_size, w_groups, device=device, generator=g) * 0.5 + 0.1).half()
++    bt = torch.randperm(total_pages, device=device, generator=g).int().view(bsz, pages_per_seq).contiguous()
++    sl = torch.tensor([max(1, depth - 7 * i) for i in range(bsz)], dtype=torch.int32, device=device)
++    return qk, qv, sk, sv, bt, sl
++
++
++def _fp32_ref_quant(q, qk, qv, sk, sv, bt, sl, n_kv_heads, scale, causal=True, vis=None, page_size=PAGE_SIZE):
++    bsz, ql, qh, hd = q.shape
++    dev = q.device
++    fk = torch.empty(qk.shape[0] * page_size, n_kv_heads * hd, device=dev, dtype=torch.half)
++    fv = torch.empty(qv.shape[0] * page_size, n_kv_heads * hd, device=dev, dtype=torch.half)
++    ext.dequant_cache_cont(qk.view(-1, qk.shape[-1]), sk.view(-1, sk.shape[-1]), fk, 0.0)
++    ext.dequant_cache_cont(qv.view(-1, qv.shape[-1]), sv.view(-1, sv.shape[-1]), fv, 0.0)
++    out = []
++    group = qh // n_kv_heads
++    for b in range(bsz):
++        d = int(sl[b].item())
++        idx = (bt[b].long()[:, None] * page_size + torch.arange(page_size, device=dev)).view(-1)[:d + ql]
++        k = fk[idx].float().view(-1, n_kv_heads, hd)
++        v = fv[idx].float().view(-1, n_kv_heads, hd)
++        m = torch.ones(ql, d + ql, dtype=torch.bool, device=dev)
++        if vis is not None:
++            m[:, d:] = vis[b]
++        elif causal:
++            m[:, d:] = torch.tril(torch.ones(ql, ql, dtype=torch.bool, device=dev))
++        r = torch.empty(ql, qh, hd, device=dev)
++        for h in range(n_kv_heads):
++            qq = q[b, :, h * group:(h + 1) * group].float()
++            a = torch.einsum("qhd,nd->qhn", qq, k[:, h]) * scale
++            a = a.masked_fill(~m[:, None], -float("inf")).softmax(-1)
++            r[:, h * group:(h + 1) * group] = a @ v[:, h]
++        out.append(r)
++    return torch.stack(out)
++
++
++def _fp32_ref_fp16_swa(q, k_cache, v_cache, bt, sl, scale, window_left, vis, depths, page_size=PAGE_SIZE):
++    bsz, ql, qh, hd = q.shape
++    n_kv_heads = k_cache.shape[2]
++    group = qh // n_kv_heads
++    dev = q.device
++    out = []
++    for b in range(bsz):
++        d = int(sl[b].item())
++        idx = (bt[b].long()[:, None] * page_size + torch.arange(page_size, device=dev)).view(-1)[:d + ql]
++        k = k_cache.view(-1, n_kv_heads, hd)[idx].float()
++        v = v_cache.view(-1, n_kv_heads, hd)[idx].float()
++        pos_k = torch.arange(d + ql, device=dev)
++        pos_k_logical = pos_k.clone()
++        pos_k_logical[d:] = d + depths[b]
++        m = torch.ones(ql, d + ql, dtype=torch.bool, device=dev)
++        m[:, d:] = vis[b]
++        if window_left >= 0:
++            q_logical = d + depths[b][:, None]
++            m &= (pos_k_logical[None, :] >= q_logical - window_left)
++        r = torch.empty(ql, qh, hd, device=dev)
++        for h in range(n_kv_heads):
++            qq = q[b, :, h * group:(h + 1) * group].float()
++            a = torch.einsum("qhd,nd->qhn", qq, k[:, h]) * scale
++            a = a.masked_fill(~m[:, None], -float("inf")).softmax(-1)
++            r[:, h * group:(h + 1) * group] = a @ v[:, h]
++        out.append(r)
++    return torch.stack(out)
++
++
++def _rel_err(a, b):
++    return ((a.float() - b.float()).norm() / b.float().norm().clamp_min(1e-12)).item()
++
++
++@torch.inference_mode()
++def test_hip_device_probe():
++    if torch.version.hip:
++        arch = torch.cuda.get_device_properties(0).gcnArchName.split(":")[0]
++        if arch.startswith("gfx12"):
++            assert ext.hip_q_attn_supported_device(0) is True
++        else:
++            assert ext.hip_q_attn_supported_device(0) is False
++    else:
++        assert ext.hip_q_attn_supported_device(0) is False
++
++
++@torch.inference_mode()
++@pytest.mark.parametrize("bits", [4, 8])
++@pytest.mark.parametrize("depth,bsz", [(1, 1), (63, 1), (64, 1), (255, 1), (256, 1), (257, 1), (1025, 3)])
++def test_eager_hip_and_triton_fallback_parity(bits, depth, bsz, monkeypatch):
++    dev = "cuda:0"
++    qh, kvh, hd = 32, 2, 128
++    scale = hd ** -0.5
++    qk, qv, sk, sv, bt, sl = _make_quant_cache(depth, bits, bsz, kvh, hd, real=True, device=dev, seed=depth + bits)
++
++    qlens = [1, 2, 3, 5, 8, 9, 15, 16] if depth in (255, 256, 257) else [1, 4, 8, 16]
++    for ql in qlens:
++        q = (torch.randn(bsz, ql, qh, hd, device=dev) * 2.0).half()
++        vis, desc, _ = _make_random_tree(bsz, ql, dev, seed=ql * 31 + depth)
++        ref_causal = _fp32_ref_quant(q, qk, qv, sk, sv, bt, sl, kvh, scale, causal=True)
++        ref_tree = _fp32_ref_quant(q, qk, qv, sk, sv, bt, sl, kvh, scale, causal=True, vis=vis)
++
++        for use_hip in ("1", "0"):
++            monkeypatch.setenv("EXL3_HIP_Q_ATTN", use_hip)
++            out_c = tp.paged_attn_triton_decode(
++                q, None, None, qk, qv, bt, sl, causal=True, softmax_scale=scale,
++                qc=(sk, sv, bits, bits), pre_appended_len=ql, n_kv_heads_override=kvh, max_kv_len=depth,
++            )
++            out_t = tp.paged_attn_triton_decode(
++                q, None, None, qk, qv, bt, sl, causal=True, softmax_scale=scale,
++                qc=(sk, sv, bits, bits), pre_appended_len=ql, n_kv_heads_override=kvh, max_kv_len=depth,
++                tree_mask=desc,
++            )
++            assert _rel_err(out_c, ref_causal) < 1.5e-3, f"causal mismatch bits={bits} depth={depth} ql={ql} hip={use_hip}"
++            assert _rel_err(out_t, ref_tree) < 1.5e-3, f"tree mismatch bits={bits} depth={depth} ql={ql} hip={use_hip}"
++            ref_delta = _rel_err(ref_causal, ref_tree)
++            if ql >= 3 and ref_delta > 2e-3:
++                assert _rel_err(out_c, out_t) > 0.5 * ref_delta, "tree mask had no effect"
++
++
++@torch.inference_mode()
++@pytest.mark.parametrize("depth,window_left", [(64, 63), (256, 128), (512, 255), (512, 256), (1024, 512)])
++def test_fp16_swa_tree_mask_parity(depth, window_left):
++    """Verify FP16 sliding-window attention applies BOTH ancestor mask and exact depth-based SWA window."""
++    dev = "cuda:0"
++    bsz, ql, qh, kvh, hd = 1, 16, 32, 2, 128
++    scale = hd ** -0.5
++    pages = (depth + ql) // PAGE_SIZE + 2
++    k_cache = torch.randn(pages, PAGE_SIZE, kvh, hd, device=dev, dtype=torch.half)
++    v_cache = torch.randn(pages, PAGE_SIZE, kvh, hd, device=dev, dtype=torch.half)
++    bt = torch.randperm(pages, device=dev).int().view(bsz, pages).contiguous()
++    sl = torch.tensor([depth], dtype=torch.int32, device=dev)
++    q = (torch.randn(bsz, ql, qh, hd, device=dev) * 2.0).half()
++    vis, desc, depths = _make_random_tree(bsz, ql, dev, seed=depth + window_left)
++
++    out = tp.paged_attn_triton_decode(
++        q, None, None, k_cache, v_cache, bt, sl, causal=True, softmax_scale=scale,
++        window_size=(window_left, 0), pre_appended_len=ql, max_kv_len=depth, tree_mask=desc,
++    )
++    ref = _fp32_ref_fp16_swa(q, k_cache, v_cache, bt, sl, scale, window_left, vis, depths)
++    assert _rel_err(out, ref) < 1.5e-3
++
++
++@torch.inference_mode()
++def test_non_causal_and_compand_guard(monkeypatch):
++    dev = "cuda:0"
++    bsz, ql, qh, kvh, hd = 1, 8, 32, 2, 128
++    depth = 256
++    scale = hd ** -0.5
++    qk, qv, sk, sv, bt, sl = _make_quant_cache(depth, 4, bsz, kvh, hd, real=True, device=dev, seed=7)
++    q = torch.randn(bsz, ql, qh, hd, device=dev, dtype=torch.half)
++
++    monkeypatch.setenv("EXL3_HIP_Q_ATTN", "1")
++    out_nc = tp.paged_attn_triton_decode(
++        q, None, None, qk, qv, bt, sl, causal=False, softmax_scale=scale,
++        qc=(sk, sv, 4, 4), pre_appended_len=ql, n_kv_heads_override=kvh, max_kv_len=depth,
++    )
++    ref_nc = _fp32_ref_quant(q, qk, qv, sk, sv, bt, sl, kvh, scale, causal=False)
++    assert _rel_err(out_nc, ref_nc) < 1.5e-3
++
++    # compand_a != 0.0 must be declined by hip_q_attn_eligible
++    assert tp.hip_q_attn_eligible(dev, ql, qh, kvh, hd, PAGE_SIZE, 4, 4, compand_a=0.5) is False
++
++
++@torch.inference_mode()
++def test_cpp_validation_rejects_bad_inputs():
++    if not ext.hip_q_attn_supported_device(0):
++        pytest.skip("requires gfx12 HIP q_attn")
++    dev = "cuda:0"
++    bsz, ql, qh, kvh, hd = 1, 8, 32, 2, 128
++    qk, qv, sk, sv, bt, sl = _make_quant_cache(256, 4, bsz, kvh, hd, real=False, device=dev)
++    q = torch.randn(bsz, ql, qh, hd, device=dev, dtype=torch.half)
++    po = torch.empty(2 * 4 * 128 * 128, dtype=torch.float32, device=dev)
++    ml = torch.empty(2 * 4 * 128 * 2, dtype=torch.float32, device=dev)
++
++    # Wrong head_dim
++    with pytest.raises(RuntimeError):
++        ext.q_attn_split_hip(torch.randn(bsz, ql, qh, 64, device=dev, dtype=torch.half),
++                             qk, qv, sk, sv, bt, sl, None, po, ml, 4, 64, 4, 128, kvh, True, 0.1)
++    # Wrong bits
++    with pytest.raises(RuntimeError):
++        ext.q_attn_split_hip(q, qk, qv, sk, sv, bt, sl, None, po, ml, 6, 64, 4, 128, kvh, True, 0.1)
++    # q_len > 16
++    with pytest.raises(RuntimeError):
++        ext.q_attn_split_hip(torch.randn(bsz, 17, qh, hd, device=dev, dtype=torch.half),
++                             qk, qv, sk, sv, bt, sl, None, po, ml, 4, 64, 4, 256, kvh, True, 0.1)
++    # page_size % 64 != 0
++    with pytest.raises(RuntimeError):
++        bad_k = torch.zeros(4, 96, kvh * 16, dtype=torch.int32, device=dev)
++        bad_s = torch.zeros(4, 96, kvh * 4, dtype=torch.half, device=dev)
++        ext.q_attn_split_hip(q, bad_k, bad_k, bad_s, bad_s, bt, sl, None, po, ml, 4, 64, 4, 128, kvh, True, 0.1)
++    # group_size > 16
++    with pytest.raises(RuntimeError):
++        q32 = torch.randn(bsz, ql, 32, hd, device=dev, dtype=torch.half)
++        k1 = torch.zeros(4, 256, 16, dtype=torch.int32, device=dev)
++        s1 = torch.zeros(4, 256, 4, dtype=torch.half, device=dev)
++        ext.q_attn_split_hip(q32, k1, k1, s1, s1, bt, sl, None, po, ml, 4, 64, 4, 256, 1, True, 0.1)
++    # Undersized partial_o
++    with pytest.raises(RuntimeError):
++        ext.q_attn_split_hip(q, qk, qv, sk, sv, bt, sl, None, po[:16], ml, 4, 64, 4, 128, kvh, True, 0.1)
++    # Bad tree_mask shape
++    with pytest.raises(RuntimeError):
++        bad_tm = torch.zeros(bsz, ql + 1, dtype=torch.int32, device=dev)
++        ext.q_attn_split_hip(q, qk, qv, sk, sv, bt, sl, bad_tm, po, ml, 4, 64, 4, 128, kvh, True, 0.1)
++    # Non-contiguous q
++    with pytest.raises(RuntimeError):
++        ext.q_attn_split_hip(q.transpose(1, 2), qk, qv, sk, sv, bt, sl, None, po, ml, 4, 64, 4, 128, kvh, True, 0.1)
++
++
++@torch.inference_mode()
++def test_bc_attn_graph_capture_frozen_backend_and_tree_fallback(monkeypatch):
++    """Test real BC_Attention (Q4 global layer + FP16 SWA layer from Muse-Glimmer-1.5-30B):
++    - BC graph capture & replay (EXL3_GRAPHS=1) on both causal (regime 0) and tree-masked (regime 3) slots
++    - Frozen Slot::used_hip: flipping EXL3_HIP_Q_ATTN mid-process does not disturb an already-captured slot
++    - Forced eager fallback (EXL3_BC_ATTN=0) agrees with BC graph output on both causal and tree masks
++    """
++    model_dir = "/home/parththakre/Projects/exl3-rdna4/models/Muse-Glimmer-1.5-30B-EXL3-3.5bpw"
++    if not os.path.isdir(model_dir):
++        pytest.skip("Muse-Glimmer-1.5-30B-EXL3-3.5bpw not present")
++
++    import subprocess, sys
++    code = r'''
++import os, torch
++from exllamav3 import Config, Model, Cache
++from exllamav3.cache import CacheLayer_quant
++from exllamav3.modules import Attention, SlidingAttention, SWAState
++from exllamav3.modules.attention_fn import bc_attn as bca_mod
++from exllamav3.constants import PAGE_SIZE
++
++model_dir = "/home/parththakre/Projects/exl3-rdna4/models/Muse-Glimmer-1.5-30B-EXL3-3.5bpw"
++dev = torch.device("cuda:0")
++cfg = Config.from_directory(model_dir)
++model = Model.from_config(cfg)
++
++# Pick first FP16 SWA layer (layer 0) and first Q4 global NoPE layer (layer 3)
++swa_attn = None
++glob_attn = None
++for m in model.modules:
++    if hasattr(m, "attn"):
++        if isinstance(m.attn, SlidingAttention) and swa_attn is None:
++            swa_attn = m.attn
++        elif isinstance(m.attn, Attention) and glob_attn is None:
++            glob_attn = m.attn
++    if swa_attn is not None and glob_attn is not None:
++        break
++assert swa_attn is not None and glob_attn is not None
++
++swa_attn.load(dev)
++glob_attn.load(dev)
++
++# Build a 4-page Q4 cache layer for glob_attn
++qlayer = CacheLayer_quant(cfg, glob_attn, 0, 4 * PAGE_SIZE, 4, 4, 0.0)
++qlayer.alloc(dev)
++# Populate first 260 tokens
++torch.manual_seed(42)
++bsz, q_len = 1, 16
++bt = torch.tensor([[2, 0, 3, 1]], dtype=torch.int32, device=dev)
++x_pre = (torch.randn(1, 260, cfg.hidden_size, device=dev) * 0.2).half()
++sl_pre = torch.tensor([0], dtype=torch.int32, device=dev)
++glob_attn.decode_flash_attn(x_pre, 1, 260, {
++    "cache": qlayer, "block_table": bt, "cache_seqlens": sl_pre, "causal": True,
++})
++
++# Build two different branching tree masks (16 nodes each)
++def make_tree(seed):
++    g = torch.Generator().manual_seed(seed)
++    par = [-1, 0, 0, 1, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
++    if seed & 1:
++        par = [-1, 0, 1, 0, 2, 3, 4, 5, 1, 2, 3, 4, 6, 7, 8, 9]
++    vis = [0] * 16
++    dep = [0] * 16
++    vis[0] = 1
++    for i in range(1, 16):
++        dep[i] = dep[par[i]] + 1
++        vis[i] = vis[par[i]] | (1 << i)
++    desc = torch.tensor([[vis[i] | (dep[i] << 16) for i in range(16)]], dtype=torch.int32, device=dev)
++    pids = torch.tensor([[260 + dep[i] for i in range(16)]], dtype=torch.int32, device=dev)
++    return desc, pids
++
++tm0, pids0 = make_tree(0)
++tm1, pids1 = make_tree(1)
++x = (torch.randn(1, q_len, cfg.hidden_size, device=dev) * 0.2).half()
++sl = torch.tensor([260], dtype=torch.int32, device=dev)
++
++# Snapshot cache before each run so every path sees identical KV state
++snap = (qlayer.qk.clone(), qlayer.qv.clone(), qlayer.sk.clone(), qlayer.sv.clone())
++def restore():
++    qlayer.qk.copy_(snap[0]); qlayer.qv.copy_(snap[1]); qlayer.sk.copy_(snap[2]); qlayer.sv.copy_(snap[3])
++
++# 1. BC graph capture (run 0 warmup, run 1 capture, run 2 replay) with HIP Q4 + tree_mask
++os.environ["EXL3_HIP_Q_ATTN"] = "1"
++restore()
++o_bc_0 = glob_attn.bc_attn_step(x, qlayer, {"causal": True, "tree_mask": tm0}, bt, sl)
++assert o_bc_0 is not None
++restore()
++o_bc_1 = glob_attn.bc_attn_step(x, qlayer, {"causal": True, "tree_mask": tm0}, bt, sl)
++# Flip env var mid-process: frozen Slot::used_hip must replay cleanly without error or drift!
++os.environ["EXL3_HIP_Q_ATTN"] = "0"
++restore()
++o_bc_2 = glob_attn.bc_attn_step(x, qlayer, {"causal": True, "tree_mask": tm0}, bt, sl)
++# Replay with DIFFERENT tree_mask pointer (GP_attn_tree_mask patching test!)
++restore()
++o_bc_tm1 = glob_attn.bc_attn_step(x, qlayer, {"causal": True, "tree_mask": tm1}, bt, sl)
++
++# 2. Forced eager Python path (Triton fallback, EXL3_HIP_Q_ATTN=0) with tm0 and tm1
++restore()
++o_eager_tm0 = glob_attn._decode_flash_attn_chunk(
++    x, 1, q_len, {"causal": True, "tree_mask": tm0}, qlayer, bt, sl,
++    0, None, None, None, True, None, None, False, None, None, None, 260, None
++)
++restore()
++o_eager_tm1 = glob_attn._decode_flash_attn_chunk(
++    x, 1, q_len, {"causal": True, "tree_mask": tm1}, qlayer, bt, sl,
++    0, None, None, None, True, None, None, False, None, None, None, 260, None
++)
++restore()
++o_eager_causal = glob_attn._decode_flash_attn_chunk(
++    x, 1, q_len, {"causal": True}, qlayer, bt, sl,
++    0, None, None, None, True, None, None, False, None, None, None, 260, None
++)
++
++def rel(a, b): return ((a.float() - b.float()).norm() / b.float().norm().clamp_min(1e-12)).item()
++assert rel(o_bc_0, o_bc_1) < 1e-5, f"capture drift: {rel(o_bc_0, o_bc_1)}"
++assert rel(o_bc_0, o_bc_2) < 1e-5, f"frozen replay drift: {rel(o_bc_0, o_bc_2)}"
++assert rel(o_bc_0, o_eager_tm0) < 3e-3, f"BC HIP vs eager Triton tm0: {rel(o_bc_0, o_eager_tm0)}"
++assert rel(o_bc_tm1, o_eager_tm1) < 3e-3, f"BC HIP replay tm1 vs eager Triton tm1: {rel(o_bc_tm1, o_eager_tm1)}"
++assert rel(o_bc_0, o_eager_causal) > 1e-2, "tree mask matched causal!"
++assert rel(o_bc_0, o_bc_tm1) > 1e-2, "GP_attn_tree_mask patching did not change output!"
++
++# 3. FP16 SWA BC_Attention graph capture + replay with tree_mask and RoPE position_ids
++from exllamav3.modules.sliding_attn import SWALayerState
++class _DummyModel:
++    loaded_tp = False
++class _DummyCache:
++    def __init__(self, rsl):
++        self._rsl = rsl
++        self.model = _DummyModel()
++    def get_recurrent_layer(self, key):
++        return self._rsl
++    def get_all_recurrent_layers(self):
++        return {(swa_attn.layer_idx, 0): self._rsl}
++rsl = SWALayerState(swa_attn, 1, 32, 0)
++rsl.alloc(dev)
++dcache = _DummyCache(rsl)
++rs = SWAState(dcache, 0, 0)
++# Prefill 260 tokens into SWA ring
++swa_attn.decode_flash_attn(x_pre, 1, 260, {"recurrent_states": [rs], "causal": True, "position": 0})
++rs.post_advance()
++rs.position += 260
++swa_snap = (rsl.k_state.clone(), rsl.v_state.clone(), rs.position, rs.window_beg)
++def swa_restore():
++    rsl.k_state.copy_(swa_snap[0]); rsl.v_state.copy_(swa_snap[1])
++    rs.position = swa_snap[2]; rs.window_beg = swa_snap[3]; rs.wshift = 0
++
++swa_restore()
++s_bc_0 = swa_attn.bc_swa_step(x, [rs], {"causal": True, "tree_mask": tm0, "position_ids": pids0}, q_len, causal=True)
++assert s_bc_0 is not None
++swa_restore()
++s_bc_1 = swa_attn.bc_swa_step(x, [rs], {"causal": True, "tree_mask": tm0, "position_ids": pids0}, q_len, causal=True)
++swa_restore()
++s_bc_2 = swa_attn.bc_swa_step(x, [rs], {"causal": True, "tree_mask": tm1, "position_ids": pids1}, q_len, causal=True)
++swa_restore()
++s_eager_0 = swa_attn._decode_flash_attn_chunk(
++    x, 1, q_len, {"causal": True, "tree_mask": tm0, "position_ids": pids0}, [rs],
++    rsl.k_state, rsl.v_state, 0, None, pids0, None, True, None, None, None, False
++)
++swa_restore()
++s_eager_1 = swa_attn._decode_flash_attn_chunk(
++    x, 1, q_len, {"causal": True, "tree_mask": tm1, "position_ids": pids1}, [rs],
++    rsl.k_state, rsl.v_state, 0, None, pids1, None, True, None, None, None, False
++)
++assert rel(s_bc_0, s_bc_1) < 1e-5, f"SWA BC capture drift: {rel(s_bc_0, s_bc_1)}"
++assert rel(s_bc_0, s_eager_0) < 3e-3, f"SWA BC vs eager tm0: {rel(s_bc_0, s_eager_0)}"
++assert rel(s_bc_2, s_eager_1) < 3e-3, f"SWA BC replay tm1 vs eager tm1: {rel(s_bc_2, s_eager_1)}"
++assert rel(s_bc_0, s_bc_2) > 1e-2, "SWA GP_attn_tree_mask replay did not update!"
++print("BC_ATTN_GRAPH_OK")
++'''
++    env = os.environ.copy()
++    env["EXL3_GRAPHS"] = "1"
++    env["EXL3_HIP_Q_ATTN"] = "1"
++    res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120)
++    assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
++    assert "BC_ATTN_GRAPH_OK" in res.stdout
++
++
++@torch.inference_mode()
++def test_hip_poisoned_tail_v_scales_no_nan():
++    """Out-of-range tail slots within a partially filled tile must never contaminate output with NaN/Inf."""
++    dev = torch.device("cuda:0")
++    torch.manual_seed(202)
++    bits, depth, bsz, q_len = 4, 62, 1, 1  # total = 62 + 1 = 63 (partial 16-key tile!)
++    qk, qv, sk, sv, bt, sl = _make_quant_cache(depth, bits, bsz, n_kv_heads=2, head_dim=128, device=dev)
++    q = (torch.randn(bsz, q_len, 32, 128, device=dev) * 0.5).half()
++    # Poison unused slots [63..255] of page 0 with NaN and +Inf!
++    p0 = int(bt[0, 0].item())
++    sk[p0, 63:] = float("nan")
++    sv[p0, 63:] = float("inf")
++    scale = 128 ** -0.5
++    out = tp.paged_attn_triton_decode(
++        q=q, k=None, v=None, k_cache=qk, v_cache=qv, block_table=bt, cache_seqlens=sl,
++        causal=True, softmax_scale=scale, qc=(sk, sv, bits, bits),
++        pre_appended_len=q_len, n_kv_heads_override=2,
++    )
++    assert torch.isfinite(out).all(), "Poisoned tail V/K scales produced NaN/Inf in HIP q_attn!"
++    ref = _fp32_ref_quant(q, qk, qv, sk, sv, bt, sl, 2, scale, causal=True)
++    assert _rel_err(out, ref) < 3e-3
++
++
++@torch.inference_mode()
++def test_short_swa_window_tree_mask_uses_logical_key_depth():
++    """With parents=[-1,0,0,2,3] and window_left=1, node 4 (depth 3) must NOT attend to node 2 (depth 1)."""
++    dev = torch.device("cuda:0")
++    torch.manual_seed(303)
++    parents = [-1, 0, 0, 2, 3]
++    q_len = len(parents)
++    depth = 10
++    vis_row = torch.zeros(q_len, q_len, dtype=torch.bool, device=dev)
++    depths_row = torch.zeros(q_len, dtype=torch.long, device=dev)
++    tm = torch.zeros(1, q_len, dtype=torch.int32, device=dev)
++    for i in range(q_len):
++        mask = 0
++        c = i
++        d = 0
++        while c >= 0:
++            mask |= (1 << c)
++            vis_row[i, c] = True
++            c = parents[c]
++            if c >= 0:
++                d += 1
++        depths_row[i] = d
++        tm[0, i] = mask | (d << 16)
++    k_cache = (torch.randn(2, PAGE_SIZE, 2, 128, device=dev) * 0.5).half()
++    v_cache = (torch.randn(2, PAGE_SIZE, 2, 128, device=dev) * 0.5).half()
++    q = (torch.randn(1, q_len, 8, 128, device=dev) * 0.5).half()
++    bt = torch.tensor([[0, 1]], dtype=torch.int32, device=dev)
++    sl = torch.tensor([depth], dtype=torch.int32, device=dev)
++    scale = 128 ** -0.5
++    out = tp.paged_attn_triton_decode(
++        q=q, k=None, v=None, k_cache=k_cache, v_cache=v_cache, block_table=bt, cache_seqlens=sl,
++        causal=True, softmax_scale=scale, window_size=(1, 0), pre_appended_len=q_len, tree_mask=tm,
++    )
++    ref = _fp32_ref_fp16_swa(q, k_cache, v_cache, bt, sl, scale, 1, vis_row[None], depths_row[None])
++    assert _rel_err(out, ref) < 3e-3, f"Short SWA tree window mismatch: {_rel_err(out, ref)}"
++
++
++@torch.inference_mode()
++def test_longq_triton_kernel_compiles_and_matches():
++    """Regression test: _paged_attn_longq_grouped_kernel must compile cleanly without undefined tree symbols."""
++    dev = torch.device("cuda:0")
++    torch.manual_seed(404)
++    q_len = 257
++    k_cache = (torch.randn(4, PAGE_SIZE, 2, 128, device=dev) * 0.25).half()
++    v_cache = (torch.randn(4, PAGE_SIZE, 2, 128, device=dev) * 0.25).half()
++    q = (torch.randn(1, q_len, 8, 128, device=dev) * 0.25).half()
++    bt = torch.tensor([[0, 1, 2, 3]], dtype=torch.int32, device=dev)
++    sl = torch.tensor([32], dtype=torch.int32, device=dev)
++    out = tp.paged_attn_triton_longq(
++        q=q, k=None, v=None, k_cache=k_cache, v_cache=v_cache, block_table=bt, cache_seqlens=sl,
++        causal=True, softmax_scale=128 ** -0.5,
++    )
++    assert out.shape == q.shape and torch.isfinite(out).all()
++
++
++@torch.inference_mode()
++def test_tree_mask_rejects_non_causal_spans():
++    """Passing tree_mask alongside non_causal_spans must fail loudly rather than dropping tree_mask."""
++    from exllamav3.modules.attention_fn.dispatch import attn_dispatch
++    from exllamav3.cache import CacheLayer_fp16
++    dev = torch.device("cuda:0")
++    layer = object.__new__(CacheLayer_fp16)
++    layer.k = torch.zeros(2, PAGE_SIZE, 2, 128, dtype=torch.float16, device=dev)
++    layer.v = torch.zeros(2, PAGE_SIZE, 2, 128, dtype=torch.float16, device=dev)
++    layer.device = dev
++    layer.shape = tuple(layer.k.shape)
++    q = torch.zeros(1, 4, 8, 128, dtype=torch.float16, device=dev)
++    k = torch.zeros(1, 4, 2, 128, dtype=torch.float16, device=dev)
++    v = torch.zeros(1, 4, 2, 128, dtype=torch.float16, device=dev)
++    bt = torch.tensor([[0, 1]], dtype=torch.int32, device=dev)
++    sl = torch.tensor([8], dtype=torch.int32, device=dev)
++    tm = torch.tensor([[1, 3 | (1 << 16), 7 | (2 << 16), 15 | (3 << 16)]], dtype=torch.int32, device=dev)
++    with pytest.raises(ValueError, match="non_causal_spans"):
++        attn_dispatch(
++            q=q, k=k, v=v, cache=layer, block_table=bt, cache_seqlens=sl,
++            causal=True, sm_scale=128 ** -0.5, non_causal_spans=[(0, 2)], tree_mask=tm,
++        )
++
++
++@torch.inference_mode()
++def test_sliding_attn_and_qsa_reject_tree_mask_without_mutation():
++    """SlidingAttention and QSA Attention must reject unsupported tree_mask calls BEFORE mutating cache/state."""
++    from exllamav3.modules.sliding_attn import SlidingAttention
++    from exllamav3.modules.attn import Attention
++    from exllamav3.modules.attention_fn.dispatch import attn_dispatch
++    from exllamav3.cache import CacheLayer_quant
++    dev = torch.device("cuda:0")
++    tm = torch.tensor([[1, 3 | (1 << 16), 7 | (2 << 16), 15 | (3 << 16)]], dtype=torch.int32, device=dev)
++    x = torch.zeros(1, 4, 64, dtype=torch.float16, device=dev)
++
++    # 1. SlidingAttention: rejects non_causal_spans and flash_attn_nc at entry before touching projections/state
++    swa = object.__new__(SlidingAttention)
++    swa.num_kv_heads = 2
++    swa._lora_epoch = -1
++    swa._lora_refresh = lambda: None
++    with pytest.raises(ValueError, match="SlidingAttention: tree_mask"):
++        swa.forward(x, {"attn_mode": "flash_attn", "non_causal_spans": [(0, 2)], "recurrent_states": [object()], "tree_mask": tm})
++    with pytest.raises(ValueError, match="SlidingAttention: tree_mask"):
++        swa.forward(x, {"attn_mode": "flash_attn_nc", "tree_mask": tm})
++
++    # 2. Attention with qsa_indexer: rejects tree_mask at entry before update_planes() runs
++    attn = object.__new__(Attention)
++    attn.num_kv_heads = 2
++    attn._lora_epoch = -1
++    attn._lora_refresh = lambda: None
++    called = []
++    class _SpyQSA:
++        def update_planes(self, *a, **kw):
++            called.append(True)
++    attn.qsa_indexer = _SpyQSA()
++    with pytest.raises(ValueError, match="Attention: tree_mask"):
++        attn.forward(x, {"attn_mode": "flash_attn", "cache": object(), "tree_mask": tm})
++    assert not called, "QSA update_planes() ran before tree_mask rejection!"
++
++    # 3. Quantized cache attn_dispatch with non_causal_spans: rejects before update_kv_direct() mutates cache
++    qlayer = object.__new__(CacheLayer_quant)
++    qlayer.compand_a = 0.0
++    q_called = []
++    qlayer.update_kv_direct = lambda *a, **kw: q_called.append(True)
++    q = torch.zeros(1, 4, 8, 128, dtype=torch.float16, device=dev)
++    k = torch.zeros(1, 4, 2, 128, dtype=torch.float16, device=dev)
++    v = torch.zeros(1, 4, 2, 128, dtype=torch.float16, device=dev)
++    bt = torch.tensor([[0, 1]], dtype=torch.int32, device=dev)
++    sl = torch.tensor([8], dtype=torch.int32, device=dev)
++    with pytest.raises(ValueError, match="attn_dispatch: tree_mask"):
++        attn_dispatch(
++            q=q, k=k, v=v, cache=qlayer, block_table=bt, cache_seqlens=sl,
++            causal=True, sm_scale=128 ** -0.5, non_causal_spans=[(0, 2)], tree_mask=tm,
++        )
++    assert not q_called, "Quantized update_kv_direct() ran before tree_mask rejection!"
++
++    # 4. Quantized cache attn_dispatch with invalid descriptor shape or per-query sinks: rejects before update_kv_direct()
++    bad_tm = torch.zeros(1, 3, dtype=torch.int32, device=dev)  # wrong q_len (3 != 4)
++    with pytest.raises(ValueError, match="attn_dispatch: tree_mask"):
++        attn_dispatch(
++            q=q, k=k, v=v, cache=qlayer, block_table=bt, cache_seqlens=sl,
++            causal=True, sm_scale=128 ** -0.5, tree_mask=bad_tm,
++        )
++    pq_sinks = torch.zeros(1, 4, 8, dtype=torch.float32, device=dev)
++    with pytest.raises(ValueError, match="attn_dispatch: tree_mask"):
++        attn_dispatch(
++            q=q, k=k, v=v, cache=qlayer, block_table=bt, cache_seqlens=sl,
++            causal=True, sm_scale=128 ** -0.5, sinks=pq_sinks, tree_mask=tm,
++        )
++    assert not q_called, "Quantized update_kv_direct() ran before descriptor/per-query sink rejection!"

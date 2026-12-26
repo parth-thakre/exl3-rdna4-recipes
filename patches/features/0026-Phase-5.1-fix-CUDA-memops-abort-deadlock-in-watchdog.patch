@@ -1,7 +1,7 @@
-From 9c53c4b880ec53c8ada53f191d8ea9088b4e07c3 Mon Sep 17 00:00:00 2001
+From 30083478f38ed53fb97fa55a6a9cd4ddde65919b Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 14:03:32 +0530
-Subject: [PATCH 26/43] Phase 5.1: fix CUDA memops abort deadlock in watchdog
+Subject: [PATCH 26/45] Phase 5.1: fix CUDA memops abort deadlock in watchdog
  and close P2 polish items
 
 - MoeCpuHost watchdog/poison/shutdown (moe_cpu_host.py): detect latched v_abort[0] in addition to worker death, monotonically advance flags past all in-flight ring seq/wseq values (seq + MOE_JOB_RING + 16, wseq + MOE_STAGE_RING + 16), keep re-publishing while poisoned until shutdown() so queued non-monotonic memop writes cannot re-block later memop waits, and stop/join watchdog before unregistering shm
@@ -212,10 +212,10 @@ index 3d1c4d30..00bc6ad4 100644
  
      def close(self):
 diff --git a/exllamav3/model/moe_cpu_host.py b/exllamav3/model/moe_cpu_host.py
-index adb8506a..8c1bb049 100644
+index 07a9e141..e377b82e 100644
 --- a/exllamav3/model/moe_cpu_host.py
 +++ b/exllamav3/model/moe_cpu_host.py
-@@ -1172,6 +1172,8 @@ class MoeCpuHost:
+@@ -1174,6 +1174,8 @@ class MoeCpuHost:
          # stream of its own and two expert-sized staging buffers (packed and native order)
          self._promo = {}
          self.batch_recon = TUNING.stream_batch_recon
@@ -224,7 +224,7 @@ index adb8506a..8c1bb049 100644
  
      def _spawn(self):
          if self.proc is not None:
-@@ -1577,7 +1579,13 @@ class MoeCpuHost:
+@@ -1579,7 +1581,13 @@ class MoeCpuHost:
              self._poison_reason = reason
          if self.shm is not None and getattr(self, "base_ptr", 0):
              try:
@@ -239,7 +239,7 @@ index adb8506a..8c1bb049 100644
              except Exception:
                  try:
                      if self.v_abort is not None:
-@@ -1602,22 +1610,38 @@ class MoeCpuHost:
+@@ -1604,22 +1612,38 @@ class MoeCpuHost:
      def _start_watchdog(self):
          """
          GPU-side waits go through stream memops (no timeout, unlike the fallback kernel's 30s
@@ -288,7 +288,7 @@ index adb8506a..8c1bb049 100644
  
      def begin_pass(self):
          sync_host_torch_threads()
-@@ -2830,7 +2854,11 @@ class MoeCpuHost:
+@@ -2832,7 +2856,11 @@ class MoeCpuHost:
                                  out.index_add_(0, idx_s, dy_h)
                                  del dy, dy_h
                      finally:
@@ -301,7 +301,7 @@ index adb8506a..8c1bb049 100644
  
                      # Keep the double-buffer pipeline full: immediately enqueue next unstarted batch
                      if next_enq < len(batches):
-@@ -2866,6 +2894,15 @@ class MoeCpuHost:
+@@ -2868,6 +2896,15 @@ class MoeCpuHost:
              self.shutdown()
  
      def shutdown(self):
@@ -318,11 +318,11 @@ index adb8506a..8c1bb049 100644
              try:
                  if self.started and self.shm is not None:
 diff --git a/exllamav3/modules/block_sparse_mlp_cpu.py b/exllamav3/modules/block_sparse_mlp_cpu.py
-index f58885da..0503e512 100644
+index 6cf3f21c..7eb3811a 100644
 --- a/exllamav3/modules/block_sparse_mlp_cpu.py
 +++ b/exllamav3/modules/block_sparse_mlp_cpu.py
-@@ -65,9 +65,30 @@ def _expert_stats_path(config, num_experts):
-     return os.path.join(root, key + ".json")
+@@ -73,9 +73,30 @@ _RECENT_WEIGHT = 0.3
+ _LONG_DECAY = 0.99
  
  
 +def _valid_layer_counts(counts, num_experts: int | None = None):
@@ -352,7 +352,7 @@ index f58885da..0503e512 100644
      Returns {} on missing, unreadable, or malformed files."""
      import json
      try:
-@@ -77,10 +98,20 @@ def _load_stats_layers(path: str) -> dict:
+@@ -85,10 +106,20 @@ def _load_stats_layers(path: str) -> dict:
          return {}
      if not isinstance(d, dict):
          return {}
@@ -377,7 +377,7 @@ index f58885da..0503e512 100644
  
  
  def _expert_stats_load(config, num_experts):
-@@ -585,8 +616,8 @@ def plan_heterogeneous_cpu_split(config, modules):
+@@ -597,8 +628,8 @@ def plan_heterogeneous_cpu_split(config, modules):
      items = []  # (module, E, eff_split, bpe, sorted_expected_hits_per_tok, min_gpu)
      for m in eligible:
          E = m.num_experts
@@ -388,7 +388,7 @@ index f58885da..0503e512 100644
              continue
          tot = float(sum(counts))
          if tot <= 0.0:
-@@ -1216,10 +1247,13 @@ class BlockSparseMLP_CPU:
+@@ -1237,10 +1268,13 @@ class BlockSparseMLP_CPU:
          counts = None
          if not self.tid2eid_key:
              stats_path = os.environ.get("EXL3_MOE_CPU_SPLIT_STATS")
@@ -404,7 +404,7 @@ index f58885da..0503e512 100644
 +        if counts is not None:
              perm = sorted(range(self.num_experts), key = lambda e: -counts[e])
              self._split_perm = perm
-             if self.gated:
+             self._split_profile = [float(counts[e]) for e in perm]
 diff --git a/tests/generator/test_verify_sync.py b/tests/generator/test_verify_sync.py
 index 269e9f42..be832bcc 100644
 --- a/tests/generator/test_verify_sync.py

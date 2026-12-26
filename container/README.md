@@ -1,6 +1,6 @@
 # Container
 
-One image serves every profile with RDNA4-patched ExLlamaV3 (`a7c9ade2`, `v1.7.6` + 2 commits) and TabbyAPI (`e0a192d8`) once published and pinned in [`image.sh`](image.sh).
+One image serves every profile with RDNA4-patched ExLlamaV3 (`2ebd5193`, `v1.7.6` + 11 commits) and TabbyAPI (`e0a192d8`) once published and pinned in [`image.sh`](image.sh).
 Weights download once to the host and mount read-only. [Jump to launch commands](#run).
 
 | Profile | Selection | Shared context | Drafting |

@@ -1,7 +1,7 @@
-From 88541915d46997293846db13395f595c86f80d62 Mon Sep 17 00:00:00 2001
+From 7e1e8a02e60a50d444438640f18fcf04386f88a4 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 20:24:14 +0530
-Subject: [PATCH 31/43] Recurrent checkpoints: take inside prefill passes and
+Subject: [PATCH 33/45] Recurrent checkpoints: take inside prefill passes and
  stage asynchronously
 
 - Take the prompt's last page-boundary recurrent checkpoint inside the prefill
@@ -441,7 +441,7 @@ index 38bfee66..b5da0f7e 100644
          if self.disk_tier is not None:
              self.disk_tier.release_after_write(stashed, self._release_now)
 diff --git a/exllamav3/generator/generator.py b/exllamav3/generator/generator.py
-index 00bc6ad4..8a516626 100644
+index 920a267e..5430800c 100644
 --- a/exllamav3/generator/generator.py
 +++ b/exllamav3/generator/generator.py
 @@ -5,7 +5,7 @@ import os
@@ -453,7 +453,7 @@ index 00bc6ad4..8a516626 100644
  from ..tokenizer.tokenizer import Tokenizer
  from ..constants import PAGE_SIZE
  from ..util import cuda_sync_active
-@@ -1189,6 +1189,7 @@ class Generator:
+@@ -1192,6 +1192,7 @@ class Generator:
          if self.pipeline is not None:
              self.pipeline.flush()
          if self.recurrent_cache is not None:
@@ -461,7 +461,7 @@ index 00bc6ad4..8a516626 100644
              # The pruned checkpoints' buffers went back to the stash pool; drop them so the RAM
              # is actually returned (the next stash reallocates once). Without pruning the pool holds
              # about one checkpoint per job that just ended, which the next turn's stashes reuse
-@@ -1207,8 +1208,15 @@ class Generator:
+@@ -1210,8 +1211,15 @@ class Generator:
  
      def recurrent_checkpoint(self):
          for job in self.active_jobs:
@@ -479,7 +479,7 @@ index 00bc6ad4..8a516626 100644
  
  
      def update_visualizer(self):
-@@ -1785,6 +1793,7 @@ class Generator:
+@@ -1904,6 +1912,7 @@ class Generator:
  
      def recurrent_state_from_stashed(self, stashed: dict, position: int) -> PairedState:
          """The pair restored from a checkpoint stash (PairedState.stash) at `position`"""
@@ -487,7 +487,7 @@ index 00bc6ad4..8a516626 100644
          target = draft = None
          try:
              target = self.cache.new_from_stashed(stashed["target"], position) if self.target_recurrent else None
-@@ -1969,6 +1978,8 @@ class Generator:
+@@ -2088,6 +2097,8 @@ class Generator:
          if handoff_hot:
              set_moe_cpu_hot(config, text = False, draft = False)
          promote_tick(config.infer_params)
@@ -497,7 +497,7 @@ index 00bc6ad4..8a516626 100644
          if hosts:
              for h in hosts.values():
 diff --git a/exllamav3/generator/job.py b/exllamav3/generator/job.py
-index 0a04396a..d75056c1 100644
+index d2591cff..72ce2160 100644
 --- a/exllamav3/generator/job.py
 +++ b/exllamav3/generator/job.py
 @@ -14,6 +14,7 @@ from ..ext import exllamav3_ext as ext
@@ -508,7 +508,7 @@ index 0a04396a..d75056c1 100644
  from ..tokenizer import MMEmbedding
  from functools import lru_cache, partial
  from ..util import profile_opt
-@@ -1561,14 +1562,25 @@ class Job:
+@@ -1571,14 +1572,25 @@ class Job:
                      progress += best_match
  
              # For recurrent models, do a separate forward pass for the last page to get the latest possible checkpoint
@@ -537,7 +537,7 @@ index 0a04396a..d75056c1 100644
  
              # Exact multimodal chunking (DeepSeek-V4 vision): an image span is prefilled as
              # exactly one chunk (non-causal within itself) and never re-fed, since the
-@@ -1650,6 +1662,8 @@ class Job:
+@@ -1660,6 +1672,8 @@ class Job:
                  gen = self.generator
                  if gen.prev_ids:
                      params["prev_ids"] = prev_ids([seq], [prefill_start], gen.prev_ids)
@@ -546,7 +546,7 @@ index 0a04396a..d75056c1 100644
                  dm = gen.draft_model
                  if dm:
                      params.update(dm.draft_verifier_params)
-@@ -1665,6 +1679,9 @@ class Job:
+@@ -1675,6 +1689,9 @@ class Job:
                  then = None
                  if dm:
                      then = partial(self.update_draft_from_prefill, seq, prefill_ids, prefill_start, prefill_end)
@@ -556,7 +556,7 @@ index 0a04396a..d75056c1 100644
                  if gen.pipeline is not None and len(self.sequences) == 1:
                      gen.pipeline.prefill(prefill_ids, params, self, to_output, then)
                  else:
-@@ -1724,6 +1741,8 @@ class Job:
+@@ -1734,6 +1751,8 @@ class Job:
  
                  if recurrent_last_page:
                      self.maybe_stash_recurrent(self.generator.recurrent_cache, PAGE_SIZE)
@@ -565,7 +565,7 @@ index 0a04396a..d75056c1 100644
  
  
          if progress:
-@@ -1740,6 +1759,27 @@ class Job:
+@@ -1750,6 +1769,27 @@ class Job:
              results.append(r)
  
  
@@ -593,7 +593,7 @@ index 0a04396a..d75056c1 100644
      def update_draft_from_prefill(
          self, seq, prefill_ids: torch.Tensor, prefill_start: int, prefill_end: int, params: dict
      ):
-@@ -1942,6 +1982,19 @@ class Job:
+@@ -1952,6 +1992,19 @@ class Job:
              self._mm_exact_spans = spans
          return spans
  
@@ -613,7 +613,7 @@ index 0a04396a..d75056c1 100644
      def maybe_stash_recurrent(self, cache, interval = None):
          """
          Store the current recurrent state if the sequence is at a checkpoint boundary.
-@@ -1999,7 +2052,8 @@ class Job:
+@@ -2009,7 +2062,8 @@ class Job:
          self.drop_rolling_checkpoint()
          if self.last_recurrent_checkpoint_pos != pos:
              self.pipeline_flush()
@@ -623,7 +623,7 @@ index 0a04396a..d75056c1 100644
  
  
      def drop_rolling_checkpoint(self):
-@@ -2061,7 +2115,12 @@ class Job:
+@@ -2071,7 +2125,12 @@ class Job:
          position in the recurrent cache, or None if no eligible stash remains.
          """
          if self.rolling_stash is not None and self.rolling_stash["position"] <= target_pos:

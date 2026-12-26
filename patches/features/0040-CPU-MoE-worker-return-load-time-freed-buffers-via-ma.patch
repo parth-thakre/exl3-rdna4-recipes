@@ -1,7 +1,7 @@
-From 3fc0c21b0f350e949845b679c5ed86414cc8a20a Mon Sep 17 00:00:00 2001
+From 0bf9a5cfd909d70bae7e48300e8a1076138f6bf3 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 20:28:33 +0530
-Subject: [PATCH 38/43] CPU MoE worker: return load-time freed buffers via
+Subject: [PATCH 40/45] CPU MoE worker: return load-time freed buffers via
  malloc_trim
 
 ---
@@ -9,7 +9,7 @@ Subject: [PATCH 38/43] CPU MoE worker: return load-time freed buffers via
  1 file changed, 5 insertions(+), 1 deletion(-)
 
 diff --git a/exllamav3/model/moe_cpu_host.py b/exllamav3/model/moe_cpu_host.py
-index bf0e79f0..edea7c74 100644
+index 83bf82ce..44496818 100644
 --- a/exllamav3/model/moe_cpu_host.py
 +++ b/exllamav3/model/moe_cpu_host.py
 @@ -11,7 +11,7 @@ from ..util.backend import MOE_MEMOPS, MOE_MTILE, ROCM, moe_fused_groups
@@ -20,8 +20,8 @@ index bf0e79f0..edea7c74 100644
 +from ..util.memory import check_host_memory, malloc_trim, windows_memory_status
  from . import moe_stream_ahead
  from .moe_cpu_affinity import (plan_host_cpus, parse_host_lps, default_worker_threads,
-                               apply_process_affinity, process_cpus,
-@@ -1011,6 +1011,10 @@ def _moe_cpu_child_main(conn, model_dir, threads, stage_threads, pinned = False,
+                               apply_process_affinity, process_cpus, request_time_slice,
+@@ -1013,6 +1013,10 @@ def _moe_cpu_child_main(conn, model_dir, threads, stage_threads, pinned = False,
                  if v_bias is not None:
                      v_bias.copy_(stc.get_tensor(key + ".bias", cpu, float2half = True))
  

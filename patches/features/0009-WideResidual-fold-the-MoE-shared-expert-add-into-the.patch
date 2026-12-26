@@ -1,7 +1,7 @@
-From 7636845a0170560a67ff1215e0c9037a0b1b2d74 Mon Sep 17 00:00:00 2001
+From 10a91d0601c17d3c99c93c47f8ae587e5db78ce4 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 23:45:12 +0530
-Subject: [PATCH 09/43] WideResidual: fold the MoE shared-expert add into the
+Subject: [PATCH 09/45] WideResidual: fold the MoE shared-expert add into the
  deferred write
 
 A Shortcut MoE block summed the shared expert into the routed output with an
@@ -112,10 +112,10 @@ index 7296ef2e..6b4718e9 100644
      const c10::optional<at::Tensor>& alpha0,
      const c10::optional<at::Tensor>& w0,
 diff --git a/exllamav3/modules/block_sparse_mlp.py b/exllamav3/modules/block_sparse_mlp.py
-index a6238f7d..372c50b7 100644
+index a3ae5b29..ce7a2e6a 100644
 --- a/exllamav3/modules/block_sparse_mlp.py
 +++ b/exllamav3/modules/block_sparse_mlp.py
-@@ -1394,6 +1394,10 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -1398,6 +1398,10 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
          return ok
  
  
@@ -126,7 +126,7 @@ index a6238f7d..372c50b7 100644
      def can_issue_early(self, rows: int, params: dict) -> bool:
          """
          True when this step's CPU split job can be routed and handed to the worker before the
-@@ -2170,6 +2174,13 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -2221,6 +2225,13 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
                          ext.add_sigmoid_gate(y, z, final_hidden_states)
                      else:
                          ext.add_sigmoid_gate_proj(y, x, final_hidden_states, self.shared_gate.inner.weight)

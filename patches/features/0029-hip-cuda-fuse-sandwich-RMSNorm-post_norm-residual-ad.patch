@@ -1,7 +1,7 @@
-From 0b9096838afa71db4cb4fadfe4e3edc4f22e361f Mon Sep 17 00:00:00 2001
+From d2482cf10fec00787776a140930c9e3a1842d770 Mon Sep 17 00:00:00 2001
 From: lazm0 <359418609+lazm0@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 06:44:02 -0600
-Subject: [PATCH 29/43] hip/cuda: fuse sandwich RMSNorm (post_norm + residual
+Subject: [PATCH 29/45] hip/cuda: fuse sandwich RMSNorm (post_norm + residual
  add + next pre_norm)
 
 Upstream PR #835 by lazm0, ported onto the 62258151 recipe stack with fixes:
@@ -34,7 +34,7 @@ EXL3_SANDWICH_NORM=0 restores the separate launches.
  create mode 100644 tests/kernels/norm/test_rms_norm_sandwich.py
 
 diff --git a/doc/env_vars.md b/doc/env_vars.md
-index 12d0da08..1750d65b 100644
+index e03189d4..b142888c 100644
 --- a/doc/env_vars.md
 +++ b/doc/env_vars.md
 @@ -120,6 +120,12 @@ disabled for ROCm CPU-split decode where cross-stream `hipEvent` synchronization
@@ -51,7 +51,7 @@ index 12d0da08..1750d65b 100644
  
  Launch-count folds for the mHC hyper-connection sites (DeepSeek V4, GLM 5.3) at decode row counts
 diff --git a/exllamav3/exllamav3_ext/bindings.cpp b/exllamav3/exllamav3_ext/bindings.cpp
-index a8c4b375..475df257 100644
+index 4d5142d6..58dfaff9 100644
 --- a/exllamav3/exllamav3_ext/bindings.cpp
 +++ b/exllamav3/exllamav3_ext/bindings.cpp
 @@ -121,6 +121,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)

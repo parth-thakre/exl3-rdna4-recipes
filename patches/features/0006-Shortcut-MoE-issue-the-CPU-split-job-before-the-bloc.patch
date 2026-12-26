@@ -1,7 +1,7 @@
-From 9e00b1fe810025e9ad81e01e2d7e283b9416acc8 Mon Sep 17 00:00:00 2001
+From 5337e65d883bb45d22564f198b9b9fffc01f142c Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 23:04:49 +0530
-Subject: [PATCH 06/43] Shortcut MoE: issue the CPU split job before the
+Subject: [PATCH 06/45] Shortcut MoE: issue the CPU split job before the
  block's mixer
 
 NemoChonk's Latent Shortcut MoE routes on the pre-attention residual
@@ -23,14 +23,14 @@ output (3 prompts x 256 tokens); MTP d3 bs1 69.3 -> 78.2, bs2 99.0 -> 118.3.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- exllamav3/modules/block_sparse_mlp.py     | 262 ++++++++++++++--------
+ exllamav3/modules/block_sparse_mlp.py     | 287 +++++++++++++---------
  exllamav3/modules/transformer.py          |  22 +-
- tests/modules/test_nemochonk_moe_early.py |  90 ++++++++
- 3 files changed, 273 insertions(+), 101 deletions(-)
+ tests/modules/test_nemochonk_moe_early.py |  90 +++++++
+ 3 files changed, 286 insertions(+), 113 deletions(-)
  create mode 100644 tests/modules/test_nemochonk_moe_early.py
 
 diff --git a/exllamav3/modules/block_sparse_mlp.py b/exllamav3/modules/block_sparse_mlp.py
-index e4bf4134..a6238f7d 100644
+index 3b5c7736..a3ae5b29 100644
 --- a/exllamav3/modules/block_sparse_mlp.py
 +++ b/exllamav3/modules/block_sparse_mlp.py
 @@ -66,6 +66,10 @@ def _index_accum(dst: torch.Tensor, idx: torch.Tensor, src: torch.Tensor):
@@ -44,7 +44,7 @@ index e4bf4134..a6238f7d 100644
  @dataclass
  class FusedBuffers:
      temp_state_g: torch.Tensor
-@@ -1390,6 +1394,56 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -1394,6 +1398,56 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
          return ok
  
  
@@ -101,7 +101,7 @@ index e4bf4134..a6238f7d 100644
      @override
      def forward(
          self,
-@@ -1398,6 +1452,9 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -1402,6 +1456,9 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
          out_dtype: torch.dtype | None = None
      ) -> torch.Tensor:
  
@@ -111,20 +111,14 @@ index e4bf4134..a6238f7d 100644
          if self.alt_residual_channel:
              y = params["residual"].view(-1, self.hidden_size)
          else:
-@@ -1447,106 +1504,113 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
+@@ -1451,118 +1508,126 @@ class BlockSparseMLP(BlockSparseMLP_CPU, Module):
          # through BC_GatedMLP's own multi-row graph ahead of the kernel (see mlp.py)
          bszn_eligible = self.bc is not None and bsz <= self._bszn_max()
  
 -        # Routing
 -        if self.router_pre_norm:
 -            z = self.router_pre_norm.forward(y, params, out_dtype = torch.half)
-+        if early is not None:
-+            # Routed, projected and submitted ahead of the mixer (issue_early)
-+            _, y, selected_experts, routing_weights, cpu_partial, cpu_pending = early
-+            sens_weights = None
-+            aff_w = None
-+            aff = None
-         else:
+-        else:
 -            z = y
 -
 -        routing_cfg = router_lora_cfg or self.routing_cfg
@@ -140,7 +134,14 @@ index e4bf4134..a6238f7d 100644
 -                self.bcast_weights_bsz1 = torch.empty((1, self.num_experts_per_tok), dtype = torch.half, device = self.device)
 -            selected_experts = self.bcast_sel_bsz1
 -            routing_weights = self.bcast_weights_bsz1
--        else:
++        if early is not None:
++            # Routed, projected and submitted ahead of the mixer (issue_early)
++            _, y, selected_experts, routing_weights, cpu_partial, cpu_pending = early
++            sens_weights = None
++            aff_w = None
++            aff = None
++            latent_routed_cap = False
+         else:
 -            selected_experts = torch.empty((bsz, self.num_experts_per_tok), dtype = torch.long, device = self.device)
 -            routing_weights = torch.empty((bsz, self.num_experts_per_tok), dtype = torch.half, device = self.device)
 -
@@ -153,26 +154,38 @@ index e4bf4134..a6238f7d 100644
 -            y = self.latent_in.forward(y, params)
 -
 -        # Calibration with every expert active: the routing the model would actually do, as dense per-expert
--        # row weights (zero where an expert is not selected), weights the experts' output sensitivity and,
--        # with affinity-weighted expert Hessians (convert.py --moe_affinity_eps), their Hessians
+-        # row weights (zero where an expert is not selected), weights the experts' output sensitivity,
+-        # latent_out's routed input sum (so latent_out is calibrated on the true top-K sum rather than the
+-        # diluted all-experts sum) and, with affinity-weighted expert Hessians (convert.py --moe_affinity_eps),
+-        # their Hessians
 -        aff = params.get("moe_affinity")
+-        pass_qmaps = params.get("capture_qmaps")
+-        latent_routed_cap = (
+-            self.routing_gate is not None and
+-            bool(params.get("activate_all_experts")) and
+-            self.latent_out is not None and
+-            "capture" in params and
+-            bool(self.latent_out.qmap) and
+-            (pass_qmaps is None or self.latent_out.qmap in pass_qmaps)
+-        )
 -        sens_weights = None
 -        aff_w = None
 -        if self.routing_gate is not None and params.get("activate_all_experts"):
 -            need_sens = "capture_sens" in params and self.gated
--            if need_sens or aff is not None:
+-            if need_sens or aff is not None or latent_routed_cap:
 -                sel, w = self.routing_fn(
 -                    bsz, routing_cfg, z, {k: v for k, v in params.items() if k != "activate_all_experts"})
 -                routed_w = torch.zeros((bsz, self.num_experts), dtype = torch.float, device = y.device)
 -                routed_w.scatter_(1, sel, w.float())
 -                if need_sens:
 -                    sens_weights = routed_w
+-                if latent_routed_cap:
+-                    routing_weights = routed_w.gather(1, selected_experts).to(routing_weights.dtype)
 -                if aff is not None:
 -                    aff_w = routed_w.clamp_min(0)
 -                    # Keep the per-expert weight sums and a fixed random sample of (expert input, routing) rows
 -                    # for the per-expert gate/up Hessians, built from the sample just before quantization (see
 -                    # conversion/moe_affinity.py). Once per module when the capture runs in passes
--                    pass_qmaps = params.get("capture_qmaps")
 -                    if pass_qmaps is None or self.ups[0].qmap in pass_qmaps:
 -                        st = aff["layers"].setdefault(self.key, {"x": [], "sel": [], "w": [], "psum": 0.0, "rows": 0})
 -                        st["psum"] = st["psum"] + routed_w.sum(0)
@@ -253,26 +266,38 @@ index e4bf4134..a6238f7d 100644
 +                y = self.latent_in.forward(y, params)
 +
 +            # Calibration with every expert active: the routing the model would actually do, as dense per-expert
-+            # row weights (zero where an expert is not selected), weights the experts' output sensitivity and,
-+            # with affinity-weighted expert Hessians (convert.py --moe_affinity_eps), their Hessians
++            # row weights (zero where an expert is not selected), weights the experts' output sensitivity,
++            # latent_out's routed input sum (so latent_out is calibrated on the true top-K sum rather than the
++            # diluted all-experts sum) and, with affinity-weighted expert Hessians (convert.py --moe_affinity_eps),
++            # their Hessians
 +            aff = params.get("moe_affinity")
++            pass_qmaps = params.get("capture_qmaps")
++            latent_routed_cap = (
++                self.routing_gate is not None and
++                bool(params.get("activate_all_experts")) and
++                self.latent_out is not None and
++                "capture" in params and
++                bool(self.latent_out.qmap) and
++                (pass_qmaps is None or self.latent_out.qmap in pass_qmaps)
++            )
 +            sens_weights = None
 +            aff_w = None
 +            if self.routing_gate is not None and params.get("activate_all_experts"):
 +                need_sens = "capture_sens" in params and self.gated
-+                if need_sens or aff is not None:
++                if need_sens or aff is not None or latent_routed_cap:
 +                    sel, w = self.routing_fn(
 +                        bsz, routing_cfg, z, {k: v for k, v in params.items() if k != "activate_all_experts"})
 +                    routed_w = torch.zeros((bsz, self.num_experts), dtype = torch.float, device = y.device)
 +                    routed_w.scatter_(1, sel, w.float())
 +                    if need_sens:
 +                        sens_weights = routed_w
++                    if latent_routed_cap:
++                        routing_weights = routed_w.gather(1, selected_experts).to(routing_weights.dtype)
 +                    if aff is not None:
 +                        aff_w = routed_w.clamp_min(0)
 +                        # Keep the per-expert weight sums and a fixed random sample of (expert input, routing) rows
 +                        # for the per-expert gate/up Hessians, built from the sample just before quantization (see
 +                        # conversion/moe_affinity.py). Once per module when the capture runs in passes
-+                        pass_qmaps = params.get("capture_qmaps")
 +                        if pass_qmaps is None or self.ups[0].qmap in pass_qmaps:
 +                            st = aff["layers"].setdefault(self.key, {"x": [], "sel": [], "w": [], "psum": 0.0, "rows": 0})
 +                            st["psum"] = st["psum"] + routed_w.sum(0)
