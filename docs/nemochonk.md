@@ -4,7 +4,7 @@
 
 **NemoChonk-Nano-95B-A7B-Preview** (Mistral 5 Nano) is a 95.2B-total / 6.7B-active hybrid MoE multimodal reasoning model combining 3-stream WideResidual connections, Gated DeltaProduct linear attention, NoPE Sparse MQA, 512 routed experts per layer, an MTP head, and Pixtral Vision.
 
-In turboderp's self-calibrated **EXL3 `2.60 bpw`** quant (`0.0376` KLD, 34.1 GB / 31.8 GiB), it fits cleanly on a single **16 GB RX 9070 XT** paired with **32 GB of host RAM** (`380/512` routed experts on the CPU at `256k` Q4 KV with `CHUNK=12288`, `EXL3_MOE_EXPERT_CACHE=1`, and layer-streamed Pixtral vision `EXL3_VISION_STREAM=auto`). On the shipped ExLlamaV3 `v1.7.6+` (`2ebd5193`, 45-commit RDNA4 + Zen 5 AVX-512 stack; pure ExLlamaV3 + MIT FLA, `EXL3_ROCM_GDN_PREFILL=0`), live pinned-TabbyAPI (`e0a192d8`) serving hits **4,182–4,471 tok/s** cold prompt prefill across **8k–250k** (**4/4** needles, `16,214 MiB` 50 ms single-stream peak VRAM / `16,237 MiB` during 2-slot `20k+30k` with 1 recovered retry; 0 single-stream retries; `4,024–4,630 tok/s` across the full 6-depth `a7c9ade2` sweep) and **115.1 tok/s** coding / **122.2 tok/s** explanation solo decode (400-token runs; `99.3–120.0 tok/s` across `8k–250k`), with Pixtral vision kept ON by default at **0 MiB idle RAM/VRAM**.
+In turboderp's self-calibrated **EXL3 `2.60 bpw`** quant (`0.0376` KLD, 34.1 GB / 31.8 GiB), it fits cleanly on a single **16 GB RX 9070 XT** paired with **32 GB of host RAM** (`380/512` routed experts on the CPU at `256k` Q4 KV with `CHUNK=12288`, `EXL3_MOE_EXPERT_CACHE=1`, and layer-streamed Pixtral vision `EXL3_VISION_STREAM=auto`). On the ExLlamaV3 `v1.7.6+` (`2ebd5193`, 45-commit RDNA4 + Zen 5 AVX-512 stack; pure ExLlamaV3 + MIT FLA, `EXL3_ROCM_GDN_PREFILL=0`), live pinned-TabbyAPI (`e0a192d8`) serving hits **4,182–4,471 tok/s** cold prompt prefill across **8k–250k** (**4/4** needles, `16,214 MiB` 50 ms single-stream peak VRAM / `16,237 MiB` during 2-slot `20k+30k` with 1 recovered retry; 0 single-stream retries; `4,024–4,630 tok/s` across the full 6-depth `a7c9ade2` sweep) and **115.1 tok/s** coding / **122.2 tok/s** explanation solo decode (400-token runs; `94.9–117.8 T/s` server decode across `8k–250k`; measured 7–9% lower than the `a7c9ade2` TabbyAPI `88e237f` run, unattributed), with Pixtral vision kept ON by default at **0 MiB idle RAM/VRAM**.
 
 ---
 
@@ -88,13 +88,13 @@ Even at `"low"`, NemoChonk still spends ~85% of its tokens thinking (`116.9k` re
 
 Measured directly on the 45-commit `2ebd5193` stack (`2ebd5193` + `0001`–`0045`, benchmarked `3cc0ca4e` / tree `237697a1`; final tip adds only opt-in Tree-16 exception-rollback hardening and tests) with pinned TabbyAPI `e0a192d8`, `setup/env.sh` + `serve/run_tabby_nemochonk.sh` runtime defaults (`EXL3_GEMV_WMMA=1`, `EXL3_DEC_Q4W=0`, `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:False`), and continuous 50 ms sysfs VRAM polling on Parth's dedicated 16 GB RX 9070 XT (`gfx1201`, ROCm 7.2) + Ryzen 7 9700X (32 GB DDR5): `CHUNK=12288`, `SPLIT=380`, `NOSWAP=1`, `VISION=1`, `EXL3_MOE_EXPERT_CACHE=1`, `EXL3_VISION_STREAM=auto`, `EXL3_ROCM_GDN_PREFILL=0`, 256k Q4 KV, pre-seeded `expert_stats`. Ready in `21.07 s` (`14,094.7 MiB` VRAM after load); **4/4** needles recalled verbatim, **0** server errors, **0** single-stream allocator retries (**1** recovered `158 MiB` retry during 2-slot `20k+30k`, `16,236.6 MiB` 50 ms peak), and Pixtral OCR (`"CHONK-7319-LIME"`), tool calling, JSON schema, 2-slot concurrency, and prefix reuse (`0.13 s`) all passed ([full cross-model check](../notes/measurements.md#2ebd5193-since-2026-12-26)):
 
-| Prompt depth (`3cc0ca4e`, `CHUNK=12288`, `SPLIT=380`, `256k`) | Cold prefill (`tok/s`) | TTFT | Decode (`tok/s`) | 50 ms Peak VRAM | Notes |
+| Prompt depth (`3cc0ca4e`, `CHUNK=12288`, `SPLIT=380`, `256k`) | Cold prefill (`tok/s`) | TTFT | Server decode (`T/s`) | 50 ms Peak VRAM | Notes |
 |---:|---:|---:|---:|---:|---|
-| 8k (`8,168` tok) | 4,392 | 1.86 s | 99.3 | 15,767 MiB | Needle PASS |
-| 64k (`65,477` tok) | 4,371 | 14.98 s | 108.9 | 16,210 MiB | Needle PASS |
-| 128k (`131,046` tok) | **4,471** | 29.31 s | 120.0 | 16,214 MiB | Needle PASS |
-| 250k (`255,330` tok) | **4,182** | 61.05 s | 115.7 | **16,214 MiB** | Needle PASS (`16,114 MiB` post-req; `16,237 MiB` mid-2-slot) |
-| Solo decode (1 code + 1 prose, 400 tok each) | — | 0.17 s / 0.20 s | **115.1** / **122.2** | 16,114 MiB | Python LRU cache (51% accept) · B-tree explanation (55% accept) |
+| 8k (`8,168` tok) | 4,392 | 1.86 s | 94.9 (46 tok) | 15,767 MiB | Needle PASS |
+| 64k (`65,477` tok) | 4,371 | 14.98 s | 107.9 (256 tok) | 16,210 MiB | Needle PASS |
+| 128k (`131,046` tok) | **4,471** | 29.31 s | 117.8 (147 tok) | 16,214 MiB | Needle PASS |
+| 250k (`255,330` tok) | **4,182** | 61.05 s | 113.8 (129 tok) | **16,214 MiB** | Needle PASS (`16,114 MiB` post-req; `16,237 MiB` mid-2-slot) |
+| Solo decode (1 code + 1 prose, 400 tok each) | — | 0.17 s / 0.20 s | **114.2** / **120.8** (`115.1` / `122.2` client) | 16,114 MiB | Python LRU cache (51% accept) · B-tree explanation (55% accept); 7–9% lower than `a7c9ade2`/`88e237f`, unattributed |
 
 ### Full 6-depth `8k–250k` & preset sweep on `a7c9ade2` 43-commit stack (`35cba8d0`, 2026-12-25)
 

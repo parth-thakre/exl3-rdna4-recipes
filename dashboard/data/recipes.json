@@ -319,7 +319,7 @@
       ],
       "metrics": {
         "code_1x_tps": 115.1,
-        "code_1x_range": "115.1 (400-tok Python LRU cache run on 3cc0ca4e + TabbyAPI e0a192d8 at 256k); 99.3–120.0 across 8k–250k depth",
+        "code_1x_range": "115.1 client / 114.2 server (400-tok Python LRU cache run on 3cc0ca4e + TabbyAPI e0a192d8 at 256k; 7.3% below a7c9ade2/88e237f, unattributed); 94.9–117.8 T/s server across 8k–250k depth",
         "code_max_batch_tps": 139.6,
         "code_max_batch_range": "139.6 (2x, 256k, v1.7.5); 142–150 with CTX=128k SPLIT=352 (v1.7.5); 99.8 in the v1.7.5 container check",
         "prose_tps": "122.2 (400-tok B-tree explanation run on 3cc0ca4e + TabbyAPI e0a192d8)",
