@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Keep to rect elements. The tray renders this same artwork at 22 to 64 pixels. -->
+  <rect x="4" y="4" width="10" height="30" rx="2" fill="#BCA7FF"/>
+  <rect x="50" y="4" width="10" height="30" rx="2" fill="#BCA7FF"/>
+  <rect x="10" y="9" width="10" height="21" rx="1" fill="#BCA7FF"/>
+  <rect x="44" y="9" width="10" height="21" rx="1" fill="#BCA7FF"/>
+  <rect x="3" y="15" width="58" height="43" rx="16" fill="#BCA7FF"/>
+  <rect x="7" y="8" width="5" height="18" rx="0" fill="#211830"/>
+  <rect x="52" y="8" width="5" height="18" rx="0" fill="#211830"/>
+  <rect x="11" y="12" width="6" height="14" rx="0" fill="#211830"/>
+  <rect x="47" y="12" width="6" height="14" rx="0" fill="#211830"/>
+  <rect x="9" y="15" width="5" height="10" rx="1" fill="#FF92A2"/>
+  <rect x="50" y="15" width="5" height="10" rx="1" fill="#FF92A2"/>
+  <rect x="6" y="18" width="52" height="37" rx="14" fill="#211830"/>
+  <rect x="14" y="27" width="12" height="12" rx="4" fill="#FFD370"/>
+  <rect x="38" y="27" width="12" height="12" rx="4" fill="#FFD370"/>
+  <rect x="21" y="27" width="3" height="9" rx="1" fill="#211830"/>
+  <rect x="40" y="27" width="3" height="9" rx="1" fill="#211830"/>
+  <rect x="29" y="40" width="6" height="4" rx="1" fill="#FF92A2"/>
+  <rect x="25" y="44" width="6" height="2" rx="1" fill="#FAD1BD"/>
+  <rect x="33" y="44" width="6" height="2" rx="1" fill="#FAD1BD"/>
+  <rect x="0" y="40" width="14" height="3" rx="1" fill="#D9D1F2"/>
+  <rect x="50" y="40" width="14" height="3" rx="1" fill="#D9D1F2"/>
+  <rect x="3" y="46" width="13" height="3" rx="1" fill="#D9D1F2"/>
+  <rect x="48" y="46" width="13" height="3" rx="1" fill="#D9D1F2"/>
+</svg>

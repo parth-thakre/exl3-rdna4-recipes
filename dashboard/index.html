@@ -1,69 +1,104 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-runtime="standalone">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark light">
-  <meta name="theme-color" content="#101317">
-  <title>EXL3 on RDNA4: run, wire up and watch local LLMs on the RX 9070 XT</title>
-  <meta name="description" content="Pick an ExLlamaV3 recipe that fits your RX 9070 XT, copy the launch command, configure Pi, OpenCode, Codex or Claude Code for it, watch every request live, and fix what goes wrong.">
-  <script>
-    /* Resolve theme before first paint: saved choice, else OS preference. */
-    (function () {
-      var t = null;
-      try { t = JSON.parse(localStorage.getItem('exl3-rdna4:theme')); } catch (e) { t = null; }
-      if (t !== 'light' && t !== 'dark') t = window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
-      document.documentElement.setAttribute('data-theme', t);
-    })();
-  </script>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23101317'/%3E%3Crect x='4' y='4' width='8' height='8' rx='1' fill='%23ff8a4c'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./styles.css">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light dark">
+  <title>RDNA4 Lab</title>
+  <link rel="icon" href="./ui/nemo.svg">
+  <link rel="stylesheet" href="./ui/styles.css">
+  <script type="module" src="./ui/app.js"></script>
 </head>
 <body>
-  <a class="skip-link" href="#main">Skip to content</a>
-
-  <header class="top" role="banner">
-    <div class="wrap top__row">
-      <a class="brand" href="#picker" aria-label="EXL3 on RDNA4, recipes">
-        <svg class="brand__mark" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
-          <rect x="3.5" y="3.5" width="13" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/>
-          <rect x="7" y="7" width="6" height="6" rx="1" class="brand__core"/>
-          <path d="M7 1v2.5M10 1v2.5M13 1v2.5M7 16.5V19M10 16.5V19M13 16.5V19M1 7h2.5M1 10h2.5M1 13h2.5M16.5 7H19M16.5 10H19M16.5 13H19" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-        </svg>
-        <span class="brand__name">EXL3 on RDNA4</span>
-      </a>
-      <nav class="tabs" role="tablist" id="main-tabs" aria-label="Sections">
-        <button class="tab" role="tab" id="tab-picker" aria-controls="view-picker" aria-selected="true" data-view="picker">Recipes</button>
-        <button class="tab" role="tab" id="tab-setup" aria-controls="view-setup" aria-selected="false" tabindex="-1" data-view="setup">Setup</button>
-        <button class="tab" role="tab" id="tab-live" aria-controls="view-live" aria-selected="false" tabindex="-1" data-view="live">Live</button>
-        <button class="tab" role="tab" id="tab-troubleshoot" aria-controls="view-troubleshoot" aria-selected="false" tabindex="-1" data-view="troubleshoot">Fixes</button>
-        <button class="tab" role="tab" id="tab-benchmarks" aria-controls="view-benchmarks" aria-selected="false" tabindex="-1" data-view="benchmarks">Benchmarks</button>
-      </nav>
-      <div class="top__tools">
-        <a class="srvchip" id="conn-strip" href="#live">Not connected</a>
-        <button type="button" class="icon-btn" id="theme-toggle" aria-label="Switch theme">
-          <svg class="icon-btn__moon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M15.5 12.3A6.5 6.5 0 0 1 7.7 4.5a6.5 6.5 0 1 0 7.8 7.8Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
-          <svg class="icon-btn__sun" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="10" cy="10" r="3.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 1.8v2.2M10 16v2.2M1.8 10H4M16 10h2.2M4.2 4.2l1.6 1.6M14.2 14.2l1.6 1.6M4.2 15.8l1.6-1.6M14.2 5.8l1.6-1.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-        </button>
-        <a class="gh" id="gh-link" href="#" target="_blank" rel="noopener noreferrer" hidden>GitHub</a>
+  <a class="skip" href="#content">Skip to content</a>
+  <div id="workspace">
+    <aside id="sidebar" aria-label="RDNA4 Lab">
+      <div class="brand">
+        <img src="./ui/nemo.svg" width="22" height="22" alt="">RDNA4 Lab
+        <span id="demo" hidden>Demo</span>
+        <button class="quiet mobile" id="close-menu" aria-label="Close sidebar" data-icon="close"></button>
       </div>
+      <nav aria-label="Main">
+        <a href="#models"><span data-icon="models"></span>Models</a>
+        <a href="#activity"><span data-icon="activity"></span>Activity</a>
+        <a href="#benchmarks"><span data-icon="bars"></span>Benchmarks</a>
+        <a href="#apps"><span data-icon="apps"></span>Apps</a>
+        <a href="#settings"><span data-icon="health"></span>Health</a>
+      </nav>
+      <section id="shortcuts" aria-label="Quick open" hidden>
+        <h2>Quick open</h2>
+        <div id="links"></div>
+      </section>
+      <section id="api" aria-label="OpenAI-compatible API">
+        <h2>Local API</h2>
+        <button class="copy-value" data-action="copy-command" id="endpoint" title="Copy base URL">
+          <span></span><span data-icon="copy"></span>
+        </button>
+        <button class="copy-value" data-action="copy-command" data-id="exl3-local" title="Copy model ID" aria-label="Copy model ID exl3-local">
+          exl3-local<span data-icon="copy"></span>
+        </button>
+      </section>
+      <div class="sidebar-foot">
+        <a href="https://github.com/parth-thakre/exl3-rdna4-recipes#readme" target="_blank" rel="noopener noreferrer">Docs <span data-icon="external"></span></a>
+        <div class="segments" role="group" aria-label="Theme">
+          <button data-action="theme" data-id="system" aria-label="System" title="System" data-icon="screen"></button>
+          <button data-action="theme" data-id="dark" aria-label="Dark" title="Dark" data-icon="moon"></button>
+          <button data-action="theme" data-id="light" aria-label="Light" title="Light" data-icon="sun"></button>
+        </div>
+      </div>
+    </aside>
+    <div id="canvas">
+      <header>
+        <button id="menu" class="mobile quiet" aria-label="Open sidebar" aria-haspopup="dialog" data-icon="menu"></button>
+        <h1>Models</h1>
+        <div id="toolbar"></div>
+        <button class="quiet" id="monitor" aria-controls="inspector" title="GPU and activity" aria-label="GPU and activity">
+          <span id="compact-speed"></span><span data-icon="panel"></span><span id="close-monitor" hidden>Close</span>
+        </button>
+      </header>
+      <main id="content" tabindex="-1">
+        <div id="connection" role="status"></div>
+        <p class="notice" id="readonly" hidden>Read only. Launch RDNA4 Lab from your app menu to make changes.</p>
+        <div id="alerts" role="alert"></div>
+        <div id="subnav" role="navigation" aria-label="Section"></div>
+        <div id="tools" hidden></div>
+        <div id="view"><progress aria-label="Checking hardware"></progress></div>
+      </main>
+      <aside id="inspector" aria-label="GPU and activity">
+        <div class="usage">
+          <img class="nemo" src="./ui/nemo.png" alt="" width="109" height="72">
+          <section class="device">
+            <a href="#settings" class="line hardware" title="Open system health">
+              <span data-icon="gpu"></span><strong id="gpu-name">Graphics</strong><span id="temperature"></span>
+            </a>
+            <div class="line"><span>VRAM</span><span id="memory"></span></div>
+            <div class="meter" aria-hidden="true"><div id="vram-fill"></div></div>
+            <div id="free"></div>
+          </section>
+          <section class="session">
+            <div class="line server">
+              <span id="server-state" class="dot"></span><strong id="model-name">Connecting…</strong>
+              <div id="quick"></div>
+            </div>
+            <div class="line"><span id="phase">Generation</span><span id="speed">—</span></div>
+            <div id="uptime"></div>
+          </section>
+          <section class="hour">
+            <div class="line"><span>Last hour</span><span id="requests"></span></div>
+            <div id="chart" role="group" aria-label="Tokens per five minutes, oldest first. Use left and right arrows to explore. Press Enter to open Activity."></div>
+            <div class="line"><span id="totals"></span><a href="#activity" id="activity-link">Activity <span data-icon="chevron"></span></a></div>
+          </section>
+        </div>
+      </aside>
     </div>
-  </header>
-
-  <main id="main" class="wrap main" tabindex="-1">
-    <div id="load-state" class="load-state" role="status" aria-live="polite">Loading recipes…</div>
-    <section id="view-picker" class="view" role="tabpanel" aria-labelledby="tab-picker" hidden></section>
-    <section id="view-setup" class="view" role="tabpanel" aria-labelledby="tab-setup" hidden></section>
-    <section id="view-live" class="view" role="tabpanel" aria-labelledby="tab-live" hidden></section>
-    <section id="view-troubleshoot" class="view" role="tabpanel" aria-labelledby="tab-troubleshoot" hidden></section>
-    <section id="view-benchmarks" class="view" role="tabpanel" aria-labelledby="tab-benchmarks" hidden></section>
-  </main>
-
-  <footer class="foot" id="footer"></footer>
-
-  <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
-  <div class="toast" id="toast" role="status" aria-live="polite"></div>
-
-  <script src="./app.js" defer></script>
+  </div>
+  <footer>
+    <div id="jobs"></div>
+    <div role="status" id="feedback"></div>
+  </footer>
+  <div role="status" id="announcement" class="sr"></div>
+  <dialog id="modal" aria-labelledby="dialog-title"></dialog>
+  <dialog id="drawer" aria-label="Navigation"></dialog>
 </body>
 </html>

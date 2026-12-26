@@ -1,18 +1,22 @@
-# Packaging EXL3 Companion
+# Install RDNA4 Lab on Linux
 
-One command, `exl3-companion`, and three packages of it for x86-64 Linux. It needs an RX 9070 or RX 9070 XT, and Docker or
-Podman.
+Get one x86-64 package from [GitHub Releases](https://github.com/parth-thakre/exl3-rdna4-recipes/releases). You'll need Docker or Podman to run a model. The inference container and weights download separately when you choose a model.
 
-| Package | For | Install |
+| Distribution | File | Terminal install or launch |
 |---|---|---|
-| `EXL3-Companion-x86_64.AppImage` | any distribution; includes Python | `chmod +x` it, then double-click |
-| `exl3-companion-*.rpm` | Fedora | `sudo dnf install ./exl3-companion-*.rpm` |
-| `exl3-companion_*.deb` | Debian 12+, Ubuntu 24.04+ | `sudo apt install ./exl3-companion_*.deb` |
+| x86-64 Linux | `RDNA4-Lab-x86_64.AppImage` | `chmod +x RDNA4-Lab-x86_64.AppImage && ./RDNA4-Lab-x86_64.AppImage` |
+| Fedora | `RDNA4-Lab-x86_64.rpm` | `sudo dnf install ./RDNA4-Lab-x86_64.rpm` |
+| Debian 12+, Ubuntu 24.04+ | `RDNA4-Lab-amd64.deb` | `sudo apt install ./RDNA4-Lab-amd64.deb` |
 
-The `.rpm` and `.deb` need Python 3.11 or newer, so use the AppImage on Ubuntu 22.04. Where FUSE is missing, unpack the
-AppImage with `--appimage-extract` and run `squashfs-root/AppRun`.
+To verify a download, save `SHA256SUMS` from the same release alongside the file. Run `sha256sum --check --ignore-missing SHA256SUMS` in that directory and check for `OK` next to your package.
+
+The RPM and DEB need Python 3.11 or newer. Launch **RDNA4 Lab** from your app menu after installation. The AppImage includes Python and runs directly. If FUSE is unavailable, run `./RDNA4-Lab-x86_64.AppImage --appimage-extract` and open `squashfs-root/AppRun`. Keep the extracted folder in place.
+
+[Choose a model and connect your apps](../docs/companion.md#pick-your-first-model)
 
 ## Commands
+
+The installed command and package name remain `exl3-companion`. For the AppImage, replace the command name below with `./RDNA4-Lab-x86_64.AppImage`. From a checkout, use `packaging/exl3-companion`.
 
 | Command | What it does |
 |---|---|
@@ -34,9 +38,16 @@ AppImage with `--appimage-extract` and run `squashfs-root/AppRun`.
 - **The tray icon** needs a desktop with a tray. Stock GNOME has none; opening the app again always brings back the page.
 - **Nothing starts at login.** For your own autostart entry, use the AppImage's own path, not one under `/tmp/.mount_*`.
 
+## Remove the app
+
+Quit the app from the tray or run the launcher with `stop --all` first. Delete the AppImage or remove `exl3-companion` with your package manager. Downloaded weights, container images, and user settings stay on disk.
+
 ## Building
 
+A full build needs Git, Bash, curl, file, Rust with the `x86_64-unknown-linux-musl` target, and [nFPM](https://github.com/goreleaser/nfpm/releases). Run from the repository root. The local build never pushes a tag or publishes downloads.
+
 ```bash
+packaging/build_release.sh              # all three packages, checksums, and release notes
 packaging/build_appimage.sh             # needs cargo, curl and git
 packaging/build_packages.sh             # also needs nfpm: https://github.com/goreleaser/nfpm/releases
 packaging/build_appimage.sh --dry-run   # only assemble the AppDir, without downloading or compiling
@@ -55,8 +66,9 @@ From a checkout, `packaging/exl3-companion open` works without building anything
 
 1. Set the new version in `serve/tabby_telemetry.py` (`VERSION`) and `packaging/tray/Cargo.toml`, then run `cargo check` in
    `packaging/tray` to update its lock file. `open` compares this number, so every release needs a new one.
-2. Push the tag `companion-v<version>`. `.github/workflows/companion-release.yml` tests, builds and publishes. A version
-   with a hyphen, such as `1.2.0-rc1`, becomes a pre-release and doesn't replace the latest one.
+2. Write `packaging/releases/<version>.md`. Check the profiles, benchmarks, and pinned inference image against the code being released. Run `.github/scripts/check_image.sh` with the pinned image commit available locally.
+3. Run `packaging/build_release.sh` and check the files in `packaging/dist/`. A manual run of the `companion-release` workflow also builds and tests packages without publishing a release.
+4. When ready to publish, push the tag `companion-v<version>`. The workflow rebuilds, verifies the checksums and publishes the three packages with the release notes. A version with a hyphen, such as `1.2.0-rc1`, becomes a pre-release and keeps the last stable version as latest.
 
 Packages hold only files that git tracks, so `git add` a new file before you build.
 

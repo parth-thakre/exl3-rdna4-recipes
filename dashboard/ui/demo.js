@@ -9,10 +9,20 @@ const system = {
 };
 const default_mode = system.gpu.held_mib >= 200 ? 'desktop' : 'full_gpu';
 function recipe(k, slots, fit, note, env = {CTX:k + 'k'}, speed = {}) {
-  return {...speed, context:k * 1024 - 256, slots, fit, note, env, fit_reason:fit === 'good' ? null : note};
+  return {...speed, supported:fit !== 'none', context:k * 1024 - 256, slots, fit, note, env, fit_reason:fit === 'good' ? null : note};
 }
+// Demo metadata mirrors the catalog without requiring a running server.
+const specs = {
+  'qwen4-256k': ['Qwen4-35B-A3B-EXL3-3.65bpw', 32, 16, 16, 2200, 900],
+  'qwen4-1m': ['Qwen4-35B-A3B-EXL3-3.65bpw', 32, 20, 20, null, 150],
+  'glimmer-256k': ['Muse-Glimmer-1.5-30B-EXL3-3.0bpw', 16, 6, 6, 950, 100],
+  'glimmer-128k': ['Muse-Glimmer-1.5-30B-EXL3-3.5bpw', 16, 6, 6, 950, 100],
+  'qwen38-96k': ['Qwen3.8-27B-EXL3-SC3.0bpw-H4', 16, 6, 6, 2100, 1000],
+  'inkling-128k': ['Inkling-2-Mini-EXL3-3.6bpw', 16, 6, 6, 1000, 100],
+  'nemochonk-256k': ['NemoChonk-Nano-95B-A7B-EXL3-SC2.60bpw', 32, 27, 25.2, 1100, 100],
+};
 const models = [
-  ['nemochonk-256k', 'NemoChonk 95B', 34.1, 114.4,
+  ['nemochonk-256k', 'NemoChonk 95B', 34.1, 97,
     recipe(256, 2, 'tight', '400 experts per layer in RAM to leave desktop headroom.', {SPLIT:'400', CHUNK:'8192'}, {speed_tps:null}),
     recipe(256, 2, 'tight', '368 experts per layer in RAM with 8,192-token chunks. Close other apps first.', {SPLIT:'368', CHUNK:'8192'})],
   ['glimmer-256k', 'Muse-Glimmer 1.5', 16.3, 128.2,
@@ -33,10 +43,16 @@ const models = [
   ['qwen4-1m', 'Qwen4 35B · 1M', 39.6, 98.2,
     recipe(1024, 1, 'none', '1M context requires Full GPU and a free card.', {}),
     recipe(1024, 1, 'good', '1M context for a single request on a free card.', {CTX:'1m', SPLIT:'240'})]
-].map(([id,name,download_gb,speed_tps,desktop,full_gpu]) => ({
-  id,name,download_gb,vision:id !== 'qwen4-1m',tools:true,downloaded:false,
-  speed_tps,...(default_mode === 'desktop' ? desktop : full_gpu), modes:{desktop:{speed_tps,...desktop},full_gpu:{speed_tps,...full_gpu}}
-}));
+].map(([id,name,download_gb,speed_tps,desktop,full_gpu]) => {
+  const [served_model, min_ram_gb, desktopRAM, fullRAM, desktopVRAM, fullVRAM] = specs[id];
+  const draft = id.startsWith('nemochonk') ? 'mtp' : 'dflash2';
+  const modes = {
+    desktop:{speed_tps, free_ram_gib:desktopRAM, max_held_mib:desktopVRAM, draft:desktop.env.DRAFT || draft, ...desktop},
+    full_gpu:{speed_tps, free_ram_gib:fullRAM, max_held_mib:fullVRAM, draft:full_gpu.env.DRAFT || draft, ...full_gpu}
+  };
+  return {id,name,download_gb,served_model,min_ram_gb,vision:id !== 'qwen4-1m',tools:true,downloaded:false,
+    ...modes[default_mode], modes};
+});
 let active = {state:'stopped'};
 const search = {id:'searxng', name:'SearXNG', state:'not_installed', owned:false, actions:['install','connect']};
 const apps = [
@@ -66,9 +82,11 @@ let tick = 0;
 function usage() {
   const model = models.find(m => m.id === active.id);
   const state = !model ? 'off' : tick % 18 < 10 ? 'generating' : tick % 18 < 15 ? 'idle' : 'reading';
-  const base = model?.speed_tps || 126;
+  const base = model?.modes[active.mode]?.speed_tps || 126;
   return {model,state, speed:{now_tps:base + 2.4 * Math.sin(Math.max(0, tick - 3)), last_tps:model ? base - 2 : null, prefill_pct:42},
-    hour:{tokens:48210,requests:23,generated:31200,read:17010,buckets:[1100,2800,1200,5400,3300,1800,8100,6900,4210,7700,2100,3600]},
+    hour:!model && !tasks.some(t => t.kind === 'start_model' && t.state === 'succeeded')
+      ? {tokens:0,requests:0,generated:0,read:0,buckets:Array(12).fill(0)}
+      : {tokens:48210,requests:23,generated:31200,read:17010,buckets:[1100,2800,1200,5400,3300,1800,8100,6900,4210,7700,2100,3600]},
     server:{on_s:model ? 15120 + tick : 0, active_pct:model ? 18.4 : 0, observed_pct:100},
     gpu:{vram_used_mib:model ? 14790 : 57,vram_total_mib:16304,temp_c:model ? 71 : 41}};
 }
@@ -179,7 +197,7 @@ export function subscribe(path, handlers) {
     m.downloaded = true;
     if (m.id.startsWith('qwen4')) models.filter(item => item.id.startsWith('qwen4')).forEach(item => item.downloaded = true);
     if (job.kind === 'start_model') {
-      active = {state:'ready',id:m.id,mode:job.mode,context:m.modes[job.mode].context};
+      active = {state:'ready',id:m.id,mode:job.mode,context:m.modes[job.mode].context,slots:m.modes[job.mode].slots};
       tick = 0;
     }
     handlers.done({...job});

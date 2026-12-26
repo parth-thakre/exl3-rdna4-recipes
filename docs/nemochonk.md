@@ -26,14 +26,14 @@ From an existing clone, run `MODEL=nemochonk container/run.sh`. See [container/R
 
 ### Host install
 
-After running the [host build steps](../README.md#host-install) (ExLlamaV3 `2ebd5193` + TabbyAPI `e0a192d8`), download the weights and launch:
+After running the [host build steps](setup.md#host-install) (ExLlamaV3 `2ebd5193` + TabbyAPI `e0a192d8`), download the weights and launch:
 
 ```bash
 setup/download_models.sh nemochonk     # ~34.1 GB / 31.8 GiB (MTP head + Pixtral vision included)
 serve/run_tabby_nemochonk.sh           # 256k shared, 2 slots, SPLIT=380, CHUNK=12288 -> http://127.0.0.1:8096/v1
 ```
 
-Stop any running TabbyAPI instance with `serve/stop_tabby.sh` first. Query the [OpenAI-compatible endpoint](../README.md#calling-the-api) with `"model": "NemoChonk-Nano-95B-A7B-EXL3-SC2.60bpw"`.
+Stop any running TabbyAPI instance with `serve/stop_tabby.sh` first. Query the [OpenAI-compatible endpoint](setup.md#calling-the-api) with `"model": "NemoChonk-Nano-95B-A7B-EXL3-SC2.60bpw"`.
 
 ### Launcher environment variables
 

@@ -78,7 +78,7 @@ class Diagnostics:
         if gpu["found"]:
             add("gpu_present", "pass", "Graphics card found", gpu["name"])
         else:
-            add("gpu_present", "fail", "No AMD graphics card found", "EXL3 Companion needs an RX 9070 or RX 9070 XT.")
+            add("gpu_present", "fail", "No AMD graphics card found", "RDNA4 Lab needs an RX 9070 or RX 9070 XT.")
         if gpu["found"]:
             ok = gpu["supported"]
             add("gpu_supported", "pass" if ok else "fail", "Graphics card is supported" if ok else "Graphics card isn't supported", gpu["gfx"] or "Unknown type")
@@ -233,7 +233,7 @@ class Diagnostics:
             raise ApiError("not_found", "That report is gone. Run the checks again.")
         with self._writing:  # two requests for one report share one run of triage.sh
             if report["text"] is None:
-                lines = ["EXL3 Companion health report", f"Created {report['created_at']}", ""]
+                lines = ["RDNA4 Lab health report", f"Created {report['created_at']}", ""]
                 for c in report["checks"]:
                     lines.append(f"[{c['status']}] {c['title']}" + (f": {c['detail']}" if c["detail"] else ""))
                 report["text"] = anonymous(redact("\n".join(lines + ["", self._triage()]), self.models.state._secret_values()))

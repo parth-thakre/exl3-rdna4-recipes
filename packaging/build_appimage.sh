@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build packaging/dist/EXL3-Companion-x86_64.AppImage. It includes Python, so it runs on distributions with an older one.
+# Build packaging/dist/RDNA4-Lab-x86_64.AppImage. It includes Python, so it runs on distributions with an older one.
 #
 #   packaging/build_appimage.sh                       build it
 #   packaging/build_appimage.sh --skip-appimagetool   stop at the complete AppDir, packaging/build/EXL3-Companion.AppDir
@@ -31,7 +31,8 @@ app=$appdir/usr/lib/exl3-companion
 $dry_run || build_tray
 stage "$appdir"
 install -m 755 "$PACKAGING/AppRun" "$appdir/AppRun"
-cp "$PACKAGING/exl3-companion.desktop" "$PACKAGING/exl3-companion.svg" "$appdir/"
+cp "$PACKAGING/exl3-companion.desktop" "$appdir/"
+cp "$appdir/usr/share/icons/hicolor/scalable/apps/exl3-companion.svg" "$appdir/"
 ln -s exl3-companion.svg "$appdir/.DirIcon"
 
 if ! $dry_run; then
@@ -57,5 +58,5 @@ chmod +x "$tool"
 mkdir -p "$DIST"
 # --appimage-extract-and-run: build machines often have no FUSE
 ARCH=x86_64 VERSION=$VERSION "$tool" --appimage-extract-and-run --no-appstream --runtime-file "$runtime" \
-    "$appdir" "$DIST/EXL3-Companion-x86_64.AppImage"
-echo "$DIST/EXL3-Companion-x86_64.AppImage"
+    "$appdir" "$DIST/RDNA4-Lab-x86_64.AppImage"
+echo "$DIST/RDNA4-Lab-x86_64.AppImage"

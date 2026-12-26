@@ -173,8 +173,8 @@ class Jobs:
                     continue
                 if view["state"] not in FINISHED:
                     view.update(
-                        state="failed", message="EXL3 Companion was closed while this was running",
-                        error={"code": "interrupted", "message": "EXL3 Companion was closed while this was running", "action": None},
+                        state="failed", message="RDNA4 Lab was closed while this was running",
+                        error={"code": "interrupted", "message": "RDNA4 Lab was closed while this was running", "action": None},
                         finished_at=view.get("finished_at") or tabby_telemetry.utc_now_iso(path.stat().st_mtime),
                     )
                     write_private(path, json.dumps(view))

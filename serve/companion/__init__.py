@@ -1,8 +1,8 @@
-"""EXL3 Companion: the local GUI's backend. serve/controller.py is the entry point."""
+"""RDNA4 Lab: the local GUI's backend. serve/controller.py is the entry point."""
 
 MODEL_ALIAS = "exl3-local"
 CONTAINER = "exl3-rdna4"  # container/run.sh owns this name
-LABEL = "io.exl3.companion"  # on containers that EXL3 Companion may change; f"{LABEL}.job" names the task that started one
+LABEL = "io.exl3.companion"  # on containers that RDNA4 Lab may change; f"{LABEL}.job" names the task that started one
 
 
 class ApiError(Exception):

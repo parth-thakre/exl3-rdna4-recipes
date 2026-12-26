@@ -24,7 +24,7 @@ function hardware({gpu,ram,cpu,engine}) {
     {title:'Container engine',value:engine.selected, status:engine.ready ? 'pass' : 'fail'}
   ];
 }
-export const healthTools = () => `<div class="actions">${mutate('diagnostics', 'Check', 'basic')}${mutate('diagnostics', 'Deep check', 'deep')}</div>`;
+export const healthTools = () => `<div class="actions">${mutate('diagnostics', 'Check setup', 'basic')}${mutate('diagnostics', 'Deep check', 'deep')}</div>`;
 export function settings(s) {
   const {storage, blockers = [], gpu, cpu} = s.system;
   const rows = s.report?.checks || [];
@@ -38,11 +38,10 @@ export function settings(s) {
     </section>
     <section class="health">
       <div class="line"><h2>System health ${overall ? badge(overall[0]) : ''}</h2>
-        ${s.report?.report_id ? button('report','Copy report') : button('refresh','Refresh','','quiet')}</div>
+        ${s.report?.report_id ? button('report','Copy report') : button('refresh','Refresh hardware','','quiet')}</div>
+      <p class="diagnostic-help">Deep check also sends a coding request and a tool call to the running model.</p>
       <ul class="report">${[...issues,...(rows.length ? rows : hardware(s.system))].map(check).join('')}</ul>
     </section>
-    <div class="line row"><span>Benchmarks and live requests</span>
-      <div class="actions"><a class="button" href="/advanced/">Open dashboard</a></div></div>
     <details class="logs"><summary>${icon('chevron')}Logs</summary>
       <p>${esc(cpu?.name)} · ${esc(cpu?.simd)} · ${esc(gpu.name)} · ${esc(gpu.gfx)}</p>
       ${[...s.jobs.values()].reverse().map(j => `<div class="line row"><span>${esc([plain(j.kind),j.target,plain(j.state)].filter(Boolean).join(' · '))}</span>

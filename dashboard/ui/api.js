@@ -9,7 +9,7 @@ export async function consumeLaunchKey() {
   const fragment = location.hash.slice(1).split(/[&#?]/);
   const params = new URLSearchParams(fragment.join('&'));
   if (!params.has('c') && !params.has('k')) return false;
-  const route = fragment.find(part => ['models', 'apps', 'settings'].includes(part));
+  const route = fragment.find(part => ['models','activity','benchmarks','apps','settings','setup','picker','troubleshoot','live'].includes(part));
   history.replaceState(history.state, '', location.pathname + location.search + (route ? '#' + route : ''));
 
   const current = ++launch;
@@ -17,13 +17,15 @@ export async function consumeLaunchKey() {
   try { sessionStorage.removeItem(sessionKey); } catch { /* Storage may be disabled. */ }
   const next = params.has('c') ? (await post('system/redeem', {code:params.get('c')})).token : params.get('k');
   if (current !== launch) return false;
-  if (!next || typeof next !== 'string') throw new Error('Launch EXL3 Companion again to make changes.');
+  if (!next || typeof next !== 'string') throw new Error('Launch RDNA4 Lab again to make changes.');
   token = next;
   try { sessionStorage.setItem(sessionKey, token); } catch { /* Keep the token in memory. */ }
   return true;
 }
 
 export const demo = new URLSearchParams(location.search).get('demo') === '1';
+export const standalone = !demo && document.documentElement.dataset.runtime === 'standalone';
+export const baseURL = (demo ? 'http://127.0.0.1:8097' : location.origin) + '/v1';
 const mock = demo ? await import('./demo.js') : null;
 
 async function request(path, body) {

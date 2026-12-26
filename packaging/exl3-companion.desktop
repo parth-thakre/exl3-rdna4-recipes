@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
-Name=EXL3 Companion
+Name=RDNA4 Lab
 GenericName=Local AI models
 Comment=Run local models on your Radeon graphics card
 Exec=exl3-companion open
 Icon=exl3-companion
 Terminal=false
 Categories=Utility;Development;
-Keywords=AI;LLM;chat;model;EXL3;
+Keywords=AI;LLM;chat;model;EXL3;Companion;Radeon;
 StartupNotify=true

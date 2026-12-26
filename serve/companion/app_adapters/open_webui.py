@@ -29,7 +29,7 @@ OTHER_SEARCH = "other"  # one that the user set up in Open WebUI
 SHARE = ("off", "tailscale", "lan")
 FIRST_START_S = 300.0  # it creates its database and loads its embedding model
 LOGIN_FAILED = (
-    "Open WebUI didn't accept the sign-in that EXL3 Companion set up, so its settings can't be changed from here. If you "
+    "Open WebUI didn't accept the sign-in that RDNA4 Lab set up, so its settings can't be changed from here. If you "
     "changed the password, use Admin Settings in Open WebUI instead."
 )
 SIGNED_OUT = "Your Open WebUI no longer accepts the saved sign-in. Disconnect it, then connect it again."
@@ -115,7 +115,7 @@ class OpenWebUI(ContainerApp):
         except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             ours = False
         if not ours:
-            raise JobFailed(f"A volume named {VOLUME} exists that EXL3 Companion didn't create. It won't be changed.", "conflict")
+            raise JobFailed(f"A volume named {VOLUME} exists that RDNA4 Lab didn't create. It won't be changed.", "conflict")
         return False
 
     def _serve(self, job: Job, port: int, share: str, origins: list[str]) -> None:

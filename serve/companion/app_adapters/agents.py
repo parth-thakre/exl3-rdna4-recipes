@@ -82,7 +82,7 @@ class Agent(Adapter):
             "sed -E ':a;s/(.)\\{[^{}]*\\}/\\1/;ta' | "
             f"grep -vE '^.(\"ok\":false|\"error\":)' | grep -vF {ours}"
         )
-        done = f"Added. Pick {self.model_ref} in {self.name}. After you switch models in EXL3 Companion, paste this again."
+        done = f"Added. Pick {self.model_ref} in {self.name}. After you switch models in RDNA4 Lab, paste this again."
         failed = (
             f"Not added, or not completely. Either {self.name} isn't installed here, or it already has a provider named exl3, "
             "which was left alone, or it refused a setting (see above)."

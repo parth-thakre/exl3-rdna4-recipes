@@ -1,6 +1,6 @@
 """
 Executor: one MCP server that connects tools and accounts to the other apps. It runs from the user's own ~/.executor, so
-an installation that EXL3 Companion didn't make is only read.
+an installation that RDNA4 Lab didn't make is only read.
 """
 
 from __future__ import annotations
@@ -130,7 +130,7 @@ class Executor(Adapter):
 
     def start(self, job: Job) -> None:
         if not self.owned:
-            raise JobFailed("EXL3 Companion didn't install this Executor, so it won't start it", "conflict")
+            raise JobFailed("RDNA4 Lab didn't install this Executor, so it won't start it", "conflict")
         job.update(phase="starting", message="Starting Executor")
         # file: a desktop keyring may be locked, or missing, when we start it after a reboot. It only applies to a new
         # data folder; an existing one keeps what it has.
@@ -146,7 +146,7 @@ class Executor(Adapter):
 
     def stop(self, job: Job) -> None:
         if not self.owned:
-            raise JobFailed("EXL3 Companion didn't install this Executor, so it won't stop it", "conflict")
+            raise JobFailed("RDNA4 Lab didn't install this Executor, so it won't stop it", "conflict")
         self.save(enabled=None)
         self.must(job, [str(self.binary), "service", "stop"], "Couldn't stop Executor")
 
@@ -203,7 +203,7 @@ class Executor(Adapter):
             raise ApiError("conflict", "Install Executor first")
         key = self._key()
         if key is None:
-            raise ApiError("conflict", "Executor's local key isn't in a file EXL3 Companion can read. Connect it from Executor's dashboard instead.")
+            raise ApiError("conflict", "Executor's local key isn't in a file RDNA4 Lab can read. Connect it from Executor's dashboard instead.")
         address = self._address()  # and not the one we saved: it may have stopped since
         if address is None:
             raise ApiError("conflict", "Start Executor first")

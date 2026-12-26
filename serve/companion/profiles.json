@@ -205,6 +205,7 @@
       "served_model": "NemoChonk-Nano-95B-A7B-EXL3-SC2.60bpw",
       "container_model": "nemochonk",
       "env": {"MODEL": "nemochonk"},
+      "container_defaults": {"SPLIT": "380", "CHUNK": "12288"},
       "requires": {"ram_gib": 28, "available_gib": 25.2, "avx2": true},
       "modes": {
         "desktop": {"max_held_mib": 1100, "fit": "tight", "available_gib": 27, "env": {"SPLIT": "400", "CHUNK": "8192"}, "speed_tps": null, "note": "Keeps 400 of 512 experts per layer in RAM to leave room for your desktop. That needs more RAM than most 32 GB computers have free"},

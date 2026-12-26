@@ -16,7 +16,7 @@ sends the report to its model provider.
 ## Host packages
 
 The [container](../container/README.md) bundles the runtime, so all it needs from the host's GPU stack is a working
-`amdgpu` kernel driver. For a [host install](../README.md#host-install), use Python 3.12 and the ROCm 7.x HIP SDK
+`amdgpu` kernel driver. For a [host install](setup.md#host-install), use Python 3.12 and the ROCm 7.x HIP SDK
 to build the extension. PyTorch 2.13 loads its own ROCm 7.2 libraries from the virtual environment.
 
 ### Fedora
@@ -58,7 +58,7 @@ Use [WSL2](wsl2.md) (verified on Windows 11 with Qwen3.8-27B, Muse-Glimmer-1.5 `
 | Unexpected ~39.6 GB download | The default is Qwen4. For [smaller models](models.md), pass `qwen38`, `inkling` or `glimmer` to `setup/download_models.sh`, or set `MODEL` in the container. |
 | Qwen4 runs out of memory | Check available VRAM and [desktop settings](qwen4.md#sharing-the-gpu). Keep `NGRAM_RAM=0` on 32 GB and use a free card for 1M. |
 | Missing Qwen4 effort template | Rerun `setup/install_tabby.sh` to copy the templates into TabbyAPI. |
-| API rejects a request | Use the [host API key](../README.md#calling-the-api). Container auth is off by default on localhost. |
+| API rejects a request | Use the [host API key](setup.md#calling-the-api). Container auth is off by default on localhost. |
 | Can't reach the host over Tailscale | Set `network.host` in the active host profile to the address from `tailscale ip -4`. Update the [Open WebUI base URL](../serve/open-webui.md) too. |
 
 Try rerunning the failed setup script first. **`RESET=1` discards local changes** in the affected ExLlamaV3 or

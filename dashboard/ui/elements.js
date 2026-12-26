@@ -11,6 +11,16 @@ export const duration = s => s == null ? '—' : s >= 3600
   : s >= 60 ? Math.floor(s / 60) + 'm ' + Math.floor(s % 60) + 's' : Math.floor(s) + 's';
 
 const paths = {
+  bolt: 'M14 2 4 14h7l-1 8 10-12h-7z',
+  qwen: 'M12 2 7 10H3l5 9h4l2 3 5-9-2-3h4l-5-8h-4ZM7 10l5 9m5-9H7m5 9 5-9-5-8',
+  glimmer: 'M10 3q0 10 9 10-9 0-9 9 0-9-9-9 9 0 9-10ZM19 2v6m-3-3h6',
+  inkling: 'M12 2C9 7 4 11 4 15a8 8 0 0 0 16 0c0-4-5-8-8-13ZM8 14q0 4 4 4',
+  nemo: 'M3 5 9 8a11 11 0 0 1 6 0l6-3v10c0 8-18 8-18 0zM8 12v2m8-2v2m-5 2h2',
+  activity: 'M3 19V5m0 14h18M6 14l4-5 4 3 6-8',
+  bars: 'M4 20V10h4v10H4zm6 0V4h4v16h-4zm6 0V7h4v13h-4z',
+  panel: 'M4 4h16q2 0 2 2v12q0 2-2 2H4q-2 0-2-2V6q0-2 2-2ZM15 4v16',
+  copy: 'M9 8h10q2 0 2 2v10q0 2-2 2H9q-2 0-2-2V10q0-2 2-2ZM4 16q-2 0-2-2V4q0-2 2-2h10q2 0 2 2v1',
+  gpu: 'M2 5h20v13H2zM6 18v2h10v-2M12 11.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0ZM16 9h3m-3 5h3',
   chip: 'M7 4h10q3 0 3 3v10q0 3-3 3H7q-3 0-3-3V7q0-3 3-3ZM9 9h6v6H9zM8 1v3m8-3v3M8 20v3m8-3v3M1 8h3m-3 8h3m16-8h3m-3 8h3',
   models: 'm12 2 10 5-10 5L2 7zM2 12l10 5 10-5M2 17l10 5 10-5',
   apps: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',

@@ -35,7 +35,7 @@ $env:MODEL = "glimmer"; irm https://raw.githubusercontent.com/parth-thakre/exl3-
 $env:MODEL = "inkling"; irm https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.ps1 | iex
 ```
 
-Options: `$env:DISTRO = "Ubuntu-24.04"` (auto-detects an existing `Ubuntu-24.04`, `Ubuntu-22.04`, or Ubuntu 22.04/24.04 `Ubuntu` distro, else defaults to `Ubuntu-24.04`) and `$env:NO_START = "1"` (set up without starting TabbyAPI). The installer never overwrites an existing `.wslconfig`, never force-reboots, and asks before running `wsl --shutdown`. Prefer delegating the whole setup to an AI coding agent? Use the [copy-paste agent prompt](../README.md#or-let-your-coding-agent-set-it-up).
+Options: `$env:DISTRO = "Ubuntu-24.04"` (auto-detects an existing `Ubuntu-24.04`, `Ubuntu-22.04`, or Ubuntu 22.04/24.04 `Ubuntu` distro, else defaults to `Ubuntu-24.04`) and `$env:NO_START = "1"` (set up without starting TabbyAPI). The installer never overwrites an existing `.wslconfig`, never force-reboots, and asks before running `wsl --shutdown`. Prefer delegating the whole setup to an AI coding agent? Use the [copy-paste agent prompt](setup.md#or-let-your-coding-agent-set-it-up).
 
 ### Manual setup
 

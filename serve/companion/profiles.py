@@ -59,11 +59,12 @@ class Profile:
 
     def mode_of(self, env: Mapping[str, str]) -> str | None:
         """The mode that a container of this profile was started in, or None for settings of the user's own."""
-        # container/run.sh leaves out what wasn't set, and then every model but Qwen3.8 runs as in full_gpu. For Qwen3.8 it
-        # always sets CTX.
-        env = {**self["modes"][FULL_GPU]["env"], **{k: v.lower() for k, v in env.items()}}
+        # container/run.sh leaves out what wasn't set, and then every model except Qwen3.8 (always sets CTX) and
+        # profiles with explicit container_defaults (e.g. NemoChonk's 380/12288) runs as in full_gpu.
+        defaults = self.data.get("container_defaults", self["modes"][FULL_GPU]["env"])
+        env = {**{k: v.lower() for k, v in defaults.items()}, **{k: v.lower() for k, v in env.items()}}
         fits = (m for m in MODES if self["modes"][m]["fit"] != "none")
-        return next((m for m in fits if all(env[k] == v for k, v in self["modes"][m]["env"].items())), None)
+        return next((m for m in fits if all(env.get(k) == v for k, v in self["modes"][m]["env"].items())), None)
 
     def check_overrides(self, overrides: Any) -> dict[str, str]:
         """Only this profile's own settings, with values it allows, reach container/run.sh."""

@@ -1,4 +1,13 @@
 {
+  "comparison": [
+    {"id":"glimmer-256k", "model":"Muse-Glimmer 1.5", "variant":"30B · 3.0 bpw", "kld":0.0331, "decode":154, "prefill":1157},
+    {"id":"glimmer-128k", "model":"Muse-Glimmer 1.5", "variant":"30B · 3.5 bpw", "kld":0.0187, "decode":152, "prefill":1514},
+    {"id":"qwen38-96k", "model":"Qwen3.8", "variant":"27B", "kld":0.026, "decode":155, "prefill":903},
+    {"id":"inkling-128k", "model":"Inkling 2 Mini", "variant":"3.6 bpw", "kld":0.0085, "decode":153, "prefill":2230},
+    {"id":"qwen4-256k", "model":"Qwen4", "variant":"35B-A3B · 256k", "kld":0.0630, "decode":158, "prefill":2644},
+    {"id":"qwen4-1m", "model":"Qwen4", "variant":"35B-A3B · 1M", "kld":0.0630, "decode":98, "prefill":1880},
+    {"id":"nemochonk-256k", "model":"NemoChonk Nano", "variant":"95B-A7B", "kld":0.0376, "decode":115, "prefill":4182}
+  ],
   "meta": {
     "repo": "parth-thakre/exl3-rdna4-recipes",
     "repo_url": "https://github.com/parth-thakre/exl3-rdna4-recipes",
@@ -177,7 +186,7 @@
         "prefill_252k_tps": 2644,
         "alloc_retries": "0 (v1.7.5 container, 240k-token needle)"
       },
-      "summary": "4 parallel slots, 256k shared context, vision, qwen3_coder tools and OpenAI effort names. The pinned v1.7.5 container peaked at 15,175 MiB over a 240k-token needle with 0 retries, reading it at 2,884 tok/s.",
+      "summary": "4 parallel slots, 256k shared context, vision, qwen3_coder tools and OpenAI effort names. The tested v1.7.5 container peaked at 15,175 MiB over a 240k-token needle with 0 retries, reading it at 2,884 tok/s.",
       "caveats": [
         "Needs 32 GB host RAM and an SSD (20.8 GB n-gram table streams from disk).",
         "Headline speeds come from greedy coding prompts on 40631551; the v1.7.5 container check used a different prompt set and ran at 102.6 tok/s solo and 160.5 across 4 slots. Direct ExLlamaV3 on v1.7.5 measured 137.5 solo and 209.0 at batch 4.",

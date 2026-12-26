@@ -3,7 +3,7 @@ name = "exl3-tray"
 version = "1.0.0"
 edition = "2024"
 rust-version = "1.89"
-description = "System tray for EXL3 Companion"
+description = "System tray for RDNA4 Lab"
 license = "MIT"
 publish = false
 

@@ -28,7 +28,7 @@ stage() {
     cp "$PACKAGING/exl3-companion" "$PACKAGING/launcher.py" "$app/bin/"
     [ ! -x "$TRAY" ] || cp "$TRAY" "$app/bin/"
     cp "$PACKAGING/exl3-companion.desktop" "$1/usr/share/applications/"
-    cp "$PACKAGING/exl3-companion.svg" "$1/usr/share/icons/hicolor/scalable/apps/"
+    cp "$ROOT/dashboard/ui/nemo.svg" "$1/usr/share/icons/hicolor/scalable/apps/exl3-companion.svg"
     # Only what git tracks, as it is here now: a file nobody added may be a config or token of yours. And no tests.
     while IFS= read -r -d '' file; do
         [ -e "$ROOT/$file" ] || continue  # deleted, but not committed yet

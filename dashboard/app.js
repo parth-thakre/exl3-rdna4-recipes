@@ -1,25 +1,37 @@
-/* EXL3 on RDNA4: recipes, harness configs, a live operator console, fixes and benchmarks for the RX 9070 XT.
- * Vanilla ES2020, no dependencies, no build step.
- * Recipe and benchmark figures come from ./data/recipes.json. Live figures come from the reader's own TabbyAPI, or
- * from the optional telemetry collector (serve/tabby_telemetry.py), and each one is labelled with its source.
- */
-(() => {
-  'use strict';
-
+/* RDNA4 Lab's reference tools and activity monitor. One persistent view per tool keeps
+ * filters, configuration drafts and keyboard focus intact across controller refreshes. */
+export function createTools(host, {demo, standalone, baseURL, openModel}) {
+  const root = host.attachShadow({mode:'open'});
+  const managed = !standalone;
   const DATA_URL = './data/recipes.json';
-  const LS_FILTERS = 'exl3-rdna4:picker-filters:v2';
-  const LS_THEME = 'exl3-rdna4:theme';
+  const embedded = document.getElementById('recipe-data');
+  const panels = ['picker','benchmarks','setup','troubleshoot','live'];
+  root.innerHTML = `
+    <div id="load-state" role="status">Loading…</div>
+    ${panels.map(id => `<section id="view-${id}" hidden></section>`).join('')}
+    <div id="footer" class="foot" hidden></div>
+    <div id="tooltip" class="tooltip" hidden></div><div id="toast" class="toast" role="status"></div>`;
+  const style = document.getElementById('tool-style');
+  if (style) root.append(style.content.cloneNode(true));
+  else {
+    const sheet = document.createElement('link');
+    sheet.rel = 'stylesheet';
+    sheet.href = './styles.css';
+    root.prepend(sheet);
+  }
+  const LS_FILTERS = managed ? 'rdna4-lab:recipes:v1' : 'exl3-rdna4:picker-filters:v2';
+
 
   // Series colours resolve through CSS custom properties so both themes share one render.
   const C = { s1: 'var(--c1)', s2: 'var(--c2)', s3: 'var(--c3)' };
 
   const state = {
     data: null,
-    view: 'picker',
+    view: null,
     filters: null,
     selectedId: null,
     heroId: null,
-    benchTab: 'fastest',
+    benchTab: 'comparison',
     fixGroup: null,
     fixQuery: '',
     rankBy: 'code',
@@ -27,8 +39,8 @@
   };
 
   const charts = new Map(); // slot id -> (width) => svg string
-  const $ = (sel, root = document) => root.querySelector(sel);
-  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+  const $ = (sel, scope = root) => scope.querySelector(sel);
+  const $$ = (sel, scope = root) => Array.from(scope.querySelectorAll(sel));
 
 
   // ── Formatting ────────────────────────────────────────────────────────────
@@ -104,29 +116,6 @@
 
   const sourceLine = (src) => `<p class="source"><span class="source__k">Source</span><code>${esc(src)}</code></p>`;
 
-  // ── Theme ─────────────────────────────────────────────────────────────────
-  function applyTheme(t) {
-    const theme = t === 'light' ? 'light' : 'dark';
-    document.documentElement.setAttribute('data-theme', theme);
-    const meta = $('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', theme === 'light' ? '#eff2f5' : '#14181d');
-    const tb = $('#theme-toggle');
-    if (tb) {
-      const next = theme === 'light' ? 'dark' : 'light';
-      tb.setAttribute('aria-label', `Switch to ${next} theme`);
-      tb.dataset.next = next;
-    }
-  }
-  function initTheme() {
-    applyTheme(document.documentElement.getAttribute('data-theme'));
-    document.addEventListener('click', (e) => {
-      const tb = e.target.closest('#theme-toggle');
-      if (!tb) return;
-      storageSet(LS_THEME, tb.dataset.next);
-      applyTheme(tb.dataset.next);
-    });
-  }
-
   // ── Clipboard ─────────────────────────────────────────────────────────────
   async function copyText(text) {
     if (navigator.clipboard && window.isSecureContext) {
@@ -137,7 +126,7 @@
     ta.setAttribute('readonly', '');
     ta.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none;';
     document.body.appendChild(ta);
-    const prevFocus = document.activeElement;
+    const prevFocus = root.activeElement;
     ta.focus();
     ta.select();
     ta.setSelectionRange(0, text.length);
@@ -162,7 +151,7 @@
     toast._t = setTimeout(() => t.classList.remove('is-on'), 1600);
   }
 
-  document.addEventListener('click', async (e) => {
+  root.addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-copy]');
     if (!btn) return;
     const text = btn.getAttribute('data-copy');
@@ -195,18 +184,20 @@
     t.style.top = `${Math.max(8, top)}px`;
   }
   const hideTip = () => { tip().hidden = true; };
-  document.addEventListener('pointermove', (e) => {
+  root.addEventListener('pointermove', (e) => {
     const el = e.target.closest && e.target.closest('[data-tip]');
     if (el) showTip(el.getAttribute('data-tip'), e.clientX, e.clientY); else hideTip();
   });
-  document.addEventListener('focusin', (e) => {
+  root.addEventListener('focusin', (e) => {
     const el = e.target.closest && e.target.closest('[data-tip]');
     if (!el) { hideTip(); return; }
     const r = el.getBoundingClientRect();
     showTip(el.getAttribute('data-tip'), r.left + r.width / 2, r.top + 8);
   });
-  document.addEventListener('focusout', hideTip);
-  window.addEventListener('scroll', hideTip, { passive: true });
+  root.addEventListener('focusout', hideTip);
+  host.parentElement.addEventListener('scroll', hideTip, { passive: true });
+  root.addEventListener('pointerleave', hideTip);
+  root.addEventListener('submit', e => e.preventDefault());
 
   const ttRow = (color, name, value) =>
     `<div class="tt-row"><span>${color ? `<i class="tt-sw" style="background:${color}"></i>` : ''}${esc(name)}</span><b>${esc(value)}</b></div>`;
@@ -407,8 +398,8 @@
     charts.set(id, render);
     return `<div class="chart-slot" data-chart="${id}"></div>`;
   }
-  function drawCharts(root = document) {
-    $$('.chart-slot', root).forEach((slot) => {
+  function drawCharts(scope = root) {
+    $$('.chart-slot', scope).forEach((slot) => {
       const fn = charts.get(slot.dataset.chart);
       if (!fn) return;
       const w = Math.max(260, Math.floor(slot.clientWidth));
@@ -417,16 +408,6 @@
       slot.innerHTML = fn(w);
     });
   }
-  let resizeT;
-  window.addEventListener('resize', () => {
-    clearTimeout(resizeT);
-    resizeT = setTimeout(() => {
-      $$('.chart-slot').forEach((s) => { s._w = 0; });
-      drawCharts();
-    }, 120);
-  });
-
-  /** Horizontal comparison bars (one metric, several systems). */
   function hbarGroup(bars, max) {
     const solo = bars.length === 1;
     return `<div class="hb${solo ? ' hb--solo' : ''}">${bars.map((b) => {
@@ -466,8 +447,6 @@
   // ── Chrome ────────────────────────────────────────────────────────────────
   function renderChrome(d) {
     const m = d.meta;
-    const gh = $('#gh-link');
-    if (typeof m.repo_url === 'string' && /^https:\/\//i.test(m.repo_url)) { gh.href = m.repo_url; gh.hidden = false; gh.title = m.repo; }
     const hwLabels = { gpu: 'GPU', cpu: 'CPU', ram: 'Memory', storage: 'Storage', os: 'System' };
     const build = [
       ['ExLlamaV3', `${m.exllamav3_short} (${m.exllamav3_version})`, m.exllamav3_commit],
@@ -476,7 +455,7 @@
       ['Dataset updated', m.updated_date],
     ];
     $('#footer').innerHTML = `<div class="wrap foot__row">
-      <p class="foot__pin">Measured on ExLlamaV3 <code>${esc(m.exllamav3_short)}</code> and TabbyAPI <code>${esc(m.tabby_short)}</code>, ${esc(gpuBadge(d).name)}</p>
+      <p class="foot__pin">Reference build · ExLlamaV3 <code>${esc(m.exllamav3_short)}</code> and TabbyAPI <code>${esc(m.tabby_short)}</code>, ${esc(gpuBadge(d).name)}</p>
       <details class="foot__d"><summary>Reference rig and sources</summary>
         <div class="foot__grid">
           <table class="kv-table"><tbody>${Object.entries(d.hardware).map(([k, v]) => `<tr><th scope="row">${esc(hwLabels[k] || k)}</th><td>${esc(v)}</td></tr>`).join('')}</tbody></table>
@@ -497,61 +476,6 @@
   }
   window.addEventListener('resize', () => requestAnimationFrame(markScrollers));
 
-  // ── Routing / tabs ───────────────────────────────────────────────────────
-  const VIEWS = ['picker', 'setup', 'live', 'troubleshoot', 'benchmarks'];
-  function setView(view, focus = false) {
-    if (!VIEWS.includes(view)) view = 'picker';
-    const changed = state.view !== view;
-    state.view = view;
-    if (changed && state.data) window.scrollTo(0, 0);
-    VIEWS.forEach((v) => {
-      const tab = $(`#tab-${v}`);
-      const on = v === view;
-      tab.setAttribute('aria-selected', String(on));
-      tab.tabIndex = on ? 0 : -1;
-      $(`#view-${v}`).hidden = !on;
-    });
-    if (focus) $(`#tab-${view}`).focus();
-    if (view === 'benchmarks') requestAnimationFrame(() => drawCharts($('#view-benchmarks')));
-    if (view === 'live') onLiveShown();
-    if (view === 'setup') renderSetup();
-    if (view === 'troubleshoot' && state.data) renderFixes();
-    requestAnimationFrame(markScrollers);
-  }
-  function wireTablist(list, onSelect) {
-    list.addEventListener('keydown', (e) => {
-      const tabs = $$('[role="tab"]', list);
-      const i = tabs.indexOf(document.activeElement);
-      if (i < 0) return;
-      let n = null;
-      if (e.key === 'ArrowRight') n = (i + 1) % tabs.length;
-      else if (e.key === 'ArrowLeft') n = (i - 1 + tabs.length) % tabs.length;
-      else if (e.key === 'Home') n = 0;
-      else if (e.key === 'End') n = tabs.length - 1;
-      if (n === null) return;
-      e.preventDefault();
-      tabs[n].focus();
-      onSelect(tabs[n]);
-    });
-  }
-  function initTabs() {
-    $$('#main-tabs .tab').forEach((t) => t.addEventListener('click', () => {
-      if (location.hash !== `#${t.dataset.view}`) history.pushState(null, '', `#${t.dataset.view}`);
-      setView(t.dataset.view);
-    }));
-    wireTablist($('#main-tabs'), (t) => {
-      history.replaceState(null, '', `#${t.dataset.view}`);
-      setView(t.dataset.view);
-    });
-    // In-page anchors such as the skip link (#main) must not reset the view.
-    const route = () => { const h = location.hash.slice(1); if (!h || VIEWS.includes(h)) setView(h); };
-    window.addEventListener('hashchange', route);
-    window.addEventListener('popstate', route);
-  }
-
-  // ══════════════════════════════════════════════════════════════════════
-  // Recipes: rig filters with live counts, a ranked profile list, and an inspector that leads with the launch command
-  // ══════════════════════════════════════════════════════════════════════
   const WORKLOAD_LABELS = { coding: 'Coding', agents: 'Agents', prose: 'Prose', vision: 'Vision' };
   // Install and container both run container/run.sh: no API key, localhost only. Host installs use a key.
   const MODE_LABELS = {
@@ -586,8 +510,8 @@
     const desk = defs.find((f) => f.key === 'desktop').options;
     const ram = defs.find((f) => f.key === 'ram').options;
     return {
-      desktop: desk[Math.min(1, desk.length - 1)].value, // light desktop by default
-      ram: ram[ram.length - 1].value,
+      desktop: desk[session.mode === 'full_gpu' ? 0 : Math.min(1, desk.length - 1)].value,
+      ram: (ram.find(o => Number(o.value) === session.system?.ram.class_gb) || ram[ram.length - 1]).value,
       ctx: 'any',
       workload: 'any',
       mode: Object.keys(d.profiles[0].commands)[0],
@@ -751,6 +675,9 @@
 
   function inspector(row, ev, nearest) {
     const p = row.p;
+    const candidates = session.models.filter(model => model.served_model === servingFamilies()[p.family]?.served_model);
+    const library = candidates.find(model => Object.values(model.modes || {}).some(mode => mode.context === p.max_seq_len))
+      || (candidates.length === 1 ? candidates[0] : null);
     const m = p.metrics;
     const [model, variant] = splitName(p.name);
     const modes = Object.keys(p.commands);
@@ -805,13 +732,16 @@
         <p class="insp__facts">${esc(facts)}</p>
       </header>
       ${nearest ? '<p class="insp__pick">Choose one of the changes above to get its launch command.</p>' : `<section class="launch" aria-label="Launch">
+        ${managed ? `<p class="launch__next">${library ? `<button type="button" class="btn btn--primary" data-library="${esc(library.id)}">View in Library</button>` : ''}
+          <button type="button" class="link-btn" data-setup-profile="${esc(p.id)}">Set up a client</button></p>
+          <details class="disc manual"><summary>Run from the terminal</summary>` : ''}
         <div class="launch__modes" role="group" aria-label="How to run it">${modes.map((k) => `<button type="button" class="chip" data-mode="${esc(k)}" aria-pressed="${k === mode}">${esc((MODE_LABELS[k] || { label: k }).label)}</button>`).join('')}</div>
         <div class="launch__row">
           <pre class="launch__cmd"><span aria-hidden="true">$ </span><code>${esc(cmd)}</code></pre>
           <button type="button" class="btn btn--primary launch__copy" data-copy="${esc(cmd)}" aria-label="Copy launch command"><span>Copy</span></button>
         </div>
         <p class="launch__note">${esc((MODE_LABELS[mode] || {}).note || '')}</p>
-        <p class="launch__next"><button type="button" class="link-btn" data-setup-profile="${esc(p.id)}">Configure a coding agent for it</button><a class="link-btn" href="#live">Watch it in the live monitor</a></p>
+        ${managed ? '</details>' : `<p class="launch__next"><button type="button" class="link-btn" data-setup-profile="${esc(p.id)}">Set up a client</button><a class="link-btn" href="#activity">Open Activity</a></p>`}
       </section>`}
       <div class="insp__grid">${vramDiagram(p)}${perfTable(p)}</div>
       <details class="disc"><summary>Configuration and measurement notes</summary>
@@ -835,12 +765,15 @@
     $('#insp').innerHTML = inspector(row, ev, nearest);
   }
 
+  let manualFilters, pickerMode;
   function initPicker() {
     const d = state.data;
     const defs = filterDefs(d);
     const def = defaultFilters(defs, d);
     const modes = Object.keys(d.profiles[0].commands);
-    const saved = storageGet(LS_FILTERS, null);
+    const saved = demo ? null : storageGet(LS_FILTERS, null);
+    manualFilters = !!saved;
+    pickerMode = session.mode;
     state.filters = { ...def };
     if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
       defs.forEach((f) => { if (f.options.some((o) => o.value === saved[f.key])) state.filters[f.key] = saved[f.key]; });
@@ -850,7 +783,7 @@
       <h1 class="sr-only">Recipes</h1>
       <details class="rig" id="rig" open>
         <summary class="rig__sum"><span class="rig__k">Your rig</span><span id="rig-sum-text"></span><span class="rig__count" id="rig-sum-count"></span><span class="rig__edit">Change</span></summary>
-        <form class="rig__bar" onsubmit="return false" aria-label="Your rig">
+        <form class="rig__bar" aria-label="Your rig">
           <div class="rig__groups" id="rig-groups"></div>
           <button type="button" class="link-btn" id="filters-reset">Reset</button>
         </form>
@@ -863,8 +796,11 @@
           <ul class="plist" id="plist"></ul>
         </section>
       </div>`;
-    if (window.matchMedia && matchMedia('(max-width: 760px)').matches) $('#rig').open = false;
-    const save = () => storageSet(LS_FILTERS, state.filters);
+    if (host.clientWidth <= 760) $('#rig').open = false;
+    const save = () => {
+      manualFilters = true;
+      if (!demo) storageSet(LS_FILTERS, state.filters);
+    };
     $('#rig-groups').addEventListener('change', (e) => {
       const t = e.target;
       if (t.type !== 'radio') return;
@@ -875,7 +811,13 @@
       const again = $(`input[name="${CSS.escape(t.name)}"][value="${CSS.escape(t.value)}"]`);
       if (again) again.focus({ preventScroll: true });
     });
-    $('#filters-reset').addEventListener('click', () => { state.filters = { ...def }; state.selectedId = null; save(); renderPicker(); });
+    $('#filters-reset').addEventListener('click', () => {
+      manualFilters = false;
+      state.filters = defaultFilters(defs, d);
+      state.selectedId = null;
+      if (!demo) storageSet(LS_FILTERS, null);
+      renderPicker();
+    });
     $('#view-picker').addEventListener('click', (e) => {
       const relax = e.target.closest('[data-relax]');
       if (relax) {
@@ -892,6 +834,7 @@
         state.filters.mode = mb.dataset.mode;
         save();
         renderPicker();
+        if (managed) $('.manual').open = true;
         const again = $(`[data-mode="${CSS.escape(state.filters.mode)}"]`);
         if (again) again.focus({ preventScroll: true });
         return;
@@ -911,7 +854,33 @@
   // ══════════════════════════════════════════════════════════════════════
   // Benchmarks: one question per view
   // ══════════════════════════════════════════════════════════════════════
+  function renderComparison() {
+    const rows = [...state.data.comparison];
+    const metric = state.comparison || 'decode';
+    rows.sort((a,b) => metric === 'kld' ? a.kld - b.kld : b[metric] - a[metric]);
+    const headings = {kld:'KLD', decode:'Decode', prefill:'Prefill'};
+    const buttons = Object.entries(headings).map(([key,label]) => {
+      const direction = key === 'kld' ? 'ascending' : 'descending';
+      return `<th class="num" scope="col" ${key === metric ? `aria-sort="${direction}"` : ''}>
+        <button class="link-btn" data-sort="${key}">${label}${key === metric ? (key === 'kld' ? ' ↑' : ' ↓') : ''}</button></th>`;
+    }).join('');
+    return `<header class="sec-head"><h2 class="sr-only">Model comparison</h2>
+      <p class="lede">Single-stream code generation and long-prompt prefill on a 16 GB RX 9070 XT. Speeds in tok/s.</p></header>
+      <div class="tbl-wrap"><table class="tbl comparison">
+        <thead><tr><th scope="col">Model</th>${buttons}</tr></thead>
+        <tbody>${rows.map(row => `<tr><th scope="row">${managed
+          ? `<button type="button" class="link-btn" data-library="${esc(row.id)}" title="View in Library">${esc(row.model)}</button>`
+          : esc(row.model)}<small>${esc(row.variant)}</small></th>
+          <td class="num">${fv(row,'kld')}</td>
+          ${['decode','prefill'].map(key => `<td class="num"><span class="rate">
+            <span style="width:${100 * row[key] / Math.max(...rows.map(r => r[key]))}%"></span>${fmt(row[key])}</span></td>`).join('')}</tr>`).join('')}</tbody>
+      </table></div>
+      <p class="note-line">Compare KLD only within the same model and evaluation. Lower is closer to the original weights. Speeds are from separate runs with different prompt lengths and engine versions.</p>
+      <p class="source"><a href="${esc(state.data.meta.repo_url)}/blob/main/docs/companion.md#benchmark-notes" target="_blank" rel="noopener noreferrer">Measurements and model cards ↗</a></p>`;
+  }
+
   const BENCH_TABS = [
+    { id:'comparison', label:'Model comparison', key:null },
     { id: 'fastest', label: 'Which profile is fastest?', key: null },
     { id: 'context', label: 'What does long context cost?', key: 'context_scaling_1m' },
     { id: 'headroom', label: 'What does desktop headroom cost?', key: 'split_desktop_ab' },
@@ -936,7 +905,7 @@
     const max = Math.max(...P.map((x) => x.v || 0));
     const L = cardLimitMiB(state.data);
     return `<header class="sec-head sec-head--bench"><h2>Which profile is fastest?</h2>
-        <p class="lede">Every recipe on the same RX 9070 XT. Pick what you care about; the dot shows whether it fits the rig you set in Recipes.</p></header>
+        <p class="lede">Every recipe on the same RX 9070 XT. Pick what you care about; the dot shows whether it fits the rig you set in Models → Recipes.</p></header>
       <div class="seg seg--btn seg--rank" role="group" aria-label="Rank by">${RANK_BY.map((x) => `<button type="button" data-rankby="${x.id}" aria-pressed="${x.id === by.id}">${esc(x.label)}</button>`).join('')}</div>
       <div class="tbl-wrap"><table class="tbl tbl--rank">
         <thead><tr><th scope="col">Profile</th><th scope="col" class="num">${esc(by.label)} <small>tok/s</small></th><th scope="col" class="num hide-md">Context</th><th scope="col" class="num hide-sm">Peak MiB</th><th scope="col" class="num hide-md">Free MiB</th></tr></thead>
@@ -951,7 +920,7 @@
           </tr>`;
         }).join('')}</tbody>
       </table></div>
-      <p class="note-line">Open a profile to see its launch command and VRAM breakdown in Recipes.</p>`;
+      <p class="note-line">Open a profile to see its launch command and VRAM breakdown in Models → Recipes.</p>`;
   }
 
   function benchHead(b) {
@@ -1232,7 +1201,8 @@
     const t = BENCH_TABS.find((x) => x.id === state.benchTab) || BENCH_TABS[0];
     const b = t.key ? B[t.key] : null;
     let html;
-    if (t.id === 'fastest') html = renderFastest();
+    if (t.id === 'comparison') html = renderComparison();
+    else if (t.id === 'fastest') html = renderFastest();
     else if (!b) html = '<div class="empty">Dataset missing from recipes.json.</div>';
     else if (t.id === 'context') html = renderScaling(b);
     else if (t.id === 'headroom') html = renderSplit(b);
@@ -1254,7 +1224,7 @@
       <h1 class="sr-only">Benchmarks</h1>
       <div class="split">
         <nav class="split__nav" aria-label="Benchmark questions">
-          <div class="field split__pick"><label class="label" for="bench-select">Question</label><select class="input" id="bench-select">${BENCH_TABS.map((t) => `<option value="${t.id}">${esc(t.label)}</option>`).join('')}</select></div>
+          <div class="field split__pick"><label class="label" for="bench-select">View</label><select class="input" id="bench-select">${BENCH_TABS.map((t) => `<option value="${t.id}">${esc(t.label)}</option>`).join('')}</select></div>
           <ul class="navlist">${BENCH_TABS.map((t) => `<li><button type="button" class="navlist__btn" data-btab="${t.id}" aria-pressed="false">${esc(t.label)}</button></li>`).join('')}</ul>
         </nav>
         <div id="bench-body" class="split__main"></div>
@@ -1263,15 +1233,21 @@
     $('#view-benchmarks').addEventListener('click', (e) => {
       const b = e.target.closest('[data-btab]');
       if (b) { select(b.dataset.btab); return; }
+      const sort = e.target.closest('[data-sort]');
+      if (sort) {
+        state.comparison = sort.dataset.sort;
+        renderBenchBody();
+        $(`[data-sort="${state.comparison}"]`).focus({preventScroll:true});
+        return;
+      }
       const rb = e.target.closest('[data-rankby]');
       if (rb) { state.rankBy = rb.dataset.rankby; renderBenchBody(); const again = $(`[data-rankby="${rb.dataset.rankby}"]`); if (again) again.focus({ preventScroll: true }); return; }
       const o = e.target.closest('[data-open-profile]');
       if (o) {
         state.selectedId = o.dataset.openProfile;
-        history.pushState(null, '', '#picker');
-        setView('picker');
+        location.hash = 'picker';
         renderPicker();
-        window.scrollTo(0, 0);
+        host.parentElement.scrollTop = 0;
       }
     });
     $('#bench-select').addEventListener('change', (e) => select(e.target.value));
@@ -1283,7 +1259,7 @@
   // ══════════════════════════════════════════════════════════════════════
   const SEV_RANK = { critical: 0, warning: 1, info: 2 };
 
-  /** Commands that name the default endpoint use the server you're connected to in Live. */
+  /** Commands that name the default endpoint use the server you're connected to in Activity. */
   let fixTarget = null;
   const connectedTabby = () => (live.status === 'online' ? normalizeBase(live.mode === 'direct' ? live.base : (live.col.status && live.col.status.upstream) || '') : null);
   const connectedCollector = () => (live.status === 'online' && live.mode === 'collector' ? live.base : null);
@@ -1348,9 +1324,9 @@
     const colB = connectedCollector();
     let note = '';
     if (pasted && list.length) {
-      if (colB && hostPort(colB) === where) note = ` Commands check ${where} from your error: the collector Live is connected to (it forwards to ${hostPort(tab || '')}).`;
-      else if (tab && hostPort(tab) === where) note = ` Commands check ${where} from your error: the TabbyAPI Live is connected to.`;
-      else if (tab || colB) note = ` Commands check ${where} from your error. Live is connected to ${colB ? `the collector at ${hostPort(colB)} (TabbyAPI at ${hostPort(tab || '')})` : hostPort(tab)}, so the harness may be using the wrong address.`;
+      if (colB && hostPort(colB) === where) note = ` Commands check ${where} from your error: the collector Activity is connected to (it forwards to ${hostPort(tab || '')}).`;
+      else if (tab && hostPort(tab) === where) note = ` Commands check ${where} from your error: the TabbyAPI Activity is connected to.`;
+      else if (tab || colB) note = ` Commands check ${where} from your error. Activity is connected to ${colB ? `the collector at ${hostPort(colB)} (TabbyAPI at ${hostPort(tab || '')})` : hostPort(tab)}, so the harness may be using the wrong address.`;
       else note = ` Commands check ${where} from your error.`;
     }
     $('#fx-count').textContent = q ? `${list.length} match${list.length === 1 ? '' : 'es'} in all checks.${note}` : '';
@@ -1439,11 +1415,11 @@
   }
 
   /**
-   * EXL3 Companion only accepts a probe with the token of a page it opened, which that page keeps in this tab's
-   * sessionStorage (serve/companion/ui/api.js). Sent to the companion's own /api/ and nowhere else.
+   * RDNA4 Lab only accepts a probe with the token of a page it opened, which that page keeps in this tab's
+   * sessionStorage (ui/api.js). Sent to the companion's own /api/ and nowhere else.
    */
   function companionHeaders(base, path) {
-    if (!location.pathname.startsWith('/advanced/') || base !== location.origin || !path.startsWith('/api/')) return {};
+    if (standalone || demo || base !== location.origin || !path.startsWith('/api/')) return {};
     try { const t = sessionStorage.getItem('exl3:session'); return t ? { 'X-EXL3-Token': t } : {}; } catch { return {}; }
   }
   async function apiFetch(path, opts = {}) {
@@ -1692,10 +1668,16 @@
   const win = () => WINDOWS.find((w) => w.id === live.window) || WINDOWS[1];
 
   function loadConn() {
+    // Served by RDNA4 Lab (serve/controller.py), which is also the collector
+    if (managed) {
+      live.base = baseURL.slice(0, -3);
+      live.window = '1h';
+      live.mode = 'collector';
+      live.status = 'online';
+      return;
+    }
     const c = storageGet(LS_CONN, null);
-    // Served by EXL3 Companion (serve/controller.py), which is also the collector
-    const own = location.pathname.startsWith('/advanced/') ? location.origin : null;
-    const def = own || normalizeBase(state.data.serving && state.data.serving.api_base_default) || 'http://127.0.0.1:8096';
+    const def = normalizeBase(state.data.serving && state.data.serving.api_base_default) || 'http://127.0.0.1:8096';
     live.base = (c && typeof c.base === 'string' && normalizeBase(c.base)) || def;
     live.remember = !!(c && c.remember === true);
     live.auto = !!(c && c.auto === true);
@@ -1707,6 +1689,7 @@
     live.probes = Array.isArray(p) ? p.filter((r) => r && typeof r === 'object' && typeof r.ts === 'string').slice(0, 500) : [];
   }
   function saveConn() {
+    if (managed) return;
     if (live.key) live.keyFor = live.base;
     storageSet(LS_CONN, { base: live.base, remember: live.remember, auto: live.auto, window: live.window, keyFor: live.keyFor });
     try {
@@ -1767,7 +1750,7 @@
       probeServer({ quiet: true });
     }, POLL_MS);
   }
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && live.status === 'online') { probeServer({ quiet: true }); startLoop(); } });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && live.status === 'online') { if (standalone) probeServer({ quiet: true }); startLoop(); } });
 
   const CONN_TEXT = { idle: 'Not connected', checking: 'Connecting', online: 'Connected', auth: 'Key needed', offline: 'Offline' };
   function connDot(status) {
@@ -1786,7 +1769,7 @@
   function startLoop() {
     clearTimeout(live.loopT);
     if (live.status !== 'online' || document.hidden || state.view !== 'live') return;
-    if (live.mode === 'collector') { openStream(); collectorTick(); } else directTick();
+    if (live.mode === 'collector') { if (standalone) openStream(); collectorTick(); } else directTick();
   }
   function onLiveShown() {
     renderLiveFrame();
@@ -1820,19 +1803,73 @@
     if (state.view === 'live' && !document.hidden) live.loopT = setTimeout(startLoop, STATUS_MS);
   }
 
+  // The offline demo uses the same chart, filter and log renderers, without contacting a server.
+  let demoModel;
+  function renderDemoActivity() {
+    const data = session.bar;
+    if (data.model) demoModel = data.model;
+    const now = Date.now();
+    const hour = data.hour;
+    // Each bar represents two requests except for the oldest. Split its exact token
+    // total so the selected time range and the inspector always agree.
+    let remaining = hour?.read || 0;
+    const logs = Array.from({length:hour?.requests || 0}, (_,i) => {
+      const bucket = hour.buckets[11 - Math.floor(i/2)];
+      const total = i === hour.requests-1 ? bucket : Math.floor((bucket + i%2) / 2);
+      const input = i === hour.requests-1 ? remaining : Math.round(total * hour.read / hour.tokens);
+      remaining -= input;
+      const output = total - input;
+      const speed = demoModel?.modes[session.active?.mode]?.speed_tps || 126;
+      return {
+        ts:new Date(now - (i*150 + 12)*1000).toISOString(), id:'demo-' + i,
+        client:['OpenCode','T3 Code','Open WebUI'][i%3], model:demoModel?.name || 'exl3-local',
+        run_id:'demo-' + (1 + i%2), status:200, finish_reason:'stop', prompt_tokens:input, completion_tokens:output,
+        cached_tokens:i%4 ? Math.round(input*.76) : 0, ttft_ms:210 + (i*71)%900,
+        decode_tps:Math.round(speed * (.88 + (i%5)*.03)), duration_ms:Math.round(1000*output/speed + 500),
+        prefill_tps:880 + (i*193)%1040, draft_total:output, draft_accepted:Math.round(output*.68)
+      };
+    }).filter(r => now - Date.parse(r.ts) < win().ms && Object.entries(scopeParams()).every(([k,v]) =>
+      k === 'status' ? v === 'ok' : r[k] === v));
+    const chronological = [...logs].reverse();
+    const series = {t:chronological.map(r => Date.parse(r.ts))};
+    for (const k of ['gen_tps','prefill_tps','ttft_ms','completion_tokens']) series[k] = chronological.map(r => r[k === 'gen_tps' ? 'decode_tps' : k]);
+    Object.assign(series, {
+      concurrency:logs.map((_,i) => 1 + (i%4 === 0)), kv_used:logs.map((_,i) => 1000 + i*2170),
+      vram_used_mib:logs.map((_,i) => 14450 + i*15), busy_pct:logs.map((_,i) => 60 + (i*13)%41),
+      temp_junction_c:logs.map((_,i) => 70 + (i*3)%9), power_w:logs.map((_,i) => 152 + (i*41)%80)
+    });
+    Object.assign(live.col, {status:{gpu:{available:true}}, logs, series,
+      summary:{...summaryFromRecords(logs),
+        gpu:logs.length ? {vram_used_mib:{peak:14790},temp_junction_c:{peak:78},power_w:{peak:231}} : null,
+        by_model:groupBy(logs,'model'), by_client:groupBy(logs,'client')}});
+    renderLiveData();
+  }
+
+  let sample = 0;
   async function collectorTick() {
+    if (state.view !== 'live') return;
+    const ticket = ++sample;
     const gen = live.gen;
+    if (demo) { renderDemoActivity(); return; }
     const w = win();
     const scope = scopeParams();
     const q = new URLSearchParams({ window: w.id, ...scope });
     const lq = new URLSearchParams({ limit: '500', since: new Date(Date.now() - w.ms).toISOString(), ...scope, ...(live.filters.status ? { status: live.filters.status } : {}) });
-    const [sum, logs, ser, hl] = await Promise.all([
+    const [sum, logs, ser, hl, status] = await Promise.all([
       apiFetch(`/api/metrics/summary?${q}`, { auth: false }),
       apiFetch(`/api/logs?${lq}`, { auth: false }),
       apiFetch(`/api/metrics/series?${new URLSearchParams({ window: w.id, step: w.step, ...scope })}`, { auth: false }),
       apiFetch('/api/health'),
+      managed && apiFetch('/api/status'),
     ]);
-    if (gen !== live.gen || live.status !== 'online') return;
+    if (ticket !== sample || gen !== live.gen || live.status !== 'online' || state.view !== 'live') return;
+    if (status?.ok) live.col.status = status.json;
+    const missing = [sum, logs, ser].some(r => !r.ok);
+    $('#metrics-error').hidden = !missing;
+    if (missing) {
+      live.col.summary = live.col.series = null;
+      live.col.logs = [];
+    }
     if (sum.ok) live.col.summary = sum.json;
     if (logs.ok && logs.json) live.col.logs = Array.isArray(logs.json.requests) ? logs.json.requests : Array.isArray(logs.json.logs) ? logs.json.logs : Array.isArray(logs.json) ? logs.json : [];
     if (ser.ok) live.col.series = ser.json;
@@ -1977,7 +2014,7 @@
 
   function paintCharts() {
     const host = $('#lm-charts');
-    if (!host) return;
+    if (!host || host.hidden) return;
     const S = seriesNow();
     const w = win();
     const t1 = Date.now();
@@ -1986,7 +2023,7 @@
     const first = firstIdx >= 0 ? tt[firstIdx] : t1;
     const t0 = Math.max(t1 - w.ms, first - Math.max(15e3, (t1 - first) * 0.06));
     const plot = $('#lm-charts .chart-row__plot');
-    const W = Math.max(200, Math.floor(plot ? plot.clientWidth - (parseFloat(getComputedStyle(plot).paddingRight) || 0) : host.clientWidth - 200));
+    const W = Math.max(80, Math.floor(plot ? plot.clientWidth - (parseFloat(getComputedStyle(plot).paddingRight) || 0) : host.clientWidth - 200));
     const gpuOk = live.mode === 'collector' && live.col.status && live.col.status.gpu && live.col.status.gpu.available;
     host._series = S;
     host._range = [t0, t1];
@@ -2099,7 +2136,7 @@
     const online = live.status === 'online';
     $('#lm-connect').hidden = online && !live.editing;
     $('#lm-console').hidden = !online;
-    $('#conn-off').hidden = !(online || live.status === 'auth');
+    $('#conn-off').hidden = managed || !(online || live.status === 'auth');
     const st = $('#conn-status');
     const lead = { idle: '', checking: 'Connecting…', online: '', auth: 'Key needed.', offline: 'Offline.' }[live.status];
     const html = lead || live.detail ? `${connDot(live.status)}<b>${esc(lead)}</b> ${esc(live.detail)}` : '';
@@ -2122,10 +2159,10 @@
       <dl class="srvbar__facts">${bits.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>`;
     $('#lm-window').hidden = false;
     $$('[data-win]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.win === live.window)));
-    $('#lm-export-csv').hidden = live.mode !== 'collector';
-    $('#lm-export-jsonl').hidden = live.mode !== 'collector';
+    $('#lm-export-csv').hidden = demo || live.mode !== 'collector';
+    $('#lm-export-jsonl').hidden = demo || live.mode !== 'collector';
     $('#lf-run').hidden = live.mode !== 'collector';
-    $('#lm-export-json').hidden = live.mode === 'collector';
+    $('#lm-export-json').hidden = !demo && live.mode === 'collector';
     $('#lm-clear').hidden = live.mode === 'collector';
     if (live.mode === 'collector') {
       $('#lm-export-csv').href = `${live.base}/api/export.csv`;
@@ -2216,7 +2253,7 @@
   }
 
   function groupBy(rows, key) {
-    const o = {};
+    const o = Object.create(null);
     rows.forEach((r) => {
       const k = r[key] || '';
       const g = o[k] || (o[k] = { requests: 0, prompt_tokens: 0, completion_tokens: 0, _w: 0, _s: 0 });
@@ -2245,12 +2282,12 @@
     const sig = JSON.stringify([live.window, live.mode, filtered(), rows.length, shown.map((r) => [r.id, r.status, r.completion_tokens, r.error, live.openRows.has(r.id)])]);
     if (tb.dataset.sig === sig) return;
     tb.dataset.sig = sig;
-    const focusedId = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.row : null;
+    const focusedId = root.activeElement && root.activeElement.dataset ? root.activeElement.dataset.row : null;
     $('#lm-log-count').textContent = live.mode === 'direct'
       ? `${fmt0(rows.length)} from this page${filtered() ? ', filtered' : ''}`
-      : `${fmt0(rows.length)} in the last ${win().label}${filtered() ? ', filtered' : ''}${rows.length > 200 ? ', newest 200 shown' : ''}`;
+      : `${fmt0(rows.length)} request${rows.length === 1 ? '' : 's'} in the last ${win().label}${filtered() ? ', filtered' : ''}${rows.length > 200 ? ', newest 200 shown' : ''}`;
     if (!rows.length) {
-      tb.innerHTML = `<tr><td colspan="9" class="tbl__empty">${filtered() ? 'No matching requests. <button type="button" class="link-btn" data-clear-filters>Clear filters</button>' : live.mode === 'collector' ? 'No requests in this window. Point a harness at the collector or run a probe.' : 'No requests yet. Run a probe, or start the collector to log every harness.'}</td></tr>`;
+      tb.innerHTML = `<tr><td colspan="9" class="tbl__empty">${filtered() ? 'No matching requests. <button type="button" class="link-btn" data-clear-filters>Clear filters</button>' : demo ? 'Start a model in Models to see simulated requests.' : live.mode === 'collector' ? 'No requests in this window. Connect a client or run a probe.' : 'No requests yet. Run a probe, or start the collector to log every harness.'}</td></tr>`;
       return;
     }
     tb.innerHTML = shown.map((r) => {
@@ -2258,9 +2295,11 @@
       const open = live.openRows.has(r.id);
       const model = r.model ? r.model.replace(/-EXL3.*$/i, '') : '—';
       const detail = open ? `<tr class="log__detail"><td colspan="9"><dl class="log__dl">${[
+        ['Input tokens', fmt0(r.prompt_tokens)], ['Cached tokens', fmt0(r.cached_tokens)], ['Output tokens', fmt0(r.completion_tokens)],
+        ['Prefill', r.prefill_tps == null ? '—' : fmt0(r.prefill_tps) + ' tok/s'], ['Decode', r.decode_tps == null ? '—' : fmt1(r.decode_tps) + ' tok/s'], ['First token', fmtMs(r.ttft_ms)],
         ['Request', r.id], ['Started', new Date(r.ts).toLocaleString()], ['Client', `${r.client || '—'}${r.ua ? ` (${r.ua})` : ''}`], ['Model', r.model || '—'],
         ['Run', r.run_id || '—'], ['Tag', r.tag || '—'], ['Finish', r.finish_reason || '—'], ['Effort', r.reasoning_effort || '—'],
-        ['Drafts accepted', Number.isFinite(r.draft_total) && r.draft_total ? `${fmt0(r.draft_accepted)} of ${fmt0(r.draft_total)}` : '—'],
+        ['Drafts accepted', Number.isFinite(r.draft_total) && r.draft_total ? `${fmt0(r.draft_accepted)} of ${fmt0(r.draft_total)} (${fmt1(100*r.draft_accepted/r.draft_total)}%)` : '—'],
         ['Tool calls', r.tools ? fmt0(r.tool_calls || 0) : '—'], ['Duration', fmtMs(r.duration_ms)], ['Error', r.error || '—'],
       ].map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>${r.text ? `<pre class="log__text">${esc(r.text)}</pre>` : ''}</td></tr>` : '';
       return `<tr class="log__row${bad ? ' is-bad' : ''}${open ? ' is-open' : ''}">
@@ -2283,7 +2322,7 @@
     const el = $('#lm-srvrecent');
     if (!el) return;
     const srv = live.mode === 'direct' && live.dir.srv && !live.dir.srv.missing ? live.dir.srv : null;
-    el.hidden = !srv;
+    el.hidden = !srv || $('#lm-requests').hidden;
     if (!srv) return;
     const rows = [...srv.jobs, ...srv.recent].slice(0, 12);
     const html = `<h2 class="h2">Recent server jobs <span class="log__count">${fmt0(srv.jobs.length)} in flight; any client, from /v1/status, without start times</span></h2>
@@ -2298,7 +2337,7 @@
     const on = Object.entries(f).filter(([, v]) => v);
     const who = f.client ? `from ${f.client}` : 'from every client';
     $('#lm-scope').textContent = live.mode === 'collector'
-      ? `Requests through the collector ${who}, last ${win().label}.`
+      ? `${demo ? 'Simulated requests' : 'Requests'} ${who}`
       : `Probes from this page to this server, last ${win().label}. Server-wide counters come from /v1/status; start the collector to log every harness.`;
     const chips = $('#lm-active');
     const html = on.length ? `${on.map(([k, v]) => `<span class="fchip">${esc(FILTER_NAMES[k])}: <b>${esc(k === 'status' ? (v === 'error' ? 'failed' : 'succeeded') : v.replace(/-EXL3.*$/i, ''))}</b></span>`).join('')}<button type="button" class="link-btn" data-clear-filters>Clear filters</button>` : '';
@@ -2337,7 +2376,7 @@
 
   // ── Probes ───────────────────────────────────────────────────────────────
   async function runProbe(kind) {
-    if (live.run || live.status !== 'online') return;
+    if (demo || live.run || live.status !== 'online' || (managed && (!session.writable || session.offline || session.active?.state !== 'ready'))) return;
     const btns = $$('[data-probe]');
     const ctrl = new AbortController();
     live.run = { ctrl, kind };
@@ -2480,6 +2519,7 @@
     loadConn();
     $('#view-live').innerHTML = `
       <div id="lm-root">
+        <p id="metrics-error" role="status" hidden>Some activity data is unavailable. Retrying…</p>
         <h1 class="sr-only">Live monitor</h1>
         <section class="connect" id="lm-connect" aria-label="Connection">
           <form class="conn" id="conn-form" novalidate>
@@ -2524,24 +2564,29 @@
 
           <section class="console" aria-label="Usage">
             <div class="console__head">
-              <p class="console__scope"><span id="lm-scope"></span> <button type="button" class="link-btn" data-jump="lm-log-title">Jump to requests</button></p>
+              <p class="console__scope"><span id="lm-scope"></span></p>
               <p class="fchips" id="lm-active" hidden></p>
               <div class="seg seg--btn" id="lm-window" role="group" aria-label="Time window">${WINDOWS.map((w) => `<button type="button" data-win="${w.id}" aria-pressed="false">${w.label}</button>`).join('')}</div>
             </div>
             <dl class="figs" id="lm-summary"></dl>
-            <div class="charts" id="lm-charts" aria-label="Time series">
+          </section>
+          <div class="activity-pages" role="group" aria-label="Activity details">
+            <button type="button" data-panel="requests" aria-pressed="true">Requests</button>
+            <button type="button" data-panel="charts" aria-pressed="false">Charts</button>
+            <button type="button" data-panel="breakdown" aria-pressed="false">Models and clients</button>
+          </div>
+          <div class="charts" id="lm-charts" hidden aria-label="Time series">
               ${ROWS.map((r, i) => `${!i || ROWS[i - 1].grp !== r.grp ? `<div class="chart-group"${r.gpu ? ' id="cg-gpu"' : ''}><span>${esc(r.grp)}</span>${!i ? '<small>Numbers are the latest reading; hover a graph for any moment</small>' : ''}</div>` : ''}<div class="chart-row" id="cr-${r.f}" role="img"><div class="chart-row__k"><span>${esc(r.label)}</span><b class="chart-row__v">—</b><small>${esc(r.unit)}</small></div><div class="chart-row__plot"></div></div>`).join('')}
               <p class="chart-note" id="lm-gpu-note">GPU graphs (VRAM, busy, junction temperature, power) come from the collector. <code>python3 serve/tabby_telemetry.py</code></p>
               <div class="charts__axis" id="lm-axis"></div>
               <div class="charts__cross" id="lm-cross" hidden></div><div class="charts__crosst" id="lm-cross-t" hidden></div>
             </div>
-            <div class="breakdown" id="lm-breakdown"></div>
-          </section>
+          <div class="breakdown" id="lm-breakdown" hidden></div>
 
           <section class="log" id="lm-srvrecent" aria-label="Server activity" hidden></section>
-          <section class="log" aria-labelledby="lm-log-title">
+          <section class="log" id="lm-requests" aria-labelledby="lm-log-title">
             <div class="log__head">
-              <h2 class="h2" id="lm-log-title">Requests <span class="log__count" id="lm-log-count"></span></h2>
+              <h2 class="h2" id="lm-log-title"><span class="sr-only">Requests </span><span class="log__count" id="lm-log-count"></span></h2>
               <div class="log__filters">
                 <label class="sr-only" for="lf-model">Model</label><select class="input input--sm" id="lf-model"></select>
                 <label class="sr-only" for="lf-client">Client</label><select class="input input--sm" id="lf-client"></select>
@@ -2627,8 +2672,16 @@
         if (live.mode === 'collector') { clearTimeout(live.loopT); collectorTick(); } else renderLiveData();
         return;
       }
-      const jb = e.target.closest('[data-jump]');
-      if (jb) { const t = document.getElementById(jb.dataset.jump); if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
+      const panel = e.target.closest('[data-panel]');
+      if (panel) {
+        for (const button of $$('[data-panel]')) {
+          button.setAttribute('aria-pressed', String(panel === button));
+          $('#lm-' + button.dataset.panel).hidden = button !== panel;
+        }
+        renderServerRecent();
+        paintCharts();
+        return;
+      }
       const rb = e.target.closest('[data-row]');
       if (rb) { const id = rb.dataset.row; if (live.openRows.has(id)) live.openRows.delete(id); else live.openRows.add(id); renderLog(records()); return; }
     });
@@ -2639,6 +2692,12 @@
       download(`exl3-rdna4-probes-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`, `${JSON.stringify(payload, null, 2)}\n`);
     });
     $('#lm-clear').addEventListener('click', () => { live.probes = []; storageSet(LS_PROBES, []); renderLiveData(); toast('Probe log cleared'); });
+    if (managed) {
+      for (const id of ['lm-srv','lm-model-btn','conn-edit','conn-off']) $('#' + id).hidden = true;
+      $('.srvbar').hidden = demo;
+      $('#lm-gpu-note').textContent = 'GPU readings are unavailable. Check the driver and GPU access in Health.';
+      $('#lm-connect').hidden = true;
+    }
     wireCrosshair();
     renderConnStrip();
     renderLiveFrame();
@@ -2648,7 +2707,7 @@
 
   window.addEventListener('resize', () => { if (state.view === 'live' && live.status === 'online') paintCharts(); });
 
-  const LS_SETUP = 'exl3-rdna4:harness:v1';
+  const LS_SETUP = managed ? 'rdna4-lab:clients:v1' : 'exl3-rdna4:harness:v1';
   const KEY_ENV = 'TABBY_API_KEY';
   const VSTAT = {
     local: 'Tested with a working config',
@@ -2659,14 +2718,20 @@
 
   function setupProfile() {
     const d = state.data;
-    return d.profiles.find((p) => p.id === setup.profileId) || d.profiles.find((p) => p.id === state.heroId) || d.profiles[0];
+    const current = session.active?.state === 'ready' ? session.active.id : session.system?.recommendation?.profile_id;
+    const family = session.models?.find(m => m.id === current)?.served_model;
+    const matching = d.profiles.filter(p => servingFamilies()[p.family]?.served_model === family);
+    return d.profiles.find((p) => p.id === setup.profileId)
+      || matching.find(p => p.max_seq_len === session.active?.context) || matching[0] || d.profiles.find((p) => p.id === state.heroId) || d.profiles[0];
   }
   function setupCtx() {
     const p = setupProfile();
     const fam = servingFamilies()[p.family] || {};
     const efforts = fam.reasoning_efforts || [];
     const effort = setup.effort != null && (setup.effort === '' || efforts.includes(setup.effort)) ? setup.effort : fam.reasoning_effort_suggested || '';
-    const maxOut = Math.max(256, Math.min(setup.maxOut || 32768, p.max_seq_len));
+    const ctx = managed && setup.target === 'collector' && session.active?.state === 'ready' && !setup.profileId
+      ? session.active.context || p.max_seq_len : p.max_seq_len;
+    const maxOut = Math.max(256, Math.min(setup.maxOut || 32768, ctx));
     // The collector forwards everything to TabbyAPI, so a harness pointed at it shows up in the live monitor.
     const colRoot = live.status === 'online' && live.mode === 'collector' ? live.base : 'http://127.0.0.1:8097';
     const base = setup.target === 'collector' ? `${colRoot}/v1` : `${normalizeBase(setup.base) || normalizeBase(state.data.serving.api_base_default)}/v1`;
@@ -2675,9 +2740,9 @@
       p,
       fam,
       base,
-      model: fam.served_model,
+      model: managed && setup.target === 'collector' ? 'exl3-local' : fam.served_model,
       label: `${p.model} ${p.context_label} · RX 9070 XT`,
-      ctx: p.max_seq_len,
+      ctx,
       maxOut,
       vision: !!p.vision,
       tools: !!p.tools,
@@ -3104,6 +3169,7 @@
   }
 
   async function runReadiness() {
+    if (demo || (managed && setup.target !== 'collector')) return;
     if (setup.checking) { if (setup.ctrl) setup.ctrl.abort(); return; }
     setup.checksSig = checksSig();
     const c = setupCtx();
@@ -3111,10 +3177,10 @@
     setup.checking = true;
     setup.ctrl = new AbortController();
     const signal = setup.ctrl.signal;
-    // The Live tab's key belongs to the Live tab's endpoint. Auth off means: send no key at all.
+    // The Activity's key belongs to Activity's endpoint. Auth off means: send no key at all.
     const sameEndpoint = base === live.base;
     const key = c.env && sameEndpoint ? live.key : '';
-    const keyNote = c.env && !sameEndpoint ? ` Connect to ${base} in the Live tab first; its key is only sent to the endpoint it was entered for.` : '';
+    const keyNote = c.env && !sameEndpoint ? ` Connect to ${base} in Activity first; its key is only sent to the endpoint it was entered for.` : '';
     const rows = [];
     const push = (id, label, status, detail) => { if (signal.aborted) return; const r = rows.find((x) => x.id === id); if (r) Object.assign(r, { status, detail }); else rows.push({ id, label, status, detail }); setup.checks = rows; renderChecks(); };
     const skipRest = (ids, why) => ids.forEach(([id, label]) => push(id, label, 'skip', why));
@@ -3136,7 +3202,7 @@
       if (ms.status === 401 || ms.status === 403) {
         push('auth', 'API key accepted', 'fail', !c.env
           ? 'This server wants a key, so configs with API key Off will not work. Set API key to Required.'
-          : key ? 'TabbyAPI rejected the key saved in the Live tab.' : `TabbyAPI wants a key.${keyNote || ' Paste it in the Live tab (it is never taken from the snippets).'}`);
+          : key ? 'TabbyAPI rejected the key saved in Activity.' : `TabbyAPI wants a key.${keyNote || ' Paste it in Activity (it is never taken from the snippets).'}`);
         skipRest(later, 'needs a key');
         return;
       }
@@ -3151,7 +3217,7 @@
         skipRest(later.slice(1), 'no model');
         return;
       }
-      const same = card.id === c.model;
+      const same = card.id === c.model || (managed && base === live.base && card.id === c.fam.served_model);
       push('model', 'Profile model loaded', same ? 'pass' : 'fail', same ? card.id : `Loaded ${card.id}, this config expects ${c.model}. Start it with ${c.p.commands.host}.`);
       const msl = card.parameters && card.parameters.max_seq_len;
       if (msl == null) push('ctx', 'Context window', 'warn', 'server did not report max_seq_len');
@@ -3315,22 +3381,31 @@
     if (!el) return;
     const c = setupCtx();
     const msl = live.card && live.card.parameters ? live.card.parameters.max_seq_len : null;
-    const sameModel = live.card && live.card.id === c.model;
+    const sameModel = live.card && live.card.id === c.fam.served_model;
     if (live.status !== 'online' || !live.card || (sameModel && (msl == null || msl === c.ctx))) { el.hidden = true; el.innerHTML = ''; return; }
     const prof = profileForCard(live.card);
     el.hidden = false;
     el.innerHTML = sameModel
       ? `<p><b>Your server runs ${esc(live.card.id)} with ${fmt(msl)} tokens of context.</b> This profile expects ${fmt(c.ctx)}, so the context window in these configs would be wrong.</p>`
-      : `<p><b>Your server is running ${esc(live.card.id)}</b>${msl ? ` with ${fmt(msl)} tokens of context` : ''}. This config is for ${esc(c.model)}.</p>`;
+      : `<p><b>Your server is running ${esc(live.card.id)}</b>${msl ? ` with ${fmt(msl)} tokens of context` : ''}. This config is for ${esc(c.fam.served_model)}.</p>`;
     el.innerHTML += `
-<p class="callout__acts">${prof.length ? `<button type="button" class="btn btn--sm btn--primary" data-use-loaded="${esc(prof[0].id)}">Configure for the loaded model</button>` : ''}<button type="button" class="btn btn--sm btn--quiet" data-load-in-live="${esc(c.p.id)}">Load this profile in Live</button><button type="button" class="btn btn--sm btn--quiet" data-keep-planned>Keep this profile</button></p>`;
+<p class="callout__acts">${prof.length ? `<button type="button" class="btn btn--sm btn--primary" data-use-loaded="${esc(prof[0].id)}">Configure for the loaded model</button>` : ''}<button type="button" class="btn btn--sm btn--quiet" data-load-in-live="${esc(c.p.id)}">Load this profile in Activity</button><button type="button" class="btn btn--sm btn--quiet" data-keep-planned>Keep this profile</button></p>`;
+    if (managed) el.querySelector('.callout__acts').innerHTML =
+      '<button type="button" class="btn btn--sm" data-use-loaded="">Follow the running model</button> <a class="btn btn--sm" href="#models">Switch models</a>';
     if (el.dataset.kept === `${c.model}|${c.ctx}|${live.card.id}`) el.hidden = true;
   }
 
   function renderSetupInputs() {
     const c = setupCtx();
     const sel = $('#hx-profile');
-    if (sel) sel.value = c.p.id;
+    if (managed) {
+      const label = session.active?.state === 'ready' ? 'Running' : 'Suggested';
+      const context = c.ctx >= 1048000 ? '1M' : Math.round(c.ctx / 1024) + 'k';
+      sel.options[0].textContent = setup.profileId ? 'Follow the running model'
+        : [label, splitName(c.p.name)[0], context].join(' · ');
+    }
+    sel.value = managed ? setup.profileId || '' : c.p.id;
+    $('#hx-verify').hidden = demo || (managed && setup.target !== 'collector');
     const eff = $('#hx-effort');
     if (eff) {
       const sig = c.efforts.join('|');
@@ -3341,11 +3416,11 @@
     const effHint = $('#hx-effort-hint');
     if (effHint) effHint.textContent = c.fam.reasoning_note || '';
     const mx = $('#hx-max');
-    if (mx) { mx.max = String(c.ctx); if (document.activeElement !== mx) mx.value = String(c.maxOut); }
+    if (mx) { mx.max = String(c.ctx); if (root.activeElement !== mx) mx.value = String(c.maxOut); }
     $$('input[name="hx-key"]').forEach((i) => { i.checked = i.value === setup.keyMode; });
     $$('input[name="hx-target"]').forEach((i) => { i.checked = i.value === setup.target; });
     const base = $('#hx-base');
-    if (base && document.activeElement !== base) base.value = c.base;
+    if (base && root.activeElement !== base) base.value = c.base;
     base.readOnly = setup.target === 'collector';
     $('#hx-dest').textContent = c.base;
     const cp = $('#hx-colport');
@@ -3354,6 +3429,8 @@
   }
 
   function saveSetup() {
+    if (demo) return;
+    if (demo) return;
     storageSet(LS_SETUP, { baseTouched: setup.baseTouched, profileId: setup.profileId, base: setup.base, keyMode: setup.keyMode, keyTouched: setup.keyTouched, target: setup.target, targetTouched: setup.targetTouched, maxOut: setup.maxOut, effort: setup.effort, harness: setup.harness });
   }
 
@@ -3363,9 +3440,10 @@
     const upstream = live.status === 'online' && live.mode === 'collector' && live.col.status && live.col.status.upstream ? normalizeBase(live.col.status.upstream) : null;
     const follow = live.status === 'online' ? (live.mode === 'direct' ? live.base : upstream) : null;
     if (!setup.baseTouched && follow && setup.base !== `${follow}/v1`) setup.base = `${follow}/v1`;
-    // Key: a connected server that took a key needs one; otherwise follow the launch method chosen in Recipes.
+    // Key: a connected server that took a key needs one; otherwise follow the launch method chosen in Models → Recipes.
     if (!setup.keyTouched) setup.keyMode = live.status === 'online' && live.key ? 'env' : (MODE_LABELS[state.filters.mode] || {}).auth === 'none' ? 'none' : 'env';
     if (!setup.targetTouched && live.status === 'online') setup.target = live.mode === 'collector' ? 'collector' : 'tabby';
+    if (managed && setup.target === 'collector' && !setup.keyTouched) setup.keyMode = 'none';
     renderSetupInputs();
     renderMismatch();
     renderHarness();
@@ -3374,7 +3452,7 @@
 
   function initSetup() {
     const d = state.data;
-    const saved = storageGet(LS_SETUP, null);
+    const saved = demo ? null : storageGet(LS_SETUP, null);
     setup.target = 'tabby';
     if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
       if (d.profiles.some((p) => p.id === saved.profileId)) { setup.profileId = saved.profileId; }
@@ -3385,21 +3463,21 @@
       if (typeof saved.effort === 'string') setup.effort = saved.effort;
       if (HARNESSES.some((h) => h.id === saved.harness)) setup.harness = saved.harness;
     }
-    if (!setup.base) setup.base = `${live.base}/v1`;
+    if (!setup.base) setup.base = managed ? 'http://127.0.0.1:8096/v1' : `${live.base}/v1`;
     const groups = [...new Set(HARNESSES.map((h) => h.group))];
     $('#view-setup').innerHTML = `
       <h1 class="sr-only">Harness setup</h1>
       <div class="split">
         <nav class="split__nav" aria-label="Harnesses">
-          <div class="field split__pick"><label class="label" for="hx-pick">Harness</label><select class="input" id="hx-pick">${groups.map((g) => `<optgroup label="${esc(g)}">${HARNESSES.filter((h) => h.group === g).map((h) => `<option value="${h.id}">${esc(h.name)} (${TAG[h.status]})</option>`).join('')}</optgroup>`).join('')}</select></div>
+          <div class="field split__pick"><label class="label" for="hx-pick">Client</label><select class="input" id="hx-pick">${groups.map((g) => `<optgroup label="${esc(g)}">${HARNESSES.filter((h) => h.group === g).map((h) => `<option value="${h.id}">${esc(h.name)} (${TAG[h.status]})</option>`).join('')}</optgroup>`).join('')}</select></div>
           ${groups.map((g) => `<div class="navlist__group"><span class="navlist__label">${esc(g)}</span><ul class="navlist">${HARNESSES.filter((h) => h.group === g).map((h) => `<li><button type="button" class="navlist__btn" data-hx="${h.id}" aria-pressed="false">${esc(h.name)}<span class="tag tag--${h.status}">${TAG[h.status]}</span></button></li>`).join('')}</ul></div>`).join('')}
         </nav>
         <div class="split__main">
-          <form class="setupbar" id="hx-form" novalidate onsubmit="return false">
+          <form class="setupbar" id="hx-form" novalidate>
             <div class="field setupbar__profile"><label class="label" for="hx-profile">Profile</label>
-              <select class="input" id="hx-profile">${d.profiles.map((p) => `<option value="${esc(p.id)}">${esc(splitName(p.name).join(', '))}</option>`).join('')}</select></div>
+              <select class="input" id="hx-profile">${managed ? '<option value="">Follow the running model</option>' : ''}${d.profiles.map((p) => `<option value="${esc(p.id)}">${esc(splitName(p.name).join(', '))}</option>`).join('')}</select></div>
             <fieldset class="field rg"><legend class="label">Send requests to</legend>
-              <div class="seg"><label><input type="radio" name="hx-target" value="tabby"><span>TabbyAPI</span></label><label><input type="radio" name="hx-target" value="collector"><span>Collector</span></label></div></fieldset>
+              <div class="seg"><label><input type="radio" name="hx-target" value="tabby"><span>TabbyAPI</span></label><label><input type="radio" name="hx-target" value="collector"><span>${managed ? 'RDNA4 Lab' : 'Collector'}</span></label></div></fieldset>
             <fieldset class="field rg"><legend class="label">API key</legend>
               <div class="seg"><label><input type="radio" name="hx-key" value="env"><span>Required</span></label><label><input type="radio" name="hx-key" value="none"><span>Off</span></label></div></fieldset>
             <div class="setupbar__go"><button class="btn" type="button" id="hx-verify">Check server</button></div>
@@ -3446,6 +3524,7 @@
       renderChecks();
     });
     $('#hx-max').addEventListener('input', (e) => { const v = Number(e.target.value); if (Number.isInteger(v) && v > 0) { setup.maxOut = v; saveSetup(); renderHarness(); } });
+    $('#hx-verify').hidden = demo;
     $('#hx-verify').addEventListener('click', runReadiness);
     $('#hx-pick').addEventListener('change', (e) => { setup.harness = e.target.value; saveSetup(); renderHarness(); });
     $('#view-setup').addEventListener('click', (e) => {
@@ -3457,14 +3536,16 @@
       if (use) { setup.profileId = use.dataset.useLoaded; setup.effort = null; setup.checks = null; saveSetup(); renderSetup(); return; }
       if (e.target.closest('[data-newrun]')) { setup.runId = newRunId(); renderHarness(); return; }
       const lil = e.target.closest('[data-load-in-live]');
-      if (lil) { live.pendingLoad = lil.dataset.loadInLive; history.pushState(null, '', '#live'); setView('live'); return; }
+      if (lil) { live.pendingLoad = lil.dataset.loadInLive; location.hash = 'activity'; return; }
       if (e.target.closest('[data-keep-planned]')) { const el = $('#hx-mismatch'); { const k = setupCtx(); el.dataset.kept = `${k.model}|${k.ctx}|${live.card ? live.card.id : ''}`; } el.hidden = true; }
     });
     renderSetup();
   }
 
   // Recipes → Setup hand-off carries the profile and the launch method's auth.
-  document.addEventListener('click', (e) => {
+  root.addEventListener('click', (e) => {
+    const model = e.target.closest('[data-library]');
+    if (model) { openModel(model.dataset.library); return; }
     const b = e.target.closest('[data-setup-profile]');
     if (!b) return;
     if (setup.ctrl) setup.ctrl.abort('reset');
@@ -3473,39 +3554,87 @@
     setup.checks = null;
     setup.keyTouched = false;
     saveSetup();
-    history.pushState(null, '', '#setup');
-    setView('setup');
-    window.scrollTo(0, 0);
+    location.hash = 'setup';
+    host.parentElement.scrollTop = 0;
   });
 
-  // ── Boot ──────────────────────────────────────────────────────────────────
+  // Lazy initialization keeps launch independent of the reference dataset.
+  let ready, requested, session;
   async function boot() {
-    initTheme();
-    initTabs();
-    let data;
-    try {
-      const res = await fetch(DATA_URL, { cache: 'no-cache' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      data = parseWithPrecision(await res.text());
-      if (!data || !Array.isArray(data.profiles) || !data.benchmarks || !data.troubleshooting) throw new Error('unexpected schema');
-    } catch (err) {
-      const ls = $('#load-state');
-      ls.className = 'load-state load-state--error';
-      ls.innerHTML = `Could not load <code>${DATA_URL}</code> (${esc(err.message)}).<br>
-        Browsers block <code>fetch()</code> on <code>file://</code>. Serve this folder instead: <code>python3 -m http.server -d dashboard 8080</code>`;
-      return;
+    let text = embedded?.textContent;
+    if (!text) {
+      const response = await fetch(DATA_URL, {cache:'no-cache'});
+      if (!response.ok) throw Error('Dataset HTTP ' + response.status);
+      text = await response.text();
     }
-    state.data = data;
-    $('#load-state').remove();
-    renderChrome(data);
+    state.data = parseWithPrecision(text);
+    renderChrome(state.data);
     initPicker();
     initBenchmarks();
     initFixes();
     initLive();
     initSetup();
-    setView(location.hash.slice(1) || 'picker');
+    $('#load-state').hidden = true;
+    if (embedded) {
+      const link = $('#footer a');
+      link.href = URL.createObjectURL(new Blob([text], {type:'application/json'}));
+      link.download = 'recipes.json';
+    }
   }
 
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
-  else boot();
-})();
+  function activate() {
+    const view = requested;
+    const changed = view !== state.view;
+    state.view = view;
+    hideTip();
+    for (const id of panels) $(`#view-${id}`).hidden = view !== id;
+    $('#footer').hidden = !['picker','benchmarks'].includes(view);
+    if (!manualFilters && pickerMode !== session.mode) {
+      pickerMode = session.mode;
+      state.filters = defaultFilters(filterDefs(state.data), state.data);
+      renderPicker();
+    }
+    if (changed) {
+      clearTimeout(live.loopT);
+      stopStream();
+      if (view === 'live') onLiveShown();
+      if (view === 'troubleshoot') renderFixes();
+      if (view === 'benchmarks') renderBenchBody();
+    }
+    if (view === 'setup') {
+      if (managed) {
+        const model = session.models.find(m => m.id === session.active?.id);
+        live.card = model && session.active.state === 'ready'
+          ? {id:model.served_model, parameters:{max_seq_len:session.active.context}} : null;
+      }
+      renderSetup();
+    }
+    if (demo && view === 'live' && !changed) renderDemoActivity();
+    if (managed && view === 'live') {
+      for (const b of $$('[data-probe]')) {
+        if (!live.run) b.disabled = demo || !session.writable || session.offline || session.active?.state !== 'ready';
+      }
+    }
+    requestAnimationFrame(markScrollers);
+  }
+  const observer = new ResizeObserver(() => {
+    if (host.hidden || !state.data) return;
+    if (host.clientWidth > 760 && $('#rig')) $('#rig').open = true;
+    if (state.view === 'benchmarks') drawCharts($('#view-benchmarks'));
+    if (state.view === 'live' && live.status === 'online') paintCharts();
+    markScrollers();
+  });
+  observer.observe(host);
+  return {
+    show(view, app) {
+      requested = view;
+      session = app;
+      if (!view && !ready) return;
+      ready ??= boot();
+      ready.then(activate).catch(error => {
+        $('#load-state').hidden = false;
+        $('#load-state').textContent = 'Could not load this view. ' + error.message;
+      });
+    }
+  };
+}
