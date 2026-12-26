@@ -11965,7 +11965,7 @@ index fee98be4..26beed68 100644
 +    at::Tensor counter
 +);
 diff --git a/exllamav3/generator/generator.py b/exllamav3/generator/generator.py
-index 3006cff7..c9c6cf58 100644
+index 3006cff7..04f89373 100644
 --- a/exllamav3/generator/generator.py
 +++ b/exllamav3/generator/generator.py
 @@ -5,14 +5,14 @@ import os
@@ -12659,7 +12659,7 @@ index 3006cff7..c9c6cf58 100644
          if self.prev_ids:
              params["prev_ids"] = prev_ids([seq for job in batch_jobs for seq in job.sequences], seq_kvp, self.prev_ids)
          if self.draft_model:
-@@ -2126,13 +2358,206 @@ class Generator:
+@@ -2126,13 +2358,259 @@ class Generator:
                      r -= rp
              return num_rejected
  
@@ -12726,16 +12726,69 @@ index 3006cff7..c9c6cf58 100644
 +
 +            # Defer page hashing/deduplication until winning-branch target KV/SWA compaction AND
 +            # draft cache updates complete, so another job can never copy uncompacted KV pages.
-+            # Snapshot pre-round page positions so any exception during walk, compaction, or draft
-+            # update rolls metadata back cleanly without exposing uncompacted partial pages.
++            # Snapshot pre-round job & page metadata so any exception during walk, compaction, or
++            # draft update rolls back cleanly (or cancels the job if an irreversible banned-string
++            # rewind already ran inside the walk).
 +            pre_seq_len = len(seq.sequence_ids)
 +            pre_page_kvp = [(pg_i, seq.allocated_pages[pg_i].kv_position)
 +                            for pg_i in range(tree_kv0 // PAGE_SIZE, len(seq.allocated_pages))]
++            pre_new_tokens = job.new_tokens
++            pre_accepted_draft = job.accepted_draft_tokens
++            pre_rejected_draft = job.rejected_draft_tokens
++            pre_is_finished = job.is_finished
++            pre_ckpt_rewound = job.checkpoint_rewound
++            pre_pinned_valid = job.pinned_ids_valid
++            pre_rng_state = job.rng.getstate()
++            pre_deferred_pages = list(job.deferred_pages)
++            pre_checkpoint = None if job.checkpoint is None else {
++                k_: (v_.clone() if hasattr(v_, "clone") else list(v_) if isinstance(v_, list) else v_)
++                for k_, v_ in job.checkpoint.items()
++            }
++            pre_full_completion = job.full_completion
++            pre_held_text = job.held_text
++            pre_held_tokens = job.held_tokens.clone()
++            pre_held_probs = job.held_probs.clone()
++            pre_held_k_tokens = job.held_k_tokens.clone()
++            pre_held_k_probs = job.held_k_probs.clone()
++            pre_held_logits = job.held_logits.clone()
++            pre_draft_stats_len = len(job.draft_stats)
++            pre_results_len = len(results)
 +
 +            def _rollback_tree_round():
 +                nonlocal tree_deferred_pages
 +                job._defer_completed_pages = None
 +                tree_deferred_pages = []
++                job.logit_masks.clear()
++                job.filter_futures.clear()
++                del job.draft_stats[pre_draft_stats_len:]
++                del results[pre_results_len:]
++                if hit_rewind:
++                    # An irreversible banned-string rewind already truncated earlier state inside
++                    # the walk; clear any uncompacted deferred pages and cancel the failed job.
++                    job.deferred_pages.clear()
++                    self.cancel(job)
++                    return
++                rewound_tokens = job.new_tokens - pre_new_tokens
++                if rewound_tokens > 0:
++                    for f_ in job.filters:
++                        f_.rewind(rewound_tokens)
++                job.new_tokens = pre_new_tokens
++                job.accepted_draft_tokens = pre_accepted_draft
++                job.rejected_draft_tokens = pre_rejected_draft
++                job.is_finished = pre_is_finished
++                job.checkpoint_rewound = pre_ckpt_rewound
++                job.pinned_ids_valid = pre_pinned_valid
++                job.rng.setstate(pre_rng_state)
++                job.deferred_pages[:] = pre_deferred_pages
++                job.checkpoint = pre_checkpoint
++                job.full_completion = pre_full_completion
++                job.held_text = pre_held_text
++                job.held_tokens = pre_held_tokens
++                job.held_probs = pre_held_probs
++                job.held_k_tokens = pre_held_k_tokens
++                job.held_k_probs = pre_held_k_probs
++                job.held_logits = pre_held_logits
++                job.sam_match = None
 +                seq.kv_position = tree_kv0
 +                if len(seq.sequence_ids) > pre_seq_len:
 +                    seq.sequence_ids.truncate(pre_seq_len)
@@ -12867,7 +12920,7 @@ index 3006cff7..c9c6cf58 100644
              # Single-token results stage through one pinned buffer and one synchronize, so the
              # batch pays one launch-to-readback round trip instead of one per job
              pinned = self.sample_pinned
-@@ -2470,24 +2895,47 @@ class Generator:
+@@ -2470,24 +2948,47 @@ class Generator:
          # Accept new target_hidden if DFlash. DFlash draft models can update their cache from target-model hidden
          # states for the tokens accepted above, keeping draft and target cache layouts aligned.
          if self.dflash_draft:
@@ -12933,7 +12986,7 @@ index 3006cff7..c9c6cf58 100644
  
          # Accept new target_hidden if MTP. MTP draft models can update their cache from target-model hidden
          # states for the tokens accepted above, keeping draft and target cache layouts aligned.
-@@ -2575,6 +3023,25 @@ class Generator:
+@@ -2575,6 +3076,25 @@ class Generator:
              self.on_queue_drained()
  
  
@@ -12959,7 +13012,7 @@ index 3006cff7..c9c6cf58 100644
      def reap_pipeline_failures(self, results: list):
          """Fail the jobs whose work in the prefill pipeline raised, which only comes out once it has moved on"""
          for job, error in self.pipeline.take_failures():
-@@ -2604,6 +3071,8 @@ class Generator:
+@@ -2604,6 +3124,8 @@ class Generator:
              )
          if job in self.active_jobs:
              self.active_jobs.remove(job)
@@ -25903,10 +25956,10 @@ index 657b295f..89f0bcad 100644
  
 diff --git a/tests/test_dflash2_tree16.py b/tests/test_dflash2_tree16.py
 new file mode 100644
-index 00000000..c502251b
+index 00000000..acb168f6
 --- /dev/null
 +++ b/tests/test_dflash2_tree16.py
-@@ -0,0 +1,990 @@
+@@ -0,0 +1,999 @@
 +"""
 +Clean-room DFlash-2 Tree-16 speculative decoding correctness tests:
 +  1. GPU dflash2_selector_tree bit-exact parity vs PyTorch reference & multi-seed LDS race stress
@@ -26814,6 +26867,9 @@ index 00000000..c502251b
 +    kv0_before = seq.kv_position
 +    pg0_kvp_before = seq.allocated_pages[0].kv_position
 +    seq_len_before = len(seq.sequence_ids)
++    new_toks_before = job.new_tokens
++    rng_before = job.rng.getstate()
++    def_pages_before = list(job.deferred_pages)
 +    orig_compact = gen_mod.compact_target_kv_and_swa
 +    def _boom_compact(*a, **kw):
 +        raise RuntimeError("injected compaction failure")
@@ -26824,6 +26880,9 @@ index 00000000..c502251b
 +    assert len(seq.sequence_ids) == seq_len_before
 +    assert seq.allocated_pages[0].kv_position == pg0_kvp_before
 +    assert seq.allocated_pages[0].can_revert is False
++    assert job.new_tokens == new_toks_before
++    assert job.rng.getstate() == rng_before
++    assert job.deferred_pages == def_pages_before
 +    monkeypatch.setattr(gen_mod, "compact_target_kv_and_swa", orig_compact)
 +
 +    orig_upd = draft.update_kv_from_target
@@ -26836,6 +26895,9 @@ index 00000000..c502251b
 +    assert len(seq.sequence_ids) == seq_len_before
 +    assert seq.allocated_pages[0].kv_position == pg0_kvp_before
 +    assert seq.allocated_pages[0].can_revert is False
++    assert job.new_tokens == new_toks_before
++    assert job.rng.getstate() == rng_before
++    assert job.deferred_pages == def_pages_before
 +    monkeypatch.setattr(draft, "update_kv_from_target", orig_upd)
 +
 +    # Also test target SWA recurrent state rollback on draft-update failure (after rewind(W - L) already ran!)
@@ -26899,10 +26961,10 @@ index 00000000..c502251b
 +    assert (ot >= 0).all() and (ot < vocab).all()
 diff --git a/tests/test_hip_q_attn.py b/tests/test_hip_q_attn.py
 new file mode 100644
-index 00000000..8157bf1d
+index 00000000..b6134576
 --- /dev/null
 +++ b/tests/test_hip_q_attn.py
-@@ -0,0 +1,620 @@
+@@ -0,0 +1,621 @@
 +"""
 +Parity, validation, graph-capture, and fallback tests for native HIP gfx12 Q4/Q8 KV
 +flash-decoding (q_len 1..16, causal, non-causal, and ancestor tree-mask support).
@@ -27186,9 +27248,9 @@ index 00000000..8157bf1d
 +    - Frozen Slot::used_hip: flipping EXL3_HIP_Q_ATTN mid-process does not disturb an already-captured slot
 +    - Forced eager fallback (EXL3_BC_ATTN=0) agrees with BC graph output on both causal and tree masks
 +    """
-+    model_dir = "/home/parththakre/Projects/exl3-rdna4/models/Muse-Glimmer-1.5-30B-EXL3-3.5bpw"
-+    if not os.path.isdir(model_dir):
-+        pytest.skip("Muse-Glimmer-1.5-30B-EXL3-3.5bpw not present")
++    model_dir = os.environ.get("EXL3_TEST_GLIMMER_MODEL", "")
++    if not model_dir or not os.path.isdir(model_dir):
++        pytest.skip("Set EXL3_TEST_GLIMMER_MODEL to a local Muse-Glimmer-1.5-30B EXL3 directory to run this test")
 +
 +    import subprocess, sys
 +    code = r'''
@@ -27199,7 +27261,7 @@ index 00000000..8157bf1d
 +from exllamav3.modules.attention_fn import bc_attn as bca_mod
 +from exllamav3.constants import PAGE_SIZE
 +
-+model_dir = "/home/parththakre/Projects/exl3-rdna4/models/Muse-Glimmer-1.5-30B-EXL3-3.5bpw"
++model_dir = os.environ["EXL3_TEST_GLIMMER_MODEL"]
 +dev = torch.device("cuda:0")
 +cfg = Config.from_directory(model_dir)
 +model = Model.from_config(cfg)
@@ -27350,6 +27412,7 @@ index 00000000..8157bf1d
 +    env = os.environ.copy()
 +    env["EXL3_GRAPHS"] = "1"
 +    env["EXL3_HIP_Q_ATTN"] = "1"
++    env["EXL3_TEST_GLIMMER_MODEL"] = model_dir
 +    res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120)
 +    assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
 +    assert "BC_ATTN_GRAPH_OK" in res.stdout

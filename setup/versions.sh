@@ -8,7 +8,7 @@
 # #845 (NemoChonk logit-space router bias routing_ds3_logit & Flash conversion fixes), #847 (MoE CPU split long-run
 # routing counts), #848 (CPU tier test fix), #849 (MoE CPU decode under host load), #850 (banned-string rewind into
 # shared page), and #851 (fixed-order Split-K GEMM) on top of a7c9ade2 (v1.7.6 + 2 commits).
-# Our patch is `git diff <commit> 98574ce5`: 45 atomic commits (pr/all-2ebd5193), combining the 5-commit RDNA4 base
+# Our patch is `git diff <commit> 3cc0ca4e`: 45 atomic commits (pr/all-2ebd5193), combining the 5-commit RDNA4 base
 # (split-decode Q4W/tuning, gfx12 WMMA multi-row GEMV including half-integer 1.5/2.5/3.5 bpw, 32-row GatedMLP,
 # GPU-owner tests) with 23 RDNA4 + Zen 5 AVX-512 performance and hardening commits, 2 vetted upstream picks (fused
 # sandwich norms, 3 bpw unpack), 2 clean-room Muse-Glimmer additions (native gfx12 Q4/Q8 KV flash-decoding and opt-in

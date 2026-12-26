@@ -101,7 +101,7 @@ Measured on a single 16 GB RX 9070 XT (`gfx1201`; RX 9070 shares `gfx1201`) with
 
 | Model | Context | Code (solo / batched) | Prefill | RAM | Platforms |
 |:---|---:|---:|---:|---:|:---|
-| **[NemoChonk-Nano-95B](docs/nemochonk.md)** | 128k–256k · 2 slots | **125.7** / **140** (*v1.7.5*, `142–150` at 128k) tok/s | **4,069–4,466 tok/s** (`8k–250k`) | 32 GB | Linux |
+| **[NemoChonk-Nano-95B](docs/nemochonk.md)** | 128k–256k · 2 slots | **115.1** / **140** (*v1.7.5*, `142–150` at 128k) tok/s | **4,182–4,471 tok/s** (`8k–250k`) | 32 GB | Linux |
 | **[Qwen4-35B-A3B](docs/qwen4.md)** | 256k · 4 slots | **158–180** / **226–252** tok/s | 2,632–3,186 tok/s | 32 GB | Linux |
 | **[Qwen4 native 1M](docs/qwen4.md#native-1m-scaling)** | 1M · 1 slot | **98.2** tok/s | 1,880 tok/s | 32 GB | Linux |
 | **[Muse-Glimmer-1.5 (3.0 bpw)](docs/glimmer.md)** | 256k · 2 slots | **128.2** / **207.5** tok/s | 1,223–2,133 tok/s | 16 GB | Linux · WSL2 (128k) |
@@ -127,13 +127,13 @@ Direct ExLlamaV3 A/B on RX 9070 XT + Ryzen 7 9700X (ROCm 7.2, Q4 KV):
 | **Qwen4-35B-A3B** (`bs=1` / `bs=4`, dynamic) | 107.6 / 149.8 tok/s (`7c6c5b1f`) | **137.5–138.9** / **197.7–209.0** tok/s | **+29%** / **+32%** |
 | **Muse-Glimmer-1.5** (`3.5 bpw`, `bs=1` / `bs=2`) | 17.3 / 27.8 tok/s (`7c6c5b1f`) | **83.2** / **118.8–135.2** tok/s | **4.82×** / **4.27×** |
 
-With the `2ebd5193` 45-commit stack (`CHUNK=12288`, `SPLIT=380`, `EXL3_VISION_STREAM=auto`), live pinned-TabbyAPI (`e0a192d8`) NemoChonk serving reaches **4,069–4,466 tok/s** cold prefill across `8k–250k` (`125.7 tok/s` solo coding, `122.3 tok/s` prose explanation; `16,178 MiB` 50 ms single-stream peak VRAM, `16,219 MiB` mid-2-slot retry), while Muse-Glimmer gains native `gfx12` Q4/Q8 KV flash-decoding (`EXL3_HIP_Q_ATTN=1` default) and opt-in DFlash-2 Tree-16 (`EXL3_DFLASH2_TREE=1`). At **native 1M context**, Qwen4 holds **1,880 tok/s** prefill at `1,032k` (~9m 15s, **3/3 needles verbatim**, `0.96 GiB` VRAM free).
+With the `2ebd5193` 45-commit stack (`CHUNK=12288`, `SPLIT=380`, `EXL3_VISION_STREAM=auto`), live pinned-TabbyAPI (`e0a192d8`) NemoChonk serving reaches **4,182–4,471 tok/s** cold prefill across `8k–250k` (`115.1 tok/s` solo coding, `122.2 tok/s` prose explanation, `99.3–120.0 tok/s` across `8k–250k`; `16,214 MiB` 50 ms single-stream peak VRAM, `16,237 MiB` mid-2-slot retry), while Muse-Glimmer gains native `gfx12` Q4/Q8 KV flash-decoding (`EXL3_HIP_Q_ATTN=1` default) and opt-in DFlash-2 Tree-16 (`EXL3_DFLASH2_TREE=1`). At **native 1M context**, Qwen4 holds **1,880 tok/s** prefill at `1,032k` (~9m 15s, **3/3 needles verbatim**, `0.96 GiB` VRAM free).
 
 <details><summary>What the 45-commit RDNA4 &amp; Zen 5 patch stack adds</summary>
 
 - **GPU roofline kernels (`96–100%` GDDR6 roof, `-40%` launches)** — `gfx12` WMMA multi-row GEMV (integer & half-integer `1.5/2.5/3.5 bpw`), native `gfx12` WMMA Q4/Q8 KV flash-decoding (`EXL3_HIP_Q_ATTN=1`) & opt-in DFlash-2 Tree-16 (`EXL3_DFLASH2_TREE=1`), single-launch fused-Hadamard GEMV, RDNA DPP Hadamard shuffles (bit-identical), native wave32 `exl3_moe_coop` (`565.5 GB/s`), 128-row 2.5 bpw INT8 WMMA & specialized gateless `clamped_relu2` MoE prefill kernels, `128×64` Gated DeltaProduct direct scan (`2.81×`), fused Triton GDP `conv1d+expand` & last-step-only GDP scan, shared-memory `qsa_union_build` + running-threshold `dsa_topk_filter`, fused `WideResidual` sites & collect+RMSNorm, fused DS3 routing + WMMA routing GEMM, 32-row graphed `GatedMLP`, and split-decode Q4W tuning.
 - **Zen 5 AVX-512 CPU MoE, moving expert cache & vision streaming (`98.6%` DDR5 roof)** — `57.2 GB/s` AVX-512 VBMI wide `m<=8` microkernel, moving expert cache (`EXL3_MOE_EXPERT_CACHE=1`), device-planned streamed MoE prefill with raw banded reads & aligned 256-row sub-jobs, pre-reserved recurrent checkpoint staging, layer-streamed vision offload (`EXL3_VISION_STREAM=auto`, 0 MiB idle RAM/VRAM), early CPU-split issue, global-greedy heterogeneous per-layer split (`EXL3_MOE_SPLIT_BALANCE=1`), and worker `malloc_trim()`.
-- **DFlash2 & safety hardening** — NemoChonk `block_readout` / `no_rope_layers` DFlash2 support (plus `4.0 bpw` EXL3 drafter requant: `-1.18 GiB` VRAM, `+19.6%` faster than BF16), bit-exact multi-row fused RMSNorm (`144/144`), abort-safe CPU-split rings & CUDA-memops watchdog, and `721` targeted + `1,161` suite tests green.
+- **DFlash2 & safety hardening** — NemoChonk `block_readout` / `no_rope_layers` DFlash2 support (plus `4.0 bpw` EXL3 drafter requant: `-1.18 GiB` VRAM, `+19.6%` faster than BF16), bit-exact multi-row fused RMSNorm (`144/144`), abort-safe CPU-split rings & CUDA-memops watchdog, and `732` kernel/generator + `221` targeted `0031`/`0032`/`#845`/`#848`/`#850` tests green on `2ebd5193` (`721` targeted + `1,161` suite tests green in the earlier `v1.7.5` campaign; see [notes/measurements.md](notes/measurements.md#2ebd5193-since-2026-12-26) for the one pre-existing upstream ROCm DSA near-tie).
 
 </details>
 
@@ -143,7 +143,7 @@ With the `2ebd5193` 45-commit stack (`CHUNK=12288`, `SPLIT=380`, `EXL3_VISION_ST
 
 | Guide | Covers |
 |:---|:---|
-| [NemoChonk-Nano-95B](docs/nemochonk.md) | #1 quality flagship, `reasoning_effort="low"` guardrail, 4,069–4,466 tok/s prefill (`8k–250k`), streamed vision, DFlash2 4.0 bpw |
+| [NemoChonk-Nano-95B](docs/nemochonk.md) | #1 quality flagship, `reasoning_effort="low"` guardrail, 4,182–4,471 tok/s prefill (`8k–250k`), streamed vision, DFlash2 4.0 bpw |
 | [Qwen4](docs/qwen4.md) | 256k daily driver, native 1M scaling, desktop sharing, Radiance comparison |
 | [Muse-Glimmer-1.5](docs/glimmer.md) | 3.0 vs 3.5 bpw, benchmarks, 4.82× breakdown |
 | [16 GB RAM models](docs/models.md) | Qwen3.8-27B & Inkling 2 Mini tuning, GPQA Diamond |

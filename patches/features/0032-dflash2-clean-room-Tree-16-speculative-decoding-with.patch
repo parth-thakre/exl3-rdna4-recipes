@@ -1,4 +1,4 @@
-From ffc07f93e1c91f497c67b150bcc146ca647ff536 Mon Sep 17 00:00:00 2001
+From 8adb9cd45cdb0f4668537e4bbe02c6ce9c69d176 Mon Sep 17 00:00:00 2001
 From: Parth Thakre <144053824+parth-thakre@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 14:11:54 +0530
 Subject: [PATCH 32/45] dflash2: clean-room Tree-16 speculative decoding with
@@ -26,12 +26,12 @@ Clean-room MIT implementation of 16-node tree speculative decoding for DFlash-2:
  exllamav3/exllamav3_ext/bindings.cpp       |   2 +
  exllamav3/exllamav3_ext/dflash2.cu         | 458 ++++++++++
  exllamav3/exllamav3_ext/dflash2.cuh        |  25 +
- exllamav3/generator/generator.py           | 414 ++++++++-
+ exllamav3/generator/generator.py           | 467 +++++++++-
  exllamav3/generator/job.py                 |   6 +
  exllamav3/modules/arch_specific/dflash2.py |  78 +-
  exllamav3/util/tree.py                     | 301 +++++++
- tests/test_dflash2_tree16.py               | 990 +++++++++++++++++++++
- 9 files changed, 2271 insertions(+), 21 deletions(-)
+ tests/test_dflash2_tree16.py               | 999 +++++++++++++++++++++
+ 9 files changed, 2333 insertions(+), 21 deletions(-)
  create mode 100644 exllamav3/util/tree.py
  create mode 100644 tests/test_dflash2_tree16.py
 
@@ -592,7 +592,7 @@ index 2263eec2..7c96592d 100644
 +    const at::Tensor& dst_rows
 +);
 diff --git a/exllamav3/generator/generator.py b/exllamav3/generator/generator.py
-index 00bc6ad4..920a267e 100644
+index 00bc6ad4..14a80c2e 100644
 --- a/exllamav3/generator/generator.py
 +++ b/exllamav3/generator/generator.py
 @@ -32,6 +32,8 @@ import threading
@@ -820,7 +820,7 @@ index 00bc6ad4..920a267e 100644
          if self.prev_ids:
              params["prev_ids"] = prev_ids([seq for job in batch_jobs for seq in job.sequences], seq_kvp, self.prev_ids)
          if self.draft_model:
-@@ -2170,13 +2328,206 @@ class Generator:
+@@ -2170,13 +2328,259 @@ class Generator:
                      r -= rp
              return num_rejected
  
@@ -887,16 +887,69 @@ index 00bc6ad4..920a267e 100644
 +
 +            # Defer page hashing/deduplication until winning-branch target KV/SWA compaction AND
 +            # draft cache updates complete, so another job can never copy uncompacted KV pages.
-+            # Snapshot pre-round page positions so any exception during walk, compaction, or draft
-+            # update rolls metadata back cleanly without exposing uncompacted partial pages.
++            # Snapshot pre-round job & page metadata so any exception during walk, compaction, or
++            # draft update rolls back cleanly (or cancels the job if an irreversible banned-string
++            # rewind already ran inside the walk).
 +            pre_seq_len = len(seq.sequence_ids)
 +            pre_page_kvp = [(pg_i, seq.allocated_pages[pg_i].kv_position)
 +                            for pg_i in range(tree_kv0 // PAGE_SIZE, len(seq.allocated_pages))]
++            pre_new_tokens = job.new_tokens
++            pre_accepted_draft = job.accepted_draft_tokens
++            pre_rejected_draft = job.rejected_draft_tokens
++            pre_is_finished = job.is_finished
++            pre_ckpt_rewound = job.checkpoint_rewound
++            pre_pinned_valid = job.pinned_ids_valid
++            pre_rng_state = job.rng.getstate()
++            pre_deferred_pages = list(job.deferred_pages)
++            pre_checkpoint = None if job.checkpoint is None else {
++                k_: (v_.clone() if hasattr(v_, "clone") else list(v_) if isinstance(v_, list) else v_)
++                for k_, v_ in job.checkpoint.items()
++            }
++            pre_full_completion = job.full_completion
++            pre_held_text = job.held_text
++            pre_held_tokens = job.held_tokens.clone()
++            pre_held_probs = job.held_probs.clone()
++            pre_held_k_tokens = job.held_k_tokens.clone()
++            pre_held_k_probs = job.held_k_probs.clone()
++            pre_held_logits = job.held_logits.clone()
++            pre_draft_stats_len = len(job.draft_stats)
++            pre_results_len = len(results)
 +
 +            def _rollback_tree_round():
 +                nonlocal tree_deferred_pages
 +                job._defer_completed_pages = None
 +                tree_deferred_pages = []
++                job.logit_masks.clear()
++                job.filter_futures.clear()
++                del job.draft_stats[pre_draft_stats_len:]
++                del results[pre_results_len:]
++                if hit_rewind:
++                    # An irreversible banned-string rewind already truncated earlier state inside
++                    # the walk; clear any uncompacted deferred pages and cancel the failed job.
++                    job.deferred_pages.clear()
++                    self.cancel(job)
++                    return
++                rewound_tokens = job.new_tokens - pre_new_tokens
++                if rewound_tokens > 0:
++                    for f_ in job.filters:
++                        f_.rewind(rewound_tokens)
++                job.new_tokens = pre_new_tokens
++                job.accepted_draft_tokens = pre_accepted_draft
++                job.rejected_draft_tokens = pre_rejected_draft
++                job.is_finished = pre_is_finished
++                job.checkpoint_rewound = pre_ckpt_rewound
++                job.pinned_ids_valid = pre_pinned_valid
++                job.rng.setstate(pre_rng_state)
++                job.deferred_pages[:] = pre_deferred_pages
++                job.checkpoint = pre_checkpoint
++                job.full_completion = pre_full_completion
++                job.held_text = pre_held_text
++                job.held_tokens = pre_held_tokens
++                job.held_probs = pre_held_probs
++                job.held_k_tokens = pre_held_k_tokens
++                job.held_k_probs = pre_held_k_probs
++                job.held_logits = pre_held_logits
++                job.sam_match = None
 +                seq.kv_position = tree_kv0
 +                if len(seq.sequence_ids) > pre_seq_len:
 +                    seq.sequence_ids.truncate(pre_seq_len)
@@ -1028,7 +1081,7 @@ index 00bc6ad4..920a267e 100644
              # Single-token results stage through one pinned buffer and one synchronize, so the
              # batch pays one launch-to-readback round trip instead of one per job
              pinned = self.sample_pinned
-@@ -2514,24 +2865,47 @@ class Generator:
+@@ -2514,24 +2918,47 @@ class Generator:
          # Accept new target_hidden if DFlash. DFlash draft models can update their cache from target-model hidden
          # states for the tokens accepted above, keeping draft and target cache layouts aligned.
          if self.dflash_draft:
@@ -1513,10 +1566,10 @@ index 00000000..7f5c6f95
 +                    row.index_copy_(0, d_idx, staged)
 diff --git a/tests/test_dflash2_tree16.py b/tests/test_dflash2_tree16.py
 new file mode 100644
-index 00000000..c502251b
+index 00000000..acb168f6
 --- /dev/null
 +++ b/tests/test_dflash2_tree16.py
-@@ -0,0 +1,990 @@
+@@ -0,0 +1,999 @@
 +"""
 +Clean-room DFlash-2 Tree-16 speculative decoding correctness tests:
 +  1. GPU dflash2_selector_tree bit-exact parity vs PyTorch reference & multi-seed LDS race stress
@@ -2424,6 +2477,9 @@ index 00000000..c502251b
 +    kv0_before = seq.kv_position
 +    pg0_kvp_before = seq.allocated_pages[0].kv_position
 +    seq_len_before = len(seq.sequence_ids)
++    new_toks_before = job.new_tokens
++    rng_before = job.rng.getstate()
++    def_pages_before = list(job.deferred_pages)
 +    orig_compact = gen_mod.compact_target_kv_and_swa
 +    def _boom_compact(*a, **kw):
 +        raise RuntimeError("injected compaction failure")
@@ -2434,6 +2490,9 @@ index 00000000..c502251b
 +    assert len(seq.sequence_ids) == seq_len_before
 +    assert seq.allocated_pages[0].kv_position == pg0_kvp_before
 +    assert seq.allocated_pages[0].can_revert is False
++    assert job.new_tokens == new_toks_before
++    assert job.rng.getstate() == rng_before
++    assert job.deferred_pages == def_pages_before
 +    monkeypatch.setattr(gen_mod, "compact_target_kv_and_swa", orig_compact)
 +
 +    orig_upd = draft.update_kv_from_target
@@ -2446,6 +2505,9 @@ index 00000000..c502251b
 +    assert len(seq.sequence_ids) == seq_len_before
 +    assert seq.allocated_pages[0].kv_position == pg0_kvp_before
 +    assert seq.allocated_pages[0].can_revert is False
++    assert job.new_tokens == new_toks_before
++    assert job.rng.getstate() == rng_before
++    assert job.deferred_pages == def_pages_before
 +    monkeypatch.setattr(draft, "update_kv_from_target", orig_upd)
 +
 +    # Also test target SWA recurrent state rollback on draft-update failure (after rewind(W - L) already ran!)

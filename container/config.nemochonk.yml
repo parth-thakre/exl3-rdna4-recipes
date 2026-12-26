@@ -36,7 +36,7 @@ model:
   # for 28 more GPU experts/layer.
   max_seq_len: 261888
   cache_size: 262144
-  # 4-bit keys/values and 12,288-token prefill chunks (4,024-4,630 tok/s cold prefill across 8k-250k on RX 9070 XT).
+  # 4-bit keys/values and 12,288-token prefill chunks (4,182-4,471 tok/s cold prefill across 8k-250k on 2ebd5193).
   cache_mode: Q4
   chunk_size: 12288
   # Up to 2 concurrent requests sharing the 256k cache. BATCH=<n> for another count.
