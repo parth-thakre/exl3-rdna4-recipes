@@ -13,6 +13,12 @@ function recipe(k, slots, fit, note, env = {CTX:k + 'k'}, speed = {}) {
 }
 // Demo metadata mirrors the catalog without requiring a running server.
 const specs = {
+  'qwen4-radiance-iq4r-256k': ['qwen4-35b-a3b', 32, 24, 24, null, 128],
+  'qwen4-radiance-iq3r-256k': ['qwen4-35b-a3b', 32, 24, 24, null, 128],
+  'glimmer-radiance-256k': ['glimmer-coder393', 32, 10, 10, null, 128],
+  'breadchonk-radiance-256k': ['breadchonk-95b', 32, 24, 24, null, 128],
+  'glimmer-radiance-wave3-512k': ['glimmer-coder393-wave3', 32, 10, 10, null, 128],
+  'breadchonk-radiance-wave3-512k': ['breadchonk-95b-wave3', 32, 24, 24, null, 128],
   'qwen4-256k': ['Qwen4-35B-A3B-EXL3-3.65bpw', 32, 16, 16, 2200, 900],
   'qwen4-1m': ['Qwen4-35B-A3B-EXL3-3.65bpw', 32, 20, 20, null, 150],
   'glimmer-256k': ['Muse-Glimmer-1.5-30B-EXL3-3.0bpw', 16, 6, 6, 950, 100],
@@ -42,15 +48,27 @@ const models = [
     recipe(256, 4, 'good', '128 experts per layer in RAM on a free card.', {SPLIT:'128'})],
   ['qwen4-1m', 'Qwen4 35B · 1M', 39.6, 98.2,
     recipe(1024, 1, 'none', '1M context requires Full GPU and a free card.', {}),
-    recipe(1024, 1, 'good', '1M context for a single request on a free card.', {CTX:'1m', SPLIT:'240'})]
-].map(([id,name,download_gb,speed_tps,desktop,full_gpu]) => {
+    recipe(1024, 1, 'good', '1M context for a single request on a free card.', {CTX:'1m', SPLIT:'240'})],
+  ...[
+    ['qwen4-radiance-iq4r-256k', 'Qwen4 35B · Radiance IQ4R', 43.5, 204],
+    ['qwen4-radiance-iq3r-256k', 'Qwen4 35B · Radiance IQ3R', 40.7, 225.8],
+    ['glimmer-radiance-256k', 'Glimmer 1.5 · Radiance Coder393', 17.9, 150.9],
+    ['breadchonk-radiance-256k', 'Breadchonk 95B · Radiance v3', 39.9, 100.0],
+    ['glimmer-radiance-wave3-512k', 'Glimmer 1.5 · Radiance Wave 3', 17.9, 195.4, 512, 2],
+    ['breadchonk-radiance-wave3-512k', 'Breadchonk 95B · Radiance Wave 3', 39.9, 96.6, 512, 1]
+  ].map(([id, name, size, speed, k = 256, slots = 1]) => [
+    id, name, size, speed,
+    {...recipe(k, slots, 'none', 'Choose Full GPU for Radiance and close other GPU apps.', {}), context:k * 1024},
+    {...recipe(k, slots, 'tight', k === 512 ? 'On-demand vision. Use a local NVMe SSD.' : 'Text only. Use a local NVMe SSD.', {}), context:k * 1024}, 'radiance'
+  ])
+].map(([id,name,download_gb,speed_tps,desktop,full_gpu,backend = "tabby"]) => {
   const [served_model, min_ram_gb, desktopRAM, fullRAM, desktopVRAM, fullVRAM] = specs[id];
-  const draft = id.startsWith('nemochonk') ? 'mtp' : 'dflash2';
+  const draft = id.startsWith('nemochonk') || id.startsWith('breadchonk') ? 'mtp' : 'dflash2';
   const modes = {
     desktop:{speed_tps, free_ram_gib:desktopRAM, max_held_mib:desktopVRAM, draft:desktop.env.DRAFT || draft, ...desktop},
     full_gpu:{speed_tps, free_ram_gib:fullRAM, max_held_mib:fullVRAM, draft:full_gpu.env.DRAFT || draft, ...full_gpu}
   };
-  return {id,name,download_gb,served_model,min_ram_gb,vision:id !== 'qwen4-1m',tools:true,downloaded:false,
+  return {id,name,backend,download_gb,served_model,min_ram_gb,vision:backend === 'radiance' ? id.includes('-wave3-') : id !== 'qwen4-1m',tools:true,downloaded:false,
     ...modes[default_mode], modes};
 });
 let active = {state:'stopped'};
@@ -166,7 +184,8 @@ export async function request(path, body) {
       const m = models.find(m => m.id === id);
       const confirmation = !m.downloaded ? 'large_download' : active.id ? 'replace_running' : null;
       if (action === 'start' && confirmation && !body.confirm.includes(confirmation)) {
-        throw Object.assign(new Error(m.downloaded ? 'The current model will stop.' : 'Download ' + m.download_gb + ' GB to ' + system.storage.models_dir + '?'),
+        const current = models.find(item => item.id === active.id);
+        throw Object.assign(new Error(m.downloaded ? current.name + ' will stop first.' : 'Download ' + m.download_gb + ' GB to ' + system.storage.models_dir + '?'),
           {status:409,code:'needs_confirm',confirm_code:confirmation});
       }
       const job_id = String(tasks.length + 1);
@@ -195,7 +214,9 @@ export function subscribe(path, handlers) {
     if (++step <= (job.kind === 'start_model' ? 11 : 9)) return handlers.progress({...job});
     job.state = 'succeeded';
     m.downloaded = true;
-    if (m.id.startsWith('qwen4')) models.filter(item => item.id.startsWith('qwen4')).forEach(item => item.downloaded = true);
+    const shared = [['qwen4-256k', 'qwen4-1m'], ['glimmer-radiance-256k', 'glimmer-radiance-wave3-512k'],
+      ['breadchonk-radiance-256k', 'breadchonk-radiance-wave3-512k']].find(group => group.includes(m.id));
+    if (shared) models.filter(item => shared.includes(item.id)).forEach(item => item.downloaded = true);
     if (job.kind === 'start_model') {
       active = {state:'ready',id:m.id,mode:job.mode,context:m.modes[job.mode].context,slots:m.modes[job.mode].slots};
       tick = 0;

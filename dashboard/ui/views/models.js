@@ -22,10 +22,11 @@ function specs(m) {
 function size(m) {
   return m.downloaded ? 'Downloaded' : m.disk_gb > 0 ? gb(m.disk_gb) + ' saved' : gb(m.download_gb);
 }
+export const canUseFullGpu = m => m.fit === 'none' && ['good', 'tight'].includes(m.modes?.full_gpu?.fit);
 function action(s, m, selected, first = false) {
   const running = s.active?.state === 'ready';
   const current = running && s.active.id === m.id;
-  const switching = current && s.active.mode && s.active.mode !== s.mode && m.modes?.[s.mode];
+  const switching = current && s.active.mode && s.active.mode !== s.mode && m.modes?.[s.mode] && m.fit !== 'none';
   if (current && !switching) {
     const chat = s.apps.find(app => app.id === 'open-webui');
     if (chat?.actions?.includes('open') && chat.url) return button('open', 'Open Chat', chat.id, 'primary');
@@ -45,7 +46,33 @@ const fitLabels = {good:'Good fit', tight:'Tight fit', none:'Blocked'};
 const slotCount = n => n ? n + (n === 1 ? ' slot' : ' slots') : '';
 const measured = m => m.speed_tps ? number(m.speed_tps, 0) + ' tok/s' : 'Unmeasured';
 
-function recipeDetails(m, selected) {
+function ablationControl(m, running, active) {
+  const enabled = active?.ablation;
+  if (!m.ablation_profile || (!running && m.fit === 'none')) return '';
+  if (m.ablation_profile === 'qwen4-radiance') {
+    if (running && active.control_vector) {
+      return `<div class="line"><strong>Qwen4 vector loaded</strong>
+        ${mutate('ablation', 'Restart without vector', m.id)}</div><p>Per-request projection is available. Use <code>qwen4-35b-a3b:edited</code> or send <code>"control_vector": true</code>. The base model stays stock.</p>`;
+    }
+    const label = running ? 'Restart with vector' : m.downloaded ? 'Start with vector' : 'Download & start with vector';
+    return `<div class="line"><strong>Qwen4 control vector</strong>
+      ${mutate('ablation', label, m.id)}</div><p>Loads your local GGUF for optional per-request projection.</p>`;
+  }
+  if (running && enabled == null) return '';
+  if (running && active.live_ablation) {
+    return `<div class="line"><strong>Runtime ablation · ${enabled ? 'On' : 'Off'}</strong>
+      ${mutate('ablation', enabled ? 'Turn off' : 'Turn on', m.id)}</div>
+      <p>Changes all clients without restarting. Finish any active requests first.</p>`;
+  }
+  const label = running ? (enabled ? 'Restart in stock mode' : 'Restart with ablation') : m.downloaded ? 'Start with ablation' : 'Download & start with ablation';
+  const hint = enabled ? 'Ablation is active. Restart to turn it off.' :
+    m.ablation_profile === 'qwen4' ? 'Uses your local Qwen4 residual profile. You can switch back while the server is running.' :
+    'Optional 7 MB edit from OpenUncensored. Both quants share it. You can switch back while the server is running.';
+  return `<div class="line"><strong>Runtime ablation</strong>
+    ${mutate('ablation', label, m.id)}</div><p>${hint}</p>`;
+}
+
+function recipeDetails(m, selected, running, active) {
   // These are launch presets. A running model may have been started with custom settings.
   const columns = Object.entries(modes).filter(([key]) => m.modes?.[key]);
   const cells = value => columns.map(([key]) => {
@@ -61,7 +88,7 @@ function recipeDetails(m, selected) {
   ];
   if (columns.some(([key]) => m.modes[key].env?.SPLIT)) specs.splice(4, 0, ['Experts in RAM per layer', r => r.env?.SPLIT]);
   const features = [m.min_ram_gb && gb(m.min_ram_gb) + ' system RAM', m.vision && 'Vision',
-    m.tools && 'Tool calls', m.downloaded && m.disk_gb > 0 && gb(m.disk_gb) + ' on disk'];
+    m.tools && 'Tool calls', m.backend === 'radiance' && 'Local SSD', m.downloaded && m.disk_gb > 0 && gb(m.disk_gb) + ' on disk'];
   return `<div class="recipe">
     <strong>${esc(m.served_model)}</strong>
     <p>${esc(features.filter(Boolean).join(' · '))}</p>
@@ -76,6 +103,7 @@ function recipeDetails(m, selected) {
         ${specs.map(([label,value]) => `<tr><th scope="row">${label}</th>${cells(value)}</tr>`).join('')}</tbody>
     </table>
     <p>${modes[selected]} · ${fitLabels[m.fit]} — ${esc(m.fit_reason || m.note)}</p>
+    ${ablationControl(m, running, active)}
   </div>`;
 }
 
@@ -83,23 +111,23 @@ function row(s, m, featured) {
   const running = s.active?.state === 'ready' && s.active.id === m.id;
   const selected = featured === m && m.fit !== 'none' && s.active?.state !== 'ready';
   const mark = m.id.startsWith('glimmer') ? 'glimmer' : m.id.startsWith('qwen') ? 'qwen'
-    : m.id.startsWith('inkling') ? 'inkling' : m.id.startsWith('nemochonk') ? 'nemo' : 'models';
+    : m.id.startsWith('inkling') ? 'inkling' : m.id.startsWith('nemochonk') || m.id.startsWith('breadchonk') ? 'nemo' : 'models';
   const subtitle = (running
-    ? [context(s.active), slotCount(s.active.slots), modes[s.active.mode] || 'Preset unknown']
+    ? [context(s.active), slotCount(s.active.slots), modes[s.active.mode] || 'Preset unknown', s.active.ablation && 'Ablation on', s.active.control_vector && 'Vector loaded']
     : [context(m), slotCount(m.slots), m.fit !== 'none' && measured(m)]).filter(Boolean).join(' · ');
-  const status = running ? '' : [selected && 'Recommended', m.fit !== 'good' && fitLabels[m.fit]].filter(Boolean).join(' · ');
+  const status = running ? '' : [selected && 'Recommended', canUseFullGpu(m) ? 'Full GPU only' : m.fit !== 'good' && fitLabels[m.fit]].filter(Boolean).join(' · ');
   return `<div class="model${running ? ' running' : ''}">
     <details id="recipe-${esc(m.id)}">
       <summary>
         <span class="family ${mark}">${icon(mark)}</span>
         <span class="description">
           <span class="identity"><strong>${esc(modelName(m))}</strong>
-            ${status ? `<span class="fit ${esc(m.fit)}">${esc(status)}</span>` : ''}${icon('chevron')}
+            ${status ? `<span class="fit ${canUseFullGpu(m) ? 'tight' : esc(m.fit)}">${esc(status)}</span>` : ''}${icon('chevron')}
           </span>
           <span class="spec">${esc(subtitle)}</span>
         </span>
       </summary>
-      ${recipeDetails(m, s.mode)}
+      ${recipeDetails(m, s.mode, running, running ? s.active : null)}
     </details>
     <div class="actions" role="group" aria-label="${esc(modelName(m))}">${!m.downloaded && !running ? `<span class="size">${esc(size(m))}</span>` : ''}
       ${running ? mutate('stop','Stop','','inline-stop') : ''}${action(s, m, selected)}</div>

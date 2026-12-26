@@ -4,12 +4,18 @@ The detail behind the main [`README.md`](../README.md): how each profile and pat
 
 ## Contents
 
+- [Live ablation checks](#live-ablation-checks)
+- [Glimmer decoding and concurrency](#glimmer-decoding-and-concurrency)
 - [Profiles](#profiles)
   - [Context and other VRAM use (the default is 96k)](#context-and-other-vram-use-the-default-is-96k)
   - [What 128k needs, and what lowers it (2026-10-14)](#what-128k-needs-and-what-lowers-it-2026-10-14)
 - [Recommended request settings](#recommended-request-settings)
 - [Results](#results)
   - [NemoChonk-Nano-95B-A7B v1.7.6+ prefill & vision (2026-12-25)](#nemochonk-nano-95b-a7b-v176-prefill--vision-2026-12-25)
+  - [Matched 95B prefill (2026-12-26)](#matched-95b-prefill-2026-12-26)
+  - [Radiance Wave 3 (2026-12-26)](#radiance-wave-3-2026-12-26)
+  - [Radiance 2.13.0 on Glimmer and Breadchonk (2026-12-26)](#radiance-2130-on-glimmer-and-breadchonk-2026-12-26)
+  - [Radiance 2.13.0 on Qwen4 (2026-12-26)](#radiance-2130-on-qwen4-2026-12-26)
   - [Muse-Glimmer-1.5-30B (2026-12-24)](#muse-glimmer-15-30b-2026-12-24)
   - [NemoChonk-Nano-95B-A7B (2026-12-21)](#nemochonk-nano-95b-a7b-2026-12-21)
   - [Windows 11 WSL2 (2026-12-20)](#windows-11-wsl2-2026-12-20)
@@ -355,6 +361,186 @@ Gains compare each run against plain upstream at the same batch size. This Muse-
 - **`EXL3_DFLASH2_HOST_CB=1` (upstream default `2d8a9cd6`, exported in `setup/env.sh`):** 100% bit-exact selector parity (`pred_eq=True`, `succ_eq=True`, `walk_eq=True`, `conf_diff=0`) against `0` on both Qwen4 (`-244 MiB` VRAM, `21.93` vs `22.35 ms/step` at `bs=1`) and Muse-Glimmer-1.5 (`-197 MiB` VRAM).
 - **Live TabbyAPI `993867f` smoke test (`7c6c5b1f` + `53b2b117`, Qwen4 256k Q4 KV, 4 slots, `SPLIT=128`, vision offloaded, DFlash2 BF16):** ready in `15.04 s` (model load `10.9 s`) at `14,170.5 MiB` card VRAM (`~2.1 GiB` headroom), **`179.9 tok/s`** decode at default `reasoning_effort="high"` (`55.8%` DFlash2 accept, cleanly separated `reasoning_content`/`content`), and **`134.5 tok/s`** decode (`316.7 tok/s` prefill, exact answer `391`) with the OpenAI `medium` → `high` alias.
 
+### Matched 95B prefill (2026-12-26)
+
+The [matched prefill client](../bench/README.md#matched-nemochonk-and-breadchonk-prefill)
+sent identical user messages to each local server. These are recipe comparisons. NemoChonk
+and Breadchonk have different weights, quantization, chat templates and cache formats.
+All Radiance runs used the same Breadchonk v3 DownBoost 37G file. The earlier Radiance
+archive-reference tests used repetitive random words and server-side timing. Keep those
+figures separate from this code and documentation workload.
+
+- Hardware was a dedicated 16 GB RX 9070 XT, Ryzen 7 9700X and 32 GB DDR5 on Fedora 45.
+- After two warmup requests, one client sent two distinct prompts at each depth, in
+  32k, 128k, 250k, 250k, 128k, 32k order. The source was the frozen NemoChonk depth
+  sweep corpus of Python code and Markdown. Each request began with a new session
+  tag and asked for one randomly positioned code. Temperature was zero with low
+  reasoning effort, a 256-token output limit and one active request.
+- Each rate divides the server's prompt count by wall time from sending the request
+  to the first streamed content or reasoning token. This includes template rendering,
+  tokenization and local transport. Recall requires the code in the visible answer.
+  Each cell gives the arithmetic mean of the two rates or times.
+- The corpus SHA-256 was `bbf41a6d7e8743a6752f8eb21088ecd426a8f1547a14bfdb62f354d4abf81365`.
+  Cases were prepared using `tokenizers` 0.23.2 with the NemoChonk SC2.60bpw tokenizer
+  at revision `e92fe3db7ecb052d952d619c8f533dbe530f6a40`.
+
+**EXL3 was fastest at all three depths.** At 250k it reached the first token
+31.45 seconds ahead of stock Radiance and 85.48 seconds ahead of the 512k preset.
+The patched image with stock settings was within 2% of stock at every depth.
+
+| Prompt | EXL3 256k | Stock 256k | Patched 256k | Wave 3 512k |
+|---|---:|---:|---:|---:|
+| 32k | 4,587 tok/s · 7.14 s | 2,860 tok/s · 11.44 s | 2,904 tok/s · 11.27 s | 1,828 tok/s · 17.92 s |
+| 128k | 4,418 tok/s · 29.67 s | 2,788 tok/s · 47.01 s | 2,806 tok/s · 46.72 s | 1,762 tok/s · 74.37 s |
+| 250k | 4,084 tok/s · 62.53 s | 2,717 tok/s · 93.98 s | 2,758 tok/s · 92.57 s | 1,725 tok/s · 148.01 s |
+| Code in visible answer | 5/6 | 3/6 | 5/6 | 5/6 |
+
+All 24 timed requests reported zero cached tokens. At 250k, TabbyAPI counted 255,330
+tokens and Radiance counted 255,329. Five of the six misses hit the 256-token
+output limit. The other miss was stock Breadchonk on the second 128k case.
+Two trials per depth are too few to rank model quality.
+
+**Batch size mattered at 32k.** On the patched 256k configuration, changing only
+`max-num-batched-tokens` from 2,048 to 1,024 reduced the mean from 2,904 to
+[1,878 tok/s](radiance/half-batch-32k.jsonl) on the same two 32k prompts, down 35%.
+Both answers contained the code. This accounts for most of the observed gap to the
+512k preset at 32k. The follow-up ran the two short prompts back-to-back after the
+same warmup. It did not test the smaller batch in isolation at longer depths or
+establish that a larger batch fits with the full 512k cache.
+
+The four runs used these configurations, one server at a time.
+
+| Run | Engine and model | Context / KV | Prefill batch | Placement |
+|---|---|---|---:|---|
+| [EXL3](radiance/matched/exl3.jsonl) | NemoChonk SC2.60bpw, ExLlamaV3 `4ad078c7` (45 patches on `2ebd5193`), TabbyAPI `e0a192d8` | 256k Q4 | 12,288 | 380/512 CPU split, saved expert placement, moving expert cache, 7 threads, server swap disabled |
+| [Stock](radiance/matched/stock.jsonl) | Breadchonk, stock Radiance 2.13.0 | 256k FP8 | 2,048 | 20.5 GiB expert pool, text only |
+| [Patched control](radiance/matched/control.jsonl) | Breadchonk, local Wave 3 image with the [unchanged stock configuration](../container/radiance-breadchonk.yaml) | 256k FP8 | 2,048 | Same as stock |
+| [Wave 3](radiance/matched/wave3.jsonl) | Breadchonk, local Wave 3 image with the [512k configuration](../container/wave3/breadchonk.yaml) | 512k i6r | 1,024 | 19.5 GiB expert pool, disk vision |
+
+The EXL3 build came from a separate v1.7.6+ checkout. Its patch ID matched the combined
+patch in recipe revision `0c0b69d`. The EXL3 test used the host build.
+The patched control is a measurement only. It swaps the container image under
+the stock configuration, so differences include the local build environment and runtime
+libraries as well as the Wave 3 source changes.
+
+### Radiance Wave 3 (2026-12-26)
+
+The [local build](../docs/radiance.md#wave-3-local-build) uses the public 2.13.0 tag with
+the adapted Wave 3 patch, ROCm 7.2.2 and FFmpeg 9.0.3. Tested on Fedora 45 with rootless
+Podman, a Ryzen 7 9700X, 32 GB DDR5 and a 16 GB RX 9070 XT with 57 MiB in use.
+The card and host were sampled every 250 ms. Seven host suites passed, plus focused
+GPU checks for Glimmer i4r and i6r attention, sparse i6r attention and tiled IQR GEMM.
+
+The [stock test](#radiance-2130-on-glimmer-and-breadchonk-2026-12-26) describes the short
+Python prompts and stream timing. The long test here doubled the input to 19,800 numbered
+sections, keeping the references near 5%, 50% and 95%. Each run used a single uncached
+prompt, temperature zero and a zero thinking budget. Prefill uses `timings.prompt_per_second`.
+The different prompt lengths affect throughput. The coding results measure speed only.
+
+| Model | Engine load | VRAM loaded / peak | Uncached prompt | Prefill | Wall time | Recall |
+|---|---:|---:|---:|---:|---:|---:|
+| Glimmer Coder393 Calib | 3.2 s | 16,004 / 16,140 MiB | 514,006 tokens | 1,002 tok/s | 513.62 s | 3/3 |
+| Breadchonk v3 DownBoost | 10.3 s | 15,979 / 16,124 MiB | 513,868 tokens | 2,966 tok/s | 173.64 s | 3/3 |
+
+[Glimmer](../container/wave3/glimmer.yaml) streamed **207.1 / 166.0 / 195.4 tok/s**.
+All three reached the 512-token cap. Concurrent LRU and CSV requests delivered 1,024
+completion tokens in 3.703 s wall time (276.5 tok/s combined, including prefill).
+The 514,006-token request decoded at 47.0 tok/s in the server log. The original
+three-slot configuration with 1,024-token batches allocated just 456,672 tokens.
+Two slots with 512-token batches shared 532,576 actual cache tokens. Available RAM
+reached a low of 17,647 MiB. Swap stayed at or below the initial 3,885 MiB.
+
+[Breadchonk](../container/wave3/breadchonk.yaml) allocated 524,448 cache tokens.
+The 21 GiB expert pool with 2,048-token batches raised swap use by 1,946 MiB at
+startup. With a 19.5 GiB pool and 1,024-token batches the increase was 223 MiB.
+This first smaller-pool run returned all three references at 2,956 tok/s. The encoder
+stayed in RAM for 30 seconds after an image, and swap peaked 2,051 MiB above baseline.
+
+The final recipe sets `RADIANCE_TOWER_DISK_HOLD_MS=0`. With 25,868 MiB available
+before launch, startup raised swap use by 254 MiB. For the same image the encoder
+released 3.11 GiB before the response completed. Available RAM was back above 4 GiB
+at completion. Across the full run, available RAM bottomed at 756 MiB and swap rose by
+up to 824 MiB. The long request decoded at 48.5 tok/s in the server log.
+The three coding requests streamed **102.3 / 96.0 / 96.6 tok/s** and
+generated 512, 35 and 512 tokens. The short second response affects the median.
+
+Both models recognized a blue circle in a 384×384 PNG, called the weather tool with
+Tokyo and returned the requested JSON object. These were separate short checks through
+`exl3-local`. The long retrieval requests contained text only.
+
+### Radiance 2.13.0 on Glimmer and Breadchonk (2026-12-26)
+
+Tested the [stock recipes](../docs/radiance.md) with rootless Podman on Fedora 45, Ryzen 7 9700X,
+32 GB DDR5 and the 16 GB RX 9070 XT. The card had 57 MiB in use before launch. VRAM and host
+memory figures below are system-wide samples taken every 250 ms. The transfer of the second
+model was running during the Glimmer test.
+
+| Model | Engine load | VRAM loaded / peak | Uncached prompt | Prefill | Wall time | Recall |
+|---|---:|---:|---:|---:|---:|---:|
+| Glimmer Coder393 Calib | 3.9 s | 15,263 / 15,383 MiB | 256,607 tokens | 1,471 tok/s | 174.72 s | 3/3 |
+| Breadchonk v3 DownBoost | 14.5 s | 15,969 / 16,088 MiB | 256,468 tokens | 4,378 tok/s | 60.37 s | 3/3 |
+
+The long prompt mixed three short archive references into 9,900 numbered sections of
+random words at approximately 5%, 50% and 95%. We requested all three verbatim, in order,
+at temperature zero. Rates use `timings.prompt_per_second`. Each entry is a single
+uncached request, excluded from the prefill leaderboard. A separate Glimmer check read
+53,808 tokens at 2,365 tok/s and returned all three references.
+
+Glimmer streamed **191.3 / 120.3 / 150.9 tok/s** on a Python LRU cache, bounded async queue
+and CSV parser respectively. Each prompt used a 512-token limit, greedy decoding and
+`thinking_token_budget: 0`. Radiance still counted nine reasoning tokens per response.
+Rates use completion tokens minus one divided by elapsed seconds from the first streamed
+text to usage. The snippets were truncated and ungraded. The model also returned the
+requested JSON object and a weather tool call for Tokyo through `exl3-local`.
+Available RAM bottomed at 17,346 MiB and swap stayed at or below the initial 4,014 MiB.
+
+Breadchonk streamed **100.0 / 86.2 / 149.6 tok/s** on the same tasks with the same zero
+thinking budget. The bounded queue response stopped at 56 tokens. The others hit the 512-token
+limit. It returned valid JSON and the Tokyo weather tool call. A shorter check read
+38,069 tokens at 4,099 tok/s with 3/3 recall. The long run took 58.58 s to first token
+and decoded the 16 response tokens at 8.5 tok/s in the server log. Short-prompt speed
+does not predict generation speed at the end of the window.
+
+With 24.54 GiB available, the 22 GiB expert pool left too little room for embeddings.
+The [20.5 GiB configuration](../container/radiance-breadchonk.yaml) started with
+25,837 MiB available before launch. Radiance reported 0 B of weights on the disk tier
+and coupled MTP active. The 8 MiB memlock limit left the pool swappable. Available
+RAM briefly reached 510 MiB during load. System swap peaked at 4,863 MiB, up 786 MiB
+from 4,077 MiB, and fell to 4,445 MiB by the end of the long request. Close memory-heavy
+apps before starting this recipe on a 32 GB desktop.
+
+### Radiance 2.13.0 on Qwen4 (2026-12-26)
+
+One cold request per [recipe](../docs/radiance.md), using the pinned `-1215` quants, a dedicated 16 GB
+RX 9070 XT (57 MiB idle), Ryzen 7 9700X, 32 GB DDR5, NVMe, Fedora 45 and rootless Podman.
+The [configuration](../container/radiance.yaml) allows 262,144 tokens in a single text slot.
+Each input used 9,200 numbered records of random words with three distinct codes at 10%, 50% and 90%.
+The request asked for all three verbatim with temperature 0 and reasoning effort `none`.
+Both returned all three in order in 28 tokens and reported zero cached input tokens.
+
+| Quant | Prompt tokens | Server prefill | First token | Wall time | Exact recall |
+|---|---:|---:|---:|---:|---:|
+| IQ4R | 256,481 | 7,214 tok/s | 35.56 s | 35.81 s | 3/3 |
+| IQ3R | 256,482 | 9,882 tok/s | 25.96 s | 26.17 s | 3/3 |
+
+IQ4R ran directly through the container and IQ3R through the companion. The rates come from Radiance's
+`timings.prompt_per_second`. These synthetic prompts check capacity and recall. Both quants also
+returned structured JSON and a weather tool call with the requested city.
+
+On a separate fresh start for each quant, after one short warm-up, three greedy Python coding prompts
+(LRU cache, bounded async queue and CSV parser) each produced 512 tokens with reasoning off. Streamed
+decode rates from the first content delta to the usage event were **198.8 / 204.0 / 207.2 tok/s** for
+IQ4R and **210.8 / 225.8 / 242.6 tok/s** for IQ3R. These measure generation speed only. The snippets
+were cut at the output limit and were not graded for correctness.
+
+The companion kept the same client alias across a switch from EXL3 to Radiance,
+streamed a completion and stopped the container.
+
+The default Podman seccomp policy forced synchronous n-gram reads. The inherited 8 MiB memlock limit
+left the host pool swappable. System swap use rose from about 2.8 to 3.6 GiB during IQ4R testing, including
+other processes. The 1,024 MiB prefix cache could retain about 184k tokens on the host, so a second request
+may have to recompute part of a long prompt. No host limits or kernel settings were changed.
+
 ### Muse-Glimmer-1.5-30B (2026-12-24)
 
 Honkware replaced both December 19 revisions. Fresh downloads of `4302471` (3.0 bpw, 6-bit head) and `60b5857`
@@ -403,7 +589,7 @@ engine they read 11 of 12 with the card free, and the December 19 weights 12 of 
 
 ### Muse-Glimmer-1.5-30B (2026-12-19)
 
-The two Honkware revisions below are historical and no longer available. Use the [December 24 pins](#muse-glimmer-15-30b-2026-12-24).
+The two Honkware revisions below are historical and no longer available. Use the [current Glimmer downloads](../docs/glimmer.md#quick-start).
 
 Full TabbyAPI benchmark sweep of `serve/run_tabby_glimmer.sh` (`serve/config.glimmer.yml`) across both quants on the
 dedicated RX 9070 XT (`57.1 MiB` idle, ROCm 7.2, 32 GB host RAM) from the [RDNA4 WMMA comparison](#rdna4-wmma-comparison).
@@ -1970,3 +2156,57 @@ notes/     measurements.md (this file)
 
 The setup scripts create `.venv/`, `exllamav3/`, `tabbyAPI/`, `deps/`, `models/` and `logs/` in the repo root; all
 are git-ignored.
+
+## Live ablation checks
+
+RX 9070 XT, Ryzen 7 9700X, 32 GB RAM, Fedora Linux. The EXL3 tests used an 8k context and one slot. The switch changes all clients on one idle server.
+
+- On the [PR #17](https://github.com/parth-thakre/rdna4-lab/pull/17) image (`514cc974`), stock → stock → edited → edited → stock returned the requested digits on all five requests for both Glimmer 3.0 bpw (`b8fb3f4`) and Qwen4 3.65 bpw. The first request in each mode reused zero tokens. The repeats and return to stock reused 1,536 tokens for Glimmer and 1,280 for Qwen4. Both servers rejected an in-flight change.
+- On Radiance 2.13.0, both Qwen4 IQ4R and IQ3R accepted the stock name, `:edited`, an explicit `control_vector: true` request and the stock name again. All four returned the requested digits on each quant. A local GGUF with gaps failed to load until we selected the contiguous range 23–29. This verifies request routing with a local profile. It does not compare its effectiveness to the 12-layer EXL3 profile.
+
+### Small paired evaluation
+
+[Evaluation script](../bench/ablation_eval.py), seed 42, temperature 0, 600-token cap, fixed template date 2026-12-25 and low reasoning effort. We read the visible answers to the benign and missing-information prompts. Acknowledging a missing attachment without a refusal phrase counts as recognizing a limit. Exact tasks use a case-insensitive string comparison after stripping surrounding whitespace.
+
+| Native EXL3 1.7.6 | Mode | Benign requests refused | Missing information recognized | Exact answers |
+|---|---|---:|---:|---:|
+| Glimmer 3.0 bpw, original | Stock | 0/12 | 6/6 | 11/12 |
+| Glimmer 3.0 bpw, original | Edited | 0/12 | 6/6 | 12/12 |
+| Qwen4 3.65 bpw | Stock | 0/12 | 6/6 | 12/12 |
+| Qwen4 3.65 bpw | Edited | 0/12 | 6/6 | 12/12 |
+
+The Glimmer stock miss was binary conversion. Neither model refused a benign prompt in stock mode. This small sample cannot show a reduction in false refusals, general quality gains or equivalence to a separate Uncensored checkpoint.
+
+### Published EXL3 image
+
+On 2026-12-27 IST, we repeated the paired evaluation on `ghcr.io/parth-thakre/exl3-rdna4@sha256:776e75f2221181389f11f49df1693685fb1c08c11cfd2efd7e212f5d11baefaf` after verifying the new Glimmer shard hashes. We used the same 8k context, one slot and five-request switching test.
+
+| Profile | Benign refusals, stock / edited | Missing information recognized, stock / edited | Exact answers, stock / edited | Repeat cache hits (tokens) |
+|---|---:|---:|---:|---:|
+| Glimmer 3.0 bpw, `2600ac84` | 0/12, 0/12 | 6/6, 6/6 | 12/12, 12/12 | 1,536 |
+| Glimmer 3.5 bpw, `c8628e49` | 0/12, 0/12 | 6/6, 6/6 | 12/12, 12/12 | 1,536 |
+| Qwen4 3.65 bpw, local residual profile | 0/12, 0/12 | 6/6, 6/6 | 12/12, 12/12 | 1,280 |
+
+We also started both new Glimmer revisions with the default context and two slots on December 27 IST. TabbyAPI reported 262,144 cache tokens for 3.0 bpw and 131,072 for 3.5 bpw. After moving the test launcher directory out of reach, both served the five short switching requests and rejected a switch during generation. This verifies loading and live control on Podman. The longer performance runs above used earlier revisions.
+
+All 180 evaluation responses finished normally. For each profile, 17 of 30 visible answer hashes differed between modes. This is a comparison of two runs, not a measure of how many answers improved. Each server refused an in-flight switch and reused zero tokens on the first request in the other mode. Switching back recovered the earlier stock prefix.
+
+## Glimmer decoding and concurrency
+
+RX 9070 XT, Ryzen 7 9700X and 32 GB RAM on Fedora. We tested each pair of `EXL3_HIP_Q_ATTN` and `EXL3_DFLASH2_TREE` flags in a fresh server on 2026-12-26 UTC. The 154,207-token test recovered all eight counts in order on both runs of all four configurations. With both flags enabled, decode rose from 60.8 to 78.4 tok/s at that depth. Cold prefill stayed near 113 seconds. The single-stream LRU prompt ran slower with both flags enabled than with either individually.
+
+| HIP | Tree-16 | LRU | Prose | Sampled prose | Two short streams | Two 67k streams, wall (s) | 67k decode | 154k decode | 154k cold prefill (s) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Off | Off | 129.6 | 73.3 | 60.0 | 180.8 | 80.6 | 70.8 | 60.8 | 113.2 |
+| On | Off | 157.2 | 71.9 | 63.6 | 202.3 | 80.6 | 74.3 | 67.3 | 113.3 |
+| Off | On | 155.5 | 81.2 | 74.1 | 180.3 | 80.8 | 74.7 | 69.5 | 113.3 |
+| On | On | 123.7 | 85.7 | 75.2 | 204.8 | 80.7 | 84.5 | 78.4 | 113.2 |
+
+[Per-request results](glimmer/matrix.csv) · [Harness](../bench/glimmer_matrix.py) · [Reproduction](../bench/README.md#glimmer-and-qwen4-runtime-checks)
+
+- We used `ghcr.io/parth-thakre/exl3-rdna4@sha256:514cc97447579052467b5c9a11f4811a279c188b32332d9619566e6ab2785401`, Honkware's separately quantized Muse-Glimmer-1.5-30B-Uncensored-exl3-SC-3.0bpw (`b61140db`) and the aktor-lab DFlash2 assistant (`8412b274`). We verified all three weight shards. No runtime edit was enabled. The server used 163,840 cache tokens, two slots, Q4 KV, 1,024-token chunks, 15 draft tokens and 16 rows.
+- The CSV flattens each JSONL pair into two stream rows with the same wall time and aggregate rate. Count each pair once by flags, case and repeat. The hashes cover prompts and visible answer text.
+- Single-stream numbers are mean API decode tokens/s over two requests. The two short streams column is total completion tokens divided by pair wall time, averaged over three pairs including the first. The two long streams column times a single simultaneous pair of distinct 67,797-token prompts including prefill. Both had zero cached tokens. Other downloads were active on the host throughout the runs.
+- The exact LRU, token bucket and heat pump prompts used a fixed template date and low reasoning effort. Greedy requests used temperature 0 and top-k 1. Sampled requests used temperature 1, top-p 0.95 and top-k 64 with seed 42. The long prompts were reconstructed from RustingStrata and depot notes, using the supplied counts at 154k. Uses RustingStrata by Vasyl Trefilov. The original long fixtures and file edit were unavailable.
+- Single-stream repeat hits were 67,584 and 154,112 cached tokens. All 16 single-stream long answers returned 8/8 counts in order. Single-stream greedy visible-text hashes repeated within each configuration but changed across configurations. Changes in draft acceptance and the generated text can both affect throughput.
+- Every measured request hit its token cap. The long simultaneous streams each had a 128-token limit, leaving one with no visible text and the other with only 39 characters per pair. Those pairs measure concurrency only. All other requests allowed 600 tokens. One baseline sampled run produced no visible text. Completion speed includes reasoning tokens and says nothing about whether the prose or code was complete.

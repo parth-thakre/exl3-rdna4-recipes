@@ -40,11 +40,13 @@ import hmac
 import http.client
 import json
 import os
+import posixpath
 import re
 import signal
 import socket
 import sys
 import threading
+import urllib.parse
 import webbrowser
 from pathlib import Path
 from typing import Any, Callable
@@ -145,9 +147,15 @@ class CompanionHandler(tabby_telemetry.TelemetryProxyHandler):
                 if file is not None:
                     self._send_static(path, file)
                     return True
-                if reads and re.fullmatch(r"(/run/[^/]+)?/v1/models", path):
+                # Check the effective upstream route, including requests with a run ID.
+                run = tabby_telemetry.RUN_PATH_RE.match(path)
+                route = urllib.parse.unquote(run[2] if run else path)
+                route = posixpath.normpath("/" + route.lstrip("/"))
+                if reads and route == "/v1/models":
                     return self._models_alias()
-                return False  # TabbyAPI's own routes
+                if route == "/admin" or route.startswith("/admin/"):
+                    raise ApiError("not_found", "Server administration is not exposed here")
+                return False  # model server routes
             except ApiError as exc:
                 self._refuse(exc)
         except (BrokenPipeError, ConnectionResetError):
@@ -295,10 +303,8 @@ class CompanionHandler(tabby_telemetry.TelemetryProxyHandler):
             self.wfile.write(data)
 
     def _models_alias(self) -> bool:
-        """GET /v1/models. TabbyAPI ignores the model name in a request, so this one always reaches what is loaded."""
-        code, data, err, _ = self.state.fetch_upstream_json(
-            "/v1/model", self._extract_caller_upstream_auth(), timeout=MODEL_TIMEOUT_S
-        )
+        """TabbyAPI accepts any model name. The Radiance config declares the same public alias."""
+        code, data, err, _ = self.state.fetch_model(self._extract_caller_upstream_auth(), timeout=MODEL_TIMEOUT_S)
         if code in (401, 403):
             return False  # let TabbyAPI ask for its key
         row = {"id": MODEL_ALIAS, "object": "model", "created": 0, "owned_by": "exl3", "max_model_len": None}
@@ -307,6 +313,8 @@ class CompanionHandler(tabby_telemetry.TelemetryProxyHandler):
             params = data.get("parameters") if isinstance(data.get("parameters"), dict) else {}
             context = params.get("max_seq_len") or data.get("max_model_len")
             rows.append({**row, "created": data.get("created") or 0, "max_model_len": context})
+            if data.get("backend") == "radiance" and data.get("edited_model"):
+                rows.append({**rows[0], "id": data["edited_model"], "owned_by": "radiance"})
         elif code is None and "timed out" in (err or "") and self.state.usage.ready:
             # It answers nothing while it reads a long prompt. An app that saw an empty list would drop the model.
             rows.append({**row, "max_model_len": self.state.models.limits(ask=False)[0]})
@@ -412,6 +420,9 @@ class CompanionHandler(tabby_telemetry.TelemetryProxyHandler):
     def post_start(self, body: dict[str, Any], query: dict[str, list[str]], model_id: str) -> Any:
         return 202, {"job_id": self.state.models.start(model_id, body).id}
 
+    def post_ablation(self, body: dict[str, Any], query: dict[str, list[str]], model_id: str) -> Any:
+        return self.state.models.set_ablation(model_id, body.get("enabled"))
+
     def post_download(self, body: dict[str, Any], query: dict[str, list[str]], model_id: str) -> Any:
         return 202, {"job_id": self.state.models.download(model_id).id}
 
@@ -447,6 +458,7 @@ ROUTES: list[Route] = [
         ("GET", r"/api/models", H.get_models),
         ("POST", r"/api/models/stop", H.post_stop),
         ("POST", r"/api/models/([\w.-]+)/start", H.post_start),
+        ("POST", r"/api/models/([\w.-]+)/ablation", H.post_ablation),
         ("POST", r"/api/models/([\w.-]+)/download", H.post_download),
         ("GET", r"/api/jobs", H.get_jobs),
         ("GET", r"/api/jobs/([0-9a-f]{32})", H.get_job),

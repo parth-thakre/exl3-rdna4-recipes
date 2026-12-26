@@ -828,6 +828,41 @@ def counter_increase(prev: Counters, cur: Counters) -> Tuple[Counters, bool]:
     return (cur[0] - prev[0], cur[1] - prev[1], cur[2] - prev[2]), False
 
 
+def radiance_status(model: str, metrics: str) -> Dict[str, Any]:
+    """Map the single resident model's Radiance 2.13 Prometheus series to the collector's status fields."""
+    values: Dict[str, float] = {}
+    for line in metrics.splitlines():
+        if not line.startswith(("radiance:", "vllm:")):
+            continue
+        name, _, rest = line.partition("{")
+        labels, _, sample = rest.partition("} ")
+        if f'model_name="{model}"' not in labels:
+            continue
+        try:
+            value = float(sample)
+        except ValueError:
+            continue
+        if math.isfinite(value):
+            # request_success_total is split by finish reason.
+            values[name] = values.get(name, 0) + value
+    out: Dict[str, Any] = {"model": model, "backend": "radiance", "jobs": []}
+    for field, name in zip(COUNTERS, ("radiance:decode_tokens_total", "radiance:prefill_tokens_total", "vllm:request_success_total")):
+        if name in values:
+            out[field] = int(values[name])
+    # The rate is already aggregate. Count individual requests without multiplying it.
+    rate = values.get("radiance:decode_tokens_per_second", 0)
+    for i in range(min(1024, int(values.get("vllm:num_requests_running", 0)))):
+        out["jobs"].append({"stage": "generating" if rate else "prefill",
+                            "tokens_per_second": rate if rate and i == 0 else None})
+    for _ in range(min(1024, int(values.get("vllm:num_requests_waiting", 0)))):
+        out["jobs"].append({"stage": "queued"})
+    capacity = values.get("radiance:kv_cache_max_tokens")
+    if capacity and "vllm:kv_cache_usage_perc" in values:
+        out["cache"] = {"max_tokens": int(capacity), "used_tokens": round(capacity * values["vllm:kv_cache_usage_perc"]),
+                        "hit_rate": values.get("vllm:gpu_prefix_cache_hit_rate")}
+    return out
+
+
 class UsageTracker:
     """
     Turns polls of TabbyAPI's /v1/status into live speed, tokens over the last hour, and the share of time a model was
@@ -1100,6 +1135,7 @@ class TelemetryState:
         self._open_requests: set[str] = set()
         self.last_kv: Optional[Dict[str, Any]] = None
         self.last_kv_mono = 0.0
+        self.radiance = False
         self.last_series_mono = 0.0
 
         self.sub_lock = threading.Lock()
@@ -1265,7 +1301,7 @@ class TelemetryState:
         conn: Optional[http.client.HTTPConnection] = None
         try:
             conn = make_upstream_connection(self.upstream_parsed, timeout=timeout)
-            hdrs: Dict[str, str] = {"Accept": "application/json"}
+            hdrs: Dict[str, str] = {"Accept": "text/plain" if path == "/metrics" else "application/json"}
             if auth_headers:
                 for k, v in auth_headers.items():
                     hdrs[k] = v
@@ -1276,7 +1312,7 @@ class TelemetryState:
             raw = resp.read()
             latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
             try:
-                data = json.loads(raw.decode("utf-8")) if raw else None
+                data = raw.decode("utf-8") if path == "/metrics" else json.loads(raw) if raw else None
             except Exception:
                 data = None
             return resp.status, data, None, latency_ms
@@ -1285,6 +1321,52 @@ class TelemetryState:
             return None, None, str(exc), latency_ms
         finally:
             _close_quiet(conn)
+
+    def fetch_model(self, auth_headers=None, timeout=3.0):
+        """Keep TabbyAPI's card shape for probes and the companion. Ignore aliases and unloaded models."""
+        if not self.radiance:
+            result = self.fetch_upstream_json("/v1/model", auth_headers, timeout)
+            if result[0] != 404:
+                return result
+        code, data, err, ms = self.fetch_upstream_json("/v1/models", auth_headers, timeout)
+        if code != 200 or not isinstance(data, dict):
+            return code, None, err, ms
+        cards = [c for c in data.get("data") or [] if isinstance(c, dict) and c.get("owned_by") == "radiance"]
+        if self.radiance and not cards:
+            # A CLI switch can precede the next status poll.
+            self.radiance = False
+            return self.fetch_upstream_json("/v1/model", auth_headers, timeout)
+        for card in cards:
+            if card.get("state") == "resident" and not card.get("parent") and card.get("id"):
+                caps = card.get("capabilities") or {}
+                params = {"max_seq_len": card.get("max_model_len"), "use_vision": caps.get("image")}
+                edited = f"{card['id']}:edited"
+                variant = any(c.get("parent") == card["id"] and c.get("id") == edited for c in cards)
+                return code, {**card, "backend": "radiance", "parameters": params,
+                              "edited_model": edited if variant else None}, err, ms
+        return 503, None, "no resident model", ms
+
+    def fetch_status(self, auth_headers=None, timeout=3.0):
+        """Discover on the first missing Tabby route. Recheck after a restart or switch."""
+        if not self.radiance:
+            result = self.fetch_upstream_json("/v1/status", auth_headers, timeout)
+            if result[0] != 404:
+                return result
+        code, health, err, ms = self.fetch_upstream_json("/health", auth_headers, timeout)
+        states = health.get("models") if isinstance(health, dict) else None
+        if not isinstance(states, dict):
+            self.radiance = False
+            if code == 200:
+                return self.fetch_upstream_json("/v1/status", auth_headers, timeout)
+            return code, None, err, ms
+        self.radiance = True
+        resident = [name for name, state in states.items() if state == "resident"]
+        if code != 200 or len(resident) != 1:
+            return code, None, err, ms
+        code, metrics, err, ms = self.fetch_upstream_json("/metrics", auth_headers, timeout)
+        if code != 200 or not isinstance(metrics, str):
+            return code, None, err, ms
+        return code, radiance_status(resident[0], metrics), None, ms
 
     def _record_kv(self, data: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         cache = data.get("cache") if isinstance(data, dict) else None
@@ -1302,7 +1384,7 @@ class TelemetryState:
         return kv
 
     def poll_kv_status(self, auth_headers: Optional[Dict[str, str]] = None) -> Optional[Dict[str, Any]]:
-        status, data, err, _ = self.fetch_upstream_json("/v1/status", auth_headers=auth_headers, timeout=2.0)
+        status, data, err, _ = self.fetch_status(auth_headers=auth_headers, timeout=2.0)
         if err or status != 200:
             return None
         return self._record_kv(data)
@@ -1318,7 +1400,7 @@ class TelemetryState:
             return self._poll_status(interval)
 
     def _poll_status(self, interval: float) -> str:
-        code, data, err, _ = self.fetch_upstream_json("/v1/status", timeout=STATUS_TIMEOUT_S)
+        code, data, err, _ = self.fetch_status(timeout=STATUS_TIMEOUT_S)
         status = data if code == 200 and isinstance(data, dict) else None
         kind = "ok" if status is not None else "busy" if err and "timed out" in err else "down"
         hint = self.session_hint() if status is not None and self.usage.starts_session(status) else None
@@ -1864,7 +1946,7 @@ class TelemetryState:
         auth_warned = False
 
         if reachable:
-            m_st, m_data, _, _ = self.fetch_upstream_json("/v1/model", auth_headers=auth_headers, timeout=3.0)
+            m_st, m_data, _, _ = self.fetch_model(auth_headers=auth_headers)
             if m_st == 401:
                 auth_warned = True
             elif m_st == 503:
@@ -1872,13 +1954,14 @@ class TelemetryState:
             elif m_st == 200 and isinstance(m_data, dict):
                 params = m_data.get("parameters") if isinstance(m_data.get("parameters"), dict) else {}
                 draft_id: Optional[str] = None
-                d_st, d_data, _, _ = self.fetch_upstream_json(
-                    "/v1/model/draft/list", auth_headers=auth_headers, timeout=3.0
-                )
-                if d_st == 200 and isinstance(d_data, dict):
-                    d_list = d_data.get("data")
-                    if isinstance(d_list, list) and len(d_list) == 1 and isinstance(d_list[0], dict):
-                        draft_id = d_list[0].get("id")
+                if m_data.get("backend") != "radiance":
+                    d_st, d_data, _, _ = self.fetch_upstream_json(
+                        "/v1/model/draft/list", auth_headers=auth_headers, timeout=3.0
+                    )
+                    if d_st == 200 and isinstance(d_data, dict):
+                        d_list = d_data.get("data")
+                        if isinstance(d_list, list) and len(d_list) == 1 and isinstance(d_list[0], dict):
+                            draft_id = d_list[0].get("id")
                 model_obj = {
                     "id": m_data.get("id"),
                     "max_seq_len": params.get("max_seq_len") or m_data.get("max_model_len"),
@@ -1888,7 +1971,7 @@ class TelemetryState:
                     "draft": draft_id,
                 }
 
-            s_st, s_data, _, _ = self.fetch_upstream_json("/v1/status", auth_headers=auth_headers, timeout=3.0)
+            s_st, s_data, _, _ = self.fetch_status(auth_headers=auth_headers, timeout=3.0)
             if s_st == 401:
                 auth_warned = True
             elif s_st == 200:
@@ -2813,7 +2896,7 @@ class TelemetryProxyHandler(http.server.BaseHTTPRequestHandler):
             auth_hdrs = {"Authorization": f"Bearer {self.state.upstream_key}"}
 
         if not model_name:
-            m_st, m_data, _, _ = self.state.fetch_upstream_json("/v1/model", auth_headers=auth_hdrs, timeout=3.0)
+            m_st, m_data, _, _ = self.state.fetch_model(auth_headers=auth_hdrs)
             if m_st == 200 and isinstance(m_data, dict) and m_data.get("id"):
                 model_name = m_data["id"]
             else:

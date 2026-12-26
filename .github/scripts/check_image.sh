@@ -14,6 +14,17 @@ paths=(container/Dockerfile container/entrypoint.sh 'container/config*.yml' 'ser
 # code COMMIT FILE: its mode and contents, without full-line comments (but with the #! line) where # starts one
 code() {
     git ls-tree --format='%(objectmode)' "$1" -- "$2"
+    # This digest still contains the retired Glimmer pins. The launcher uses
+    # container/glimmer.sh from the host for both downloads. For this image only,
+    # compare the legacy downloader with exactly those two substitutions. Any
+    # other change to it or a future image still requires an image rebuild.
+    if [[ $1 == 0c0b69d2487b07232cc984ba034d7e02e2825429 && $2 == setup/download_models.sh ]]; then
+        git show "$1:$2" | sed \
+            -e 's/43024710a25b9aafbe4f226686bf0855ae89421f/2600ac8401df57be7d25137731a1b27251adedd6/' \
+            -e 's/60b5857589f3b9b815dc2023ad496fcc088e0741/c8628e49422e77f2ab5ce3742f21decffddbda18/' |
+            grep -vE '^[[:space:]]*#([^!]|$)'
+        return
+    fi
     case $2 in
         container/Dockerfile)
             # CI passes RECIPE_URL explicitly. Only the default clone URL changed with the rename.
@@ -36,4 +47,4 @@ if [ ${#stale[@]} -gt 0 ]; then
     echo 'Build and pin a new one: container/README.md, "Publishing an image".' >&2
     exit 1
 fi
-echo "the pinned image matches this checkout"
+echo "pinned image compatibility checks passed"

@@ -153,18 +153,43 @@ class DetectAndRecommendTest(TempCase):
 
 
 class ProfilesTest(unittest.TestCase):
-    RUN_SH = (REPO / "container/run.sh").read_text(encoding="utf-8")
+    RUN_SH = "\n".join((REPO / "container" / name).read_text(encoding="utf-8") for name in ("run.sh", "glimmer.sh"))
 
     def test_match_the_launcher(self) -> None:
         ids = ["qwen4-256k", "qwen4-1m", "glimmer-256k", "glimmer-128k", "qwen38-96k", "inkling-128k", "nemochonk-256k"]
-        self.assertEqual([p.id for p in CATALOG.profiles], ids)
+        self.assertEqual([p.id for p in CATALOG.profiles if p.backend == "tabby"], ids)
         for p in CATALOG.profiles:
+            if p.backend == "radiance":  # .github/scripts/test_radiance.py exercises these downloads
+                continue
             self.assertIn(p["served_model"], self.RUN_SH)
             for f in p["files"]:
                 self.assertIn(f["dir"].split("/")[-1], self.RUN_SH)
                 if f["marker"]:
                     self.assertIn(f["marker"], self.RUN_SH)
             self.assertAlmostEqual(p.total_bytes() / 1e9, p["download_gb"], delta=0.15, msg=p.id)
+
+    def test_radiance_files_and_quant_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            selectors = {p["env"]["MODEL"]: p for p in CATALOG.profiles if p.backend == "radiance"}
+            self.assertEqual(set(selectors), {"radiance-iq4r", "radiance-iq3r", "radiance-glimmer", "radiance-breadchonk",
+                                              "radiance-glimmer-wave3", "radiance-breadchonk-wave3"})
+            for selector, p in selectors.items():
+                if selector.endswith("-wave3"):
+                    self.assertEqual(p.files({}), selectors[selector.removesuffix("-wave3")].files({}))
+                self.assertEqual([x for x in selectors.values() if x.matches({"MODEL": selector})], [p])
+                self.assertAlmostEqual(p.total_bytes() / 1e9, p["download_gb"], delta=0.05)
+                self.assertFalse(p.matches({"MODEL": "qwen4"}))
+                artifact, = p.files({})
+                folder = root / artifact["dir"]
+                stamp = write(folder / ".download-complete", artifact["marker"] + "\n")
+                model = write(folder / artifact["needs"][0], "incomplete")
+                self.assertFalse(p.downloaded(root))
+                with model.open("wb") as f:
+                    f.truncate(artifact["bytes"])
+                self.assertTrue(p.downloaded(root))
+                stamp.write_text("older drafter")
+                self.assertFalse(p.downloaded(root))
 
     def test_two_modes_and_allowlist(self) -> None:
         for p in CATALOG.profiles:
@@ -175,6 +200,36 @@ class ProfilesTest(unittest.TestCase):
         self.assertIsNone(nemo.mode_of({"MODEL": "nemochonk"}))
         self.assertEqual(nemo.mode_of({"MODEL": "nemochonk", "SPLIT": "368", "CHUNK": "8192"}), "full_gpu")
         self.assertEqual(nemo.mode_of({"MODEL": "nemochonk", "SPLIT": "400", "CHUNK": "8192"}), "desktop")
+
+    def test_glimmer_ablation_and_revisions(self) -> None:
+        for profile in CATALOG.profiles:
+            if profile.id in ("qwen4-256k", "qwen4-1m"):
+                self.assertEqual(profile.check_overrides({"EXL3_ABLATION": 1}), {"EXL3_ABLATION": "1"})
+                continue
+            if profile.id not in ("glimmer-256k", "glimmer-128k"):
+                with self.assertRaises(ApiError):
+                    profile.check_overrides({"EXL3_ABLATION": "1"})
+                continue
+            for switch in ("0", "1"):
+                flag = {"EXL3_ABLATION": switch}
+                self.assertEqual(profile.check_overrides(flag), flag)
+                self.assertNotIn("EXL3_ABLATION", profile.settings("desktop"))
+            for value in ("yes", "2", True, 123):
+                with self.assertRaises(ApiError):
+                    profile.check_overrides({"EXL3_ABLATION": value})
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                item = profile["files"][0]
+                folder = root / item["dir"]
+                write(folder / "config.json", "{}")
+                repo, current = item["marker"].split("@")
+                for revision in [current, *item["previous_revisions"]]:
+                    self.assertIn(revision, self.RUN_SH)
+                    stamp = write(folder / ".download-complete", f"{repo}@{revision}\n")
+                    self.assertTrue(profile.downloaded(root, {"DRAFT": "none"}))
+                    self.assertFalse(profile.downloaded(root))
+                    stamp.write_text(f"different-repo@{revision}\n")
+                    self.assertFalse(profile.downloaded(root, {"DRAFT": "none"}))
 
     def test_overrides_are_an_allowlist(self) -> None:
         p = CATALOG.require("qwen4-256k")
@@ -248,6 +303,7 @@ here=$(dirname "$0"); echo "$*" >> "$here/calls"
 case $1 in
     --version) echo "podman version 6.2.1" ;;
     info) echo crun ;;
+    image) cat "$here/image-tree" ;;
     inspect) [ -f "$here/container.json" ] && cat "$here/container.json" ;;
     ps) echo '[]' ;;
     logs) echo "Using draft model: x" ;;
@@ -261,7 +317,7 @@ here=$(cat "$(dirname "$0")/bin"); env > "$here/env"
 [ "$MODEL" = qwen38 ] && MODEL=qwen
 cat > "$here/container.json" <<END
 [{"Id": "c$RANDOM$RANDOM$RANDOM", "State": {"Running": true, "ExitCode": 0, "StartedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"},
-  "Config": {"Env": ["MODEL=$MODEL", "CTX=$CTX", "SPLIT=$SPLIT"]}}]
+  "Config": {"Labels": {"io.exl3.companion": "1"}, "Env": ["MODEL=$MODEL", "CTX=$CTX", "SPLIT=$SPLIT", "EXL3_ABLATION=$EXL3_ABLATION"]}}]
 END
 echo "starting exl3-rdna4 ($CT, $MODEL, ${CTX:-default} context)"
 echo "ready: $MODEL on http://127.0.0.1:$PORT/v1 (OpenAI-compatible, no API key; local only)"
@@ -387,7 +443,7 @@ class ServerCase(TempCase):
 
 
 class SecurityTest(ServerCase):
-    CHANGES = ("/api/system/onboarding", "/api/models/qwen4-256k/start", "/api/models/stop", "/api/apps/open-webui/install", "/api/system/launch-code")
+    CHANGES = ("/api/models/glimmer-256k/ablation", "/api/system/onboarding", "/api/models/qwen4-256k/start", "/api/models/stop", "/api/apps/open-webui/install", "/api/system/launch-code")
 
     def assert_refused(self, want: int, code: str, *args: Any, **kw: Any) -> None:
         status_, headers, raw = self.request(*args, **kw)
@@ -459,6 +515,121 @@ class SecurityTest(ServerCase):
 
 
 class ControllerSmokeTest(ServerCase):
+    def test_wave3_needs_matching_local_image(self) -> None:
+        version = (REPO / "container/wave3/version.sh").read_text()
+        write(self.tmp / "recipe/container/wave3/version.sh", version)
+
+        def modes():
+            rows = self.get("/api/models")["models"]
+            return [row["modes"]["full_gpu"] for row in rows if "wave3" in row["id"]]
+
+        write(self.bin / "image-tree", "other build")
+        blocked = modes()
+        self.assertEqual(len(blocked), 2)
+        self.assertTrue(all(m["fit"] == "none" and "container/wave3/build.sh" in m["fit_reason"] for m in blocked))
+        write(self.bin / "image-tree", version.split("WAVE3_TREE=")[1].strip())
+        ready = modes()
+        self.assertEqual(sorted(m["slots"] for m in ready), [1, 2])
+        self.assertEqual(sorted(m["draft"] for m in ready), ["dflash2", "mtp"])
+        self.assertTrue(all(m["fit"] == "tight" and m["vision"] and m["context"] == 524288 for m in ready))
+
+    def test_radiance_discovery_metrics_and_switch_back(self) -> None:
+        model = "qwen4-35b-a3b"
+        card = {"id": model, "state": "resident", "owned_by": "radiance", "max_model_len": 262144,
+                "capabilities": {"image": False}}
+        health = {"models": {model: "resident"}}
+        metrics = """
+radiance:prefill_tokens_total{model_name="qwen4-35b-a3b",engine="0"} 402
+radiance:decode_tokens_total{model_name="qwen4-35b-a3b",engine="0"} 100
+vllm:request_success_total{model_name="qwen4-35b-a3b",engine="0",finished_reason="stop"} 3
+vllm:request_success_total{model_name="qwen4-35b-a3b",engine="0",finished_reason="length"} 1
+vllm:num_requests_running{model_name="qwen4-35b-a3b",engine="0"} 2
+radiance:decode_tokens_per_second{model_name="qwen4-35b-a3b",engine="0"} 131.7
+"""
+        replies = {"/health": health, "/v1/models": {"data": [{**card, "id": "x", "parent": model}, card]},
+                   "/metrics": metrics}
+
+        def fetch(path, *args, **kwargs):
+            return (200 if path in replies else 404, replies.get(path), None, 1)
+
+        with mock.patch.object(self.state, "fetch_upstream_json", fetch):
+            self.assertEqual(self.state.poll_status_once(), "ok")
+            self.assertEqual(self.get("/v1/models")["data"][0]["max_model_len"], 262144)
+            self.assertEqual(len(self.get("/v1/models")["data"]), 1)
+            replies["/v1/models"]["data"].append({**card, "state": None, "id": model + ":edited", "parent": model})
+            self.assertEqual([m["id"] for m in self.get("/v1/models")["data"]], ["exl3-local", model + ":edited"])
+            self.assertEqual(self.get("/api/usage/bar")["speed"]["jobs"], 2)
+            self.assertEqual(self.state.models.model_card()["served_model"], model)
+            self.assertEqual(self.state.usage.counters, (100, 402, 4))
+            self.assertEqual(self.get("/api/usage/bar")["speed"]["now_tps"], 131.7)
+            self.assertEqual(self.request("POST", "/run/test/admin/reload", {})[0], 404)
+            health["models"][model] = card["state"] = "loading"
+            self.assertEqual(self.state.poll_status_once(), "down")
+            self.assertFalse(self.get("/v1/models")["data"])
+            replies["/v1/models"] = {"data": [{"id": "tabby-model"}]}
+            replies["/v1/model"] = {"id": "tabby-model", "parameters": {"max_seq_len": 98048}}
+            self.assertEqual(self.get("/v1/models")["data"][0]["max_model_len"], 98048)
+            self.assertFalse(self.state.radiance)
+            # A status poll can also be the first request after a CLI switch.
+            self.state.radiance = True
+            replies.update({"/health": {"status": "healthy"}, "/v1/status": {"model": "tabby-model"}})
+            self.assertEqual(self.state.poll_status_once(), "ok")
+            self.assertFalse(self.state.radiance)
+            self.assertEqual(self.state.usage.model, "tabby-model")
+
+    def test_live_control_requires_an_owned_matching_server(self) -> None:
+        endpoint = "/api/models/glimmer-256k/ablation"
+        self.post(endpoint, {"enabled": "false"}, 400)
+        self.post(endpoint, {"enabled": True}, 409)
+        self.installed("glimmer-256k")
+        self.start_model("glimmer-256k", mode="desktop")
+        self.post(endpoint, {"enabled": True}, 409)
+        server = self.state.models.container(max_age=0)
+        server["live"] = True
+        with mock.patch.object(self.state.models, "container", return_value=server), mock.patch.object(
+            self.state.models, "_control", return_value="on"
+        ) as control:
+            self.post("/api/models/glimmer-128k/ablation", {"enabled": True}, 409)
+            result = self.post(endpoint, {"enabled": True}, 200)
+            self.assertTrue(result["ablation"])
+            control.assert_called_once_with("podman", server["id"], "on")
+
+    def test_qwen_catalog_only_offers_profiles_with_local_vectors(self) -> None:
+        def available():
+            return {m["id"] for m in self.get("/api/models")["models"] if m["ablation_profile"]}
+        glimmer = {"glimmer-256k", "glimmer-128k"}
+        self.assertEqual(available(), glimmer)
+        write(self.models_dir / "ablation/qwen4-35b-a3b.gguf", "fixture")
+        radiance = {"qwen4-radiance-iq4r-256k", "qwen4-radiance-iq3r-256k"}
+        self.assertEqual(available(), glimmer | radiance)
+        write(self.models_dir / "ablation/qwen4-35b-a3b.safetensors", "fixture")
+        self.assertEqual(available(), glimmer | radiance | {"qwen4-256k", "qwen4-1m"})
+
+    def test_restart_preserves_idle_switch(self) -> None:
+        self.installed("glimmer-256k")
+        self.start_model("glimmer-256k", mode="desktop", overrides={"EXL3_ABLATION": "1"})
+        server = self.state.models.container(max_age=0)
+        server.update(live=True)
+        with mock.patch.object(self.state.models, "container", return_value=server), mock.patch.object(
+            self.state.models, "_control", side_effect=["off", None]
+        ) as control:
+            self.get("/api/usage/bar")
+            control.assert_not_called()
+            self.assertFalse(self.get("/api/models")["active"]["ablation"])
+            job = self.post("/api/models/glimmer-256k/start", {"restart": True, "confirm": ["replace_running"]})
+            self.assertEqual(control.call_count, 2)
+        self.assertEqual(self.wait_job(job["job_id"])["state"], "succeeded")
+        self.assertEqual(self.run_env()["EXL3_ABLATION"], "0")
+        self.assertEqual(self.run_env()["EXL3_LIVE_ABLATION"], "1")
+
+    def test_glimmer_restart_toggles_ablation(self) -> None:
+        self.installed("glimmer-256k")
+        self.start_model("glimmer-256k", mode="desktop", overrides={"EXL3_ABLATION": "1", "CTX": "64k"})
+        self.assertTrue(self.get("/api/models")["active"]["ablation"])
+        self.start_model("glimmer-256k", restart=True, overrides={"EXL3_ABLATION": "0"}, confirm=["replace_running"])
+        self.assertFalse(self.get("/api/models")["active"]["ablation"])
+        self.assertEqual(self.run_env()["CTX"], "64k")
+
     def test_start_switch_stop_usage_bar_and_proxy(self) -> None:
         self.installed("qwen4-256k", "qwen38-96k")
         view = self.start_model("qwen4-256k")

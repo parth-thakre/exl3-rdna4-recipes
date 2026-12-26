@@ -190,6 +190,7 @@ main:has(#tools[hidden]) #subnav {max-width:840px}
 .model .actions button:not(.primary,.quiet) {font-size:13px;min-width:106px;color:var(--ink);background:var(--rail);border-color:var(--line)}
 .model .actions button:hover:enabled:not(.primary) {background:var(--selected)}
 .recipe {padding:0 0 14px 42px;line-height:1.5;overflow-wrap:anywhere}
+.recipe .line {flex-wrap:wrap;margin-top:12px}
 .recipe strong {color:var(--ink);font-size:13px}
 .recipe table {width:100%;table-layout:fixed;border-collapse:collapse;margin:10px 0}
 .recipe th,.recipe td {padding:4px 3px;text-align:right;font-weight:400;border-bottom:1px solid var(--line)}

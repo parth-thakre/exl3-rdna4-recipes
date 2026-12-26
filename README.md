@@ -47,6 +47,16 @@ For the same model and evaluation, lower KLD means the token probabilities are c
 
 [Benchmark notes](docs/companion.md#benchmark-notes) · [Offload and drafting by mode](docs/companion.md#compare-models) · [Windows presets](docs/wsl2.md#profiles)
 
+### Radiance on Linux
+
+Choose **Full GPU** in **Models → Library** with 32 GB of RAM, a local SSD and a free GPU.
+[Stock Radiance 2.13.0](docs/radiance.md) offers Qwen4 IQ4R and IQ3R, Glimmer Coder393
+and Breadchonk v3 with one 256k text slot. The optional [Wave 3 build](docs/radiance.md#wave-3-local-build)
+adds 512k and vision for Glimmer and Breadchonk using the same downloads.
+
+On [the same 250k code and documentation prompts](notes/measurements.md#matched-95b-prefill-2026-12-26),
+EXL3 NemoChonk averaged 4,084 tok/s, stock Breadchonk 2,717 and Wave 3 Breadchonk 1,725.
+
 ## Performance and docs
 
 </div>

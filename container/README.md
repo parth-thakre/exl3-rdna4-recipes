@@ -1,11 +1,17 @@
 # Container
 
-One image serves every profile with RDNA4-patched ExLlamaV3 (`2ebd5193`, `v1.7.6` + 11 commits) and TabbyAPI (`e0a192d8`) once published and pinned in [`image.sh`](image.sh).
+The default image serves EXL3 profiles with RDNA4-patched ExLlamaV3 (`2ebd5193`, `v1.7.6` + 11 commits) and TabbyAPI (`e0a192d8`) as pinned in [`image.sh`](image.sh).
+[Radiance 2.13.0](../docs/radiance.md) uses its own pinned image through the same launcher.
 Weights download once to the host and mount read-only. [Jump to launch commands](#run).
 
 | Profile | Selection | Shared context | Drafting |
 |---|---|---|---|
 | [Qwen4-35B-A3B](../docs/qwen4.md) | `MODEL=qwen4` (default) | 256k or native 1M | RadixArk DFlash2 |
+| [Qwen4 on Radiance](../docs/radiance.md) | `MODEL=radiance-iq4r` or `MODEL=radiance-iq3r` | 256k, 1 text slot | Bundled incoai DFlash2 |
+| [Glimmer Coder393 on Radiance](../docs/radiance.md) | `MODEL=radiance-glimmer` | 256k, 1 text slot | Bundled DFlash2 |
+| [Breadchonk v3 on Radiance](../docs/radiance.md) | `MODEL=radiance-breadchonk` | 256k, 1 text slot | Coupled MTP |
+| [Glimmer Wave 3](../docs/radiance.md#wave-3-local-build) | `MODEL=radiance-glimmer-wave3` | 512k shared, 2 slots, vision | Bundled DFlash2 |
+| [Breadchonk Wave 3](../docs/radiance.md#wave-3-local-build) | `MODEL=radiance-breadchonk-wave3` | 512k, 1 slot, vision | Adaptive MTP |
 | [NemoChonk-Nano-95B-A7B](../docs/nemochonk.md) | `MODEL=nemochonk` | 256k (or `CTX=128k SPLIT=352 CHUNK=8192`) | Built-in MTP (`dyn3 c=0.55`) or TensorFold DFlash2 |
 | [Qwen3.8-27B](../docs/models.md#qwen38-27b) | `MODEL=qwen38` or `MODEL=qwen` | 96k or 128k | inco.ai DFlash2 |
 | [Inkling 2 Mini](../docs/models.md#inkling-2-mini) | `MODEL=inkling` | 128k | inco.ai DFlash2 |
@@ -14,6 +20,7 @@ Weights download once to the host and mount read-only. [Jump to launch commands]
 ## Host requirements
 
 - An RX 9070 or RX 9070 XT (`gfx1201`; only the **9070 XT** has been tested).
+  - **Radiance** needs a free card, 32 GB RAM, a local SSD, curl, flock and sha256sum. See the [Qwen4 verification results](../notes/measurements.md#radiance-2130-on-qwen4-2026-12-26).
   - **Qwen4-35B-A3B (default):** at `SPLIT=128` (256k shared, 4 slots), it fits a free card or a light desktop (~1 GB): the server holds 13,738 MiB and the card peaked at 14,790 of 16,304 MiB over a 261k-token sweep, and with 1,000 MiB held it passed a 33k-token needle (`PINNED=1`, card peak 15,968 MiB; `PINNED=0` holds about the same, 13,738 vs 13,750 MiB). Next to a heavier desktop (~1.9 GB), `SPLIT=128` doesn't load; use `SPLIT=144` (303 MiB spare at 33k) or `SPLIT=160` (1,131 MiB spare at 33k, safer for full context). `CTX=1m` (native 1M, `SPLIT=240`, `BATCH=1`, `VISION=0`) peaked at 14,988 MiB (1.28 GiB free) and needs a free card.
   - **Qwen4 host RAM & SSD:** requires **32 GB of system RAM** and models on an **SSD / NVMe**, since the 20.8 GB 8-bit n-gram table streams from disk. On the 32 GB test machine `MemAvailable` fell 11.0–13.1 GB in `PINNED=0` API runs and 13.26 GB (12.35 GiB) over the 261k sweep (0 swap growth); the 1M climb left 6.01 GiB RAM free. `NGRAM_RAM=1` didn't load on 32 GB (48–64 GB estimated, untested).
   - **NemoChonk-Nano-95B-A7B (`MODEL=nemochonk`):** requires **32 GB of system RAM minimum** (close memory-heavy apps; `380/512` CPU experts, `CHUNK=12288`, `EXL3_VISION_STREAM=auto` keeping Pixtral vision at 0 MiB idle RAM/VRAM, and `EXL3_EMBED_STREAM=1` — 64 GB RAM gives generous headroom) and a dedicated 16 GB GPU (`16,214 MiB` 50 ms single-stream peak / `16,237 MiB` 2-slot peak on `2ebd5193` at `SPLIT=380 CHUNK=12288 256k`, with 0 single-stream retries and 1 recovered retry during 2-slot `20k+30k`; `16,248 MiB` max post-request / 0 retries at `CTX=128k SPLIT=352 CHUNK=8192` up to 64k on `a7c9ade2`; raise `SPLIT` to `384–400` with `CHUNK=8192` or lower `CTX` if sharing with a desktop). Inside containers, host `systemd-run` swap locking (`NOSWAP`) is skipped automatically, and `EXL3_MOE_EXPERT_CACHE=1` falls back safely to loaded placement if container `memlock` is restricted (pass `--ulimit memlock=-1` when running Docker/Podman directly to enable moving experts, or `-e EXL3_MOE_EXPERT_CACHE=0` to disable explicitly).
@@ -23,7 +30,7 @@ Weights download once to the host and mount read-only. [Jump to launch commands]
 - Docker or Podman.
 - The `amdgpu` kernel driver, included in current distro kernels (check that `/dev/kfd` exists).
 
-The host needs no ROCm, compiler, or Python.
+Prebuilt images need no host ROCm, compiler or Python. The optional [Wave 3 build](../docs/radiance.md#wave-3-local-build) uses the host ROCm toolchain once.
 
 ### Tested configurations
 
@@ -77,6 +84,9 @@ MODEL=qwen38 container/run.sh          # Qwen3.8-27B (~14.3 GB, 96k; CTX=128k fo
 MODEL=inkling container/run.sh         # Inkling 2 Mini (~13.3 GB, 128k; light desktop: BATCH=1 CTX=64k or DRAFT=mtp BATCH=1)
 MODEL=glimmer container/run.sh         # Muse-Glimmer-1.5-30B 3.0 bpw (~16.3 GB, 256k, 2 slots; alias: MODEL=glimmer30)
 MODEL=glimmer35 container/run.sh       # Muse-Glimmer-1.5-30B 3.5 bpw (~18.2 GB, 128k, 2 slots, higher precision)
+MODEL=glimmer EXL3_LIVE_ABLATION=1 container/run.sh  # Start stock with the shared edit ready
+container/run.sh ablation on                         # Switch an idle, prepared EXL3 server (also off, status)
+MODEL=glimmer EXL3_ABLATION=1 container/run.sh  # Optional 7 MB runtime edit shared with glimmer35
 MODEL=glimmer35 CTX=full container/run.sh      # 256k on a dedicated GPU (320k for MODEL=glimmer)
 MODEL=glimmer35 CTX=headroom container/run.sh  # 96k to leave VRAM free (192k for MODEL=glimmer)
 
@@ -87,6 +97,8 @@ container/run.sh stop
 The one-liner takes the same settings, e.g. `curl -fsSL .../install.sh | MODEL=qwen38 bash` or `| SPLIT=160 bash`. One model runs at a time; starting another replaces the running container.
 
 ## Launcher settings
+
+For Radiance, use a [Radiance selector](../docs/radiance.md). The common `MODELS`, `CT`, `PORT`, `download`, `logs` and `stop` controls work with either backend. The image override, model tuning variables and direct image commands below apply to EXL3.
 
 `container/run.sh` picks Docker if it works for your user, otherwise Podman (set `CT=docker` or `CT=podman` to force one). The one-line installer places the recipe in `~/.local/share/exl3-rdna4-recipe` by default.
 Models download into `~/.cache/exl3-rdna4/models` (`MODELS` changes the path), and interrupted downloads resume on the next run.
@@ -107,7 +119,7 @@ Models download into `~/.cache/exl3-rdna4/models` (`MODELS` changes the path), a
 | `PORT` / `IMAGE` | Override port `8096` or the container image. |
 | `ALLOW_NOT_STOCK=1` / `NO_TRIAGE=1` | Skip the overdrive warning or automatic triage offer. |
 
-The API is OpenAI-compatible with no key. It binds to `127.0.0.1` only, blocks cross-origin browser requests (`allowed_origins: []`), and disables remote image URL fetching (`disable_fetch_requests: true`). Put an authenticating reverse proxy in front before exposing it beyond localhost. TabbyAPI's built-in chat page is at `http://127.0.0.1:8096/ui/`.
+The TabbyAPI container is OpenAI-compatible with no key. It binds to `127.0.0.1` only, blocks cross-origin browser requests (`allowed_origins: []`), and disables remote image URL fetching (`disable_fetch_requests: true`). Put an authenticating reverse proxy in front before exposing it beyond localhost. TabbyAPI's built-in chat page is at `http://127.0.0.1:8096/ui/`.
 
 If startup fails, `run.sh` offers to launch `./triage.sh` with Claude Code, Codex, or OpenCode. For GPU hangs or garbled output, follow the [troubleshooting guide](../docs/troubleshooting.md#gpu-hangs-and-wrong-output).
 
@@ -128,7 +140,9 @@ docker run -d --name exl3-rdna4 --device /dev/kfd --device /dev/dri \
 
 With Podman, replace the two `--group-add` flags with `--group-add keep-groups --security-opt label=disable`.
 
-By default the container serves **Qwen4-35B-A3B** (256k); add `-e CTX=1m` for the native 1M preset, `-e MODEL=nemochonk` for NemoChonk-Nano-95B-A7B, `-e MODEL=qwen38` (or `qwen`) for Qwen3.8-27B, `-e MODEL=inkling` for Inkling 2 Mini, or `-e MODEL=glimmer` / `-e MODEL=glimmer35 -e EXL3_INT8_SLICE_N=2048` for Muse-Glimmer-1.5-30B. When running the image directly, use numeric `-e CTX=320k` or `-e CTX=192k` for 3.0 bpw and `-e CTX=256k` or `-e CTX=96k` for 3.5 bpw. Only `container/run.sh` translates `full` and `headroom`. `entrypoint.sh download` fetches Qwen4 into `/models` by default (`download qwen4-main`, `download nemochonk`, `download nemochonk-draft`, `download qwen38` / `download qwen`, `download inkling`, `download glimmer` / `download glimmer35` (or their `-main` variants without the drafter), or the matching `-e MODEL=`, fetches the others), and the default configs expect this layout:
+For fresh Glimmer downloads use `MODEL=glimmer container/run.sh download` or `MODEL=glimmer35 container/run.sh download` from the current checkout. The pinned image’s own downloader still points to retired revisions. You can serve the downloaded weights directly from the image.
+
+By default the container serves **Qwen4-35B-A3B** (256k); add `-e CTX=1m` for the native 1M preset, `-e MODEL=nemochonk` for NemoChonk-Nano-95B-A7B, `-e MODEL=qwen38` (or `qwen`) for Qwen3.8-27B, `-e MODEL=inkling` for Inkling 2 Mini, or `-e MODEL=glimmer` / `-e MODEL=glimmer35 -e EXL3_INT8_SLICE_N=2048` for Muse-Glimmer-1.5-30B. When running the image directly, use numeric `-e CTX=320k` or `-e CTX=192k` for 3.0 bpw and `-e CTX=256k` or `-e CTX=96k` for 3.5 bpw. Only `container/run.sh` translates `full` and `headroom`. `entrypoint.sh download` fetches Qwen4 into `/models` by default (`download qwen4-main`, `download nemochonk`, `download nemochonk-draft`, `download qwen38` / `download qwen`, `download inkling`, or the matching `-e MODEL=`, fetches the others), and the default configs expect this layout:
 
 | Directory under `/models` | Source |
 |---|---|
@@ -140,8 +154,8 @@ By default the container serves **Qwen4-35B-A3B** (256k); add `-e CTX=1m` for th
 | `draft/Qwen3.8-27B-DFlash2-EXL3-3.0bpw` | [parth-thakre/Qwen3.8-27B-DFlash2-EXL3-3.0bpw](https://huggingface.co/parth-thakre/Qwen3.8-27B-DFlash2-EXL3-3.0bpw), revision `3d915b1` (our 3.0 bpw quant of inco.ai's draft) |
 | `Inkling-2-Mini-EXL3-3.6bpw` | [turboderp/Inkling-2-Mini-exl3](https://huggingface.co/turboderp/Inkling-2-Mini-exl3), revision `91947fc` (branch `sc_3.60bpw`) |
 | `draft/Inkling-2-Mini-DFlash2-EXL3-8.0bpw` | [parth-thakre/Inkling-2-Mini-DFlash2-EXL3-8.0bpw](https://huggingface.co/parth-thakre/Inkling-2-Mini-DFlash2-EXL3-8.0bpw), revision `b98b081` (our 8.0 bpw quant of inco.ai's Inkling drafter; not needed with `-e DRAFT=mtp`) |
-| `Muse-Glimmer-1.5-30B-EXL3-3.0bpw` | [Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw](https://huggingface.co/Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw), revision `4302471` (Apache-2.0; `MODEL=glimmer`) |
-| `Muse-Glimmer-1.5-30B-EXL3-3.5bpw` | [Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw](https://huggingface.co/Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw), revision `60b5857` (Apache-2.0; `MODEL=glimmer35`) |
+| `Muse-Glimmer-1.5-30B-EXL3-3.0bpw` | [Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw](https://huggingface.co/Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw), revision `2600ac8` (Apache-2.0; `MODEL=glimmer`) |
+| `Muse-Glimmer-1.5-30B-EXL3-3.5bpw` | [Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw](https://huggingface.co/Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw), revision `c8628e4` (Apache-2.0; `MODEL=glimmer35`) |
 | `draft/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed` | [aktor-lab/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed](https://huggingface.co/aktor-lab/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed), revision `8412b27` (aktor-lab's quant of Meta's DFlash2 drafter, Apache-2.0; not needed with `-e DRAFT=none`) |
 
 Pass `-e CTX=1m` for Qwen4's native 1M preset (`1024k`, `BATCH=1`, `SPLIT=240`, `VISION=0`), `-e CTX=128k` for another size, `-e BATCH=1` for one request at a time, `-e DRAFT=mtp` for Qwen4's or Inkling's built-in MTP head (or `mtp`/`mtp-d2`/`mtp-d1`/`dflash2`/`dflash2-bf16`/`none` for NemoChonk), `-e SPLIT=<n>` or `-e PINNED=1` for Qwen4 or NemoChonk, `-e NGRAM_RAM=1` for Qwen4, `-e CHUNK=<n>` or `-e BALANCE=0` for NemoChonk, `-e VISION=0` or `-e DRAFT=none` for Qwen4, Muse-Glimmer or NemoChonk, or `-e EXL3_TUNING=0` to run our patch's kernels at upstream defaults. With `MODEL=qwen38` (`qwen`), extra arguments after the image name go to TabbyAPI (`--max-batch-size 2`, `--config /path/in/container.yml`, etc.); with Qwen4, NemoChonk, Inkling and Muse-Glimmer they're refused because TabbyAPI ignores them next to `--config`. The baked-in configs are [`config.yml`](config.yml), [`config.qwen4.yml`](config.qwen4.yml), [`config.nemochonk.yml`](config.nemochonk.yml), [`config.inkling.yml`](config.inkling.yml), and [`config.glimmer.yml`](config.glimmer.yml) (the latter four merged over `config.yml`; `MODEL=glimmer35` applies `QUANT=3.5` to the last), matching the host install except for `/models` paths, `0.0.0.0` binding inside the container, and auth off. The image also carries Qwen4's `qwen4-effort-aliases` and NemoChonk's `nemochonk-low-default` chat templates in `tabbyAPI/templates/`. To keep ExLlamaV3's `token_stats` (for `sparse_draft_head`), `autotune`, and `expert_stats` caches across container recreates on NemoChonk, mount a persistent host cache directory at `/tmp/.cache/exllamav3`.

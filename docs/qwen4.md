@@ -22,6 +22,21 @@ n-gram table from disk during inference.
 On the host, run `serve/stop_tabby.sh` before switching presets. The [container launcher](../container/README.md)
 replaces the running server for you. You can [test either setup](setup.md#calling-the-api) with the same request.
 
+## Optional runtime projection
+
+For EXL3 3.65 bpw, import a **trusted local** Qwen4-35B-A3B residual profile in the inference environment. The importer reads PyTorch weights with `weights_only=True`, validates the model ID, layer indices, thresholds and 2,048-wide directions, then writes a new safetensors file. The input must contain the [one-sided residual experiment's fields](../serve/ablation/qwen4.py). No vector files are included.
+
+```bash
+python3 serve/ablation/qwen4.py /path/to/qwen4_abliterate_vectors.pt "${MODELS:-$HOME/.cache/exl3-rdna4/models}"
+MODEL=qwen4 EXL3_LIVE_ABLATION=1 container/run.sh
+container/run.sh ablation on
+container/run.sh ablation off
+```
+
+For native installs, pass the native models directory to the importer, then use `EXL3_LIVE_ABLATION=1 serve/qwen4.sh` and `serve/qwen4.sh ablation on` from another terminal. In RDNA4 Lab, both Qwen4 presets show the option when the local file is present. As with [Glimmer](glimmer.md#runtime-ablation), the switch affects all clients and requires an idle server. The 256k and 1M presets use the same weights. Live testing used a short context.
+
+This profile removes only the component above each layer's threshold on each residual stream. [Radiance](radiance.md#qwen4-control-vectors) uses its own GGUF format and projection.
+
 ## Sharing the GPU
 
 If your desktop uses about 1.9 GB of VRAM, start with **`SPLIT=160`**. We reserved 1,900 MiB to simulate that load,
@@ -144,7 +159,10 @@ check its `config.json` for `"codebook": "mul1"`.
 
 ## Radiance 2.6.0 comparison
 
-On the same machine, [Radiance](https://codeberg.org/StillDeadcode/radiance) read long prompts faster,
+For the current Linux recipes and measurements, see [Qwen4 on Radiance 2.13.0](radiance.md).
+The following comparison used earlier quants, drafters and engine versions.
+
+On the same machine, [Radiance](https://radiance.stilldeadco.de/) read long prompts faster,
 while EXL3 generated code faster at 1M and used less system RAM. Radiance used its own `.rad` quants
 (`iq4r` and `iq3r`) and bundled DFlash2, so the comparison doesn't control for model quality.
 

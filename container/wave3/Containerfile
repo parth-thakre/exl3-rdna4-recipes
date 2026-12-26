@@ -1,0 +1,11 @@
+FROM scratch
+COPY rootfs/ /
+ENV PATH=/opt/radiance/bin:/usr/bin:/bin XDG_CACHE_HOME=/tmp/.cache GPU_MAX_ALLOC_PERCENT=100 GPU_MAX_HEAP_SIZE=100
+ARG TREE
+LABEL org.opencontainers.image.title="Radiance 2.13.0 Wave 3 (local build)" \
+      org.opencontainers.image.revision="fdf733d9307ee462d1ac270973b7b7c18fde8609" \
+      radiance.wave3.tree="$TREE" \
+      radiance.gpu-targets="gfx1201"
+WORKDIR /data
+USER 65532:65532
+ENTRYPOINT ["/opt/radiance/bin/radiance"]

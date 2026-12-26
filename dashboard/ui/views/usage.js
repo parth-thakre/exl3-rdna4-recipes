@@ -101,6 +101,7 @@ export function usage(s) {
 }
 
 const phases = {checking:'Checking requirements', pulling_image:'Downloading runtime', downloading_model:'Downloading model',
+  checking_weights:'Checking downloaded file',
   downloading:'Downloading', installing:'Installing', starting:'Starting', loading_model:'Loading model', configuring:'Configuring', verifying:'Checking connection'};
 const states = {queued:'Queued', failed:'Failed', needs_action:'Needs attention', cancelled:'Cancelled'};
 export const finished = job => ['succeeded','failed','cancelled'].includes(job.state);

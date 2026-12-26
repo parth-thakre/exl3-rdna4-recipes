@@ -1,7 +1,7 @@
 import { createTools } from '../app.js';
 import { consumeLaunchKey, demo, standalone, baseURL, get, post, folders, subscribe, preference, openApp, copy } from './api.js';
 import { $, esc, dialog, feedback, button, icon, commandBlock } from './elements.js';
-import { models, modelTools, modelName } from './views/models.js';
+import { models, modelTools, modelName, canUseFullGpu } from './views/models.js';
 import { apps, defaults, connecting, preview, appName } from './views/apps.js';
 import { settings, folderList, healthTools } from './views/settings.js';
 import { usage, jobs, finished, shortcuts } from './views/usage.js';
@@ -57,7 +57,7 @@ const jobPath = id => 'jobs/' + segment(id);
 const getApp = id => s.apps.find(app => app.id === id);
 // Which tasks each button has to wait for. An app can install, and a model download, while another model starts or stops.
 const appJobs = ['_app'], modelJobs = ['_model'], runJobs = ['start_model', 'stop_model'];
-const waits = {start:runJobs, restart:runJobs, stop:runJobs, download:modelJobs, folder:modelJobs, configure:appJobs, connect:appJobs, chat:appJobs, saved:appJobs};
+const waits = {ablation:modelJobs, start:runJobs, restart:runJobs, stop:runJobs, download:modelJobs, folder:modelJobs, configure:appJobs, connect:appJobs, chat:appJobs, saved:appJobs};
 const hasActiveJob = (kinds = ['']) => [...s.jobs.values()].some(j => !finished(j) && (!j.kind || kinds.some(k => j.kind.endsWith(k))));
 const canWrite = () => s.writable && !s.offline;
 const media = matchMedia('(prefers-color-scheme: dark)');
@@ -180,7 +180,12 @@ function render(focus = false) {
       (el.name && el.name === prior.name && el.form?.dataset.connect === priorForm && el.closest('fieldset')?.dataset.config === prior.closest('fieldset')?.dataset.config && el.value === prior.value) ||
       (el.matches('a[href]') && el.href === prior.href && el.textContent === prior.textContent) ||
       (el.matches('summary') && prior.matches('summary') && el.textContent === prior.textContent));
-    queueMicrotask(() => (same || main).focus({preventScroll:true}));
+    const next = prior.dataset.action === 'requirements'
+      ? document.querySelector(`.model button[data-id="${CSS.escape(prior.dataset.id)}"]`) : null;
+    queueMicrotask(() => {
+      const control = same || next;
+      (control && !control.disabled ? control : main).focus({preventScroll:true});
+    });
   }
   if (standalone) return;
   shortcuts(s);
@@ -335,10 +340,12 @@ async function send(path, body = {}) {
     if (!code || typeof code !== 'string' || body.confirm?.includes(code)) throw e;
     let message = '<p>' + esc(e.message) + '</p>';
     if (code === 'desktop_vram_held') {
-      message += '<p>Full GPU needs a free card. Cancel and choose Desktop headroom, or continue with less memory available.</p>';
+      message += '<p>For more room, close apps that use the GPU or choose a recipe with Desktop headroom.</p>';
     }
     const accept = code === 'remote_installer' ? 'Run installer' : e.action?.label || 'Continue';
-    if (!await dialog(confirmations[code] || 'Confirm action', message, accept)) return;
+    const target = code === 'replace_running' && s.models.find(m => modelPath(m.id) + '/start' === path);
+    const title = target && target.id !== s.active?.id ? 'Switch to ' + modelName(target) + '?' : confirmations[code];
+    if (!await dialog(title || 'Confirm action', message, accept)) return;
     return send(path, {...body, confirm:[...(body.confirm || []), code]});
   }
   if (data?.job_id) {
@@ -459,7 +466,13 @@ async function handle(action, id) {
     case 'mode': selectMode(id); render(); break;
     case 'requirements': {
       const m = s.models.find(item => item.id === id);
-      return dialog(modelName(m), '<p>' + esc(m.fit_reason || m.note || 'This model does not fit the available hardware.') + '</p>');
+      const offer = canUseFullGpu(m);
+      const message = m.fit_reason || m.note || 'This model does not fit the available hardware.';
+      if (await dialog(modelName(m), '<p>' + esc(message) + '</p>', offer ? 'Choose Full GPU' : null)) {
+        selectMode('full_gpu');
+        render();
+      }
+      break;
     }
     case 'expand':
       s.expanded = s.expanded === id ? null : id;
@@ -469,7 +482,21 @@ async function handle(action, id) {
         document.getElementById(toggle.getAttribute('aria-controls')).inert = !expanded;
       }
       break;
-    case 'start': return send(modelPath(id) + '/start', {mode:s.mode, overrides:{}, confirm:[]});
+    case 'ablation':
+    case 'start': {
+      const current = s.active?.id === id && s.active.state === 'ready';
+      const enabled = current && s.active.ablation;
+      if (action === 'ablation' && current && s.active.live_ablation) {
+        return send(modelPath(id) + '/ablation', {enabled:!enabled});
+      }
+      const vector = s.models.find(m => m.id === id)?.ablation_profile === 'qwen4-radiance';
+      const overrides = {};
+      if (action === 'ablation' && vector) overrides.RADIANCE_CONTROL_VECTOR = current && s.active.control_vector ? '0' : '1';
+      else if (action === 'ablation') overrides.EXL3_ABLATION = enabled ? '0' : '1';
+      const restart = action === 'ablation' && current;
+      const mode = restart ? s.active.mode || s.mode : s.mode;
+      return send(modelPath(id) + '/start', {mode, restart, overrides, confirm:[]});
+    }
     case 'restart': return send(modelPath(id) + '/start', {restart:true, mode:s.active.mode || s.mode, confirm:[]});
     case 'download': return send(modelPath(id) + '/download');
     case 'stop': return send('models/stop', {confirm:[]});

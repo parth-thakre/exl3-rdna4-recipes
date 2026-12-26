@@ -14,6 +14,7 @@
       "speed_tps": 162,
       "vram_peak_mib": 15175,
       "served_model": "Qwen4-35B-A3B-EXL3-3.65bpw",
+      "ablation_profile": "qwen4",
       "container_model": "qwen4",
       "env": {"MODEL": "qwen4"},
       "requires": {"ram_gib": 28, "available_gib": 16, "ssd": true, "avx2": true},
@@ -22,6 +23,7 @@
         "full_gpu": {"max_held_mib": 900, "fit": "good", "env": {"SPLIT": "128"}, "note": "Keeps 128 of 256 experts per layer in RAM and uses the rest of the card"}
       },
       "overrides": {
+        "EXL3_ABLATION": {"label": "Runtime ablation", "values": ["0", "1"]},
         "SPLIT": {"label": "Experts per layer in RAM", "min": 128, "max": 255},
         "CTX": {"label": "Context", "values": ["64k", "128k", "256k"]},
         "BATCH": {"label": "Requests at once", "min": 1, "max": 4},
@@ -49,6 +51,7 @@
       "speed_tps": 98.2,
       "vram_peak_mib": 15398,
       "served_model": "Qwen4-35B-A3B-EXL3-3.65bpw",
+      "ablation_profile": "qwen4",
       "container_model": "qwen4",
       "env": {"MODEL": "qwen4", "CTX": "1m"},
       "requires": {"ram_gib": 28, "available_gib": 20, "ssd": true, "avx2": true},
@@ -57,6 +60,7 @@
         "full_gpu": {"max_held_mib": 150, "fit": "good", "env": {"CTX": "1m", "SPLIT": "240"}, "note": "Tested only with the card free"}
       },
       "overrides": {
+        "EXL3_ABLATION": {"label": "Runtime ablation", "values": ["0", "1"]},
         "SPLIT": {"label": "Experts per layer in RAM", "min": 240, "max": 255}
       },
       "presets": [],
@@ -78,6 +82,7 @@
       "speed_tps": 128.2,
       "vram_peak_mib": 16243,
       "served_model": "Muse-Glimmer-1.5-30B-EXL3-3.0bpw",
+      "ablation_profile": "glimmer",
       "container_model": "glimmer",
       "env": {"MODEL": "glimmer"},
       "requires": {"ram_gib": 14, "available_gib": 6},
@@ -89,11 +94,12 @@
         "CTX": {"label": "Context", "values": ["64k", "128k", "256k"]},
         "BATCH": {"label": "Requests at once", "min": 1, "max": 2},
         "VISION": {"label": "Image input", "values": ["0", "1"]},
+        "EXL3_ABLATION": {"label": "Runtime ablation", "values": ["0", "1"]},
         "DRAFT": {"label": "Speculative decoding", "values": ["dflash2", "none"]}
       },
       "presets": [],
       "files": [
-        {"dir": "Muse-Glimmer-1.5-30B-EXL3-3.0bpw", "bytes": 14630000000, "marker": "Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw@43024710a25b9aafbe4f226686bf0855ae89421f", "needs": ["config.json"]},
+        {"dir": "Muse-Glimmer-1.5-30B-EXL3-3.0bpw", "bytes": 14630000000, "marker": "Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw@2600ac8401df57be7d25137731a1b27251adedd6", "previous_revisions": ["43024710a25b9aafbe4f226686bf0855ae89421f", "b8fb3f4039c573528e720cfebac9493f054057cd"], "needs": ["config.json"]},
         {"dir": "draft/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed", "bytes": 1710000000, "marker": "aktor-lab/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed@8412b274ab5db8d7e8ef2603a87ad240fed26adb", "needs": ["config.json"], "unless_draft": ["none"]}
       ]
     },
@@ -110,6 +116,7 @@
       "speed_tps": 126.8,
       "vram_peak_mib": 15905,
       "served_model": "Muse-Glimmer-1.5-30B-EXL3-3.5bpw",
+      "ablation_profile": "glimmer",
       "container_model": "glimmer35",
       "env": {"MODEL": "glimmer35"},
       "requires": {"ram_gib": 14, "available_gib": 6},
@@ -121,11 +128,12 @@
         "CTX": {"label": "Context", "values": ["64k", "128k"]},
         "BATCH": {"label": "Requests at once", "min": 1, "max": 2},
         "VISION": {"label": "Image input", "values": ["0", "1"]},
+        "EXL3_ABLATION": {"label": "Runtime ablation", "values": ["0", "1"]},
         "DRAFT": {"label": "Speculative decoding", "values": ["dflash2", "none"]}
       },
       "presets": [],
       "files": [
-        {"dir": "Muse-Glimmer-1.5-30B-EXL3-3.5bpw", "bytes": 16500000000, "marker": "Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw@60b5857589f3b9b815dc2023ad496fcc088e0741", "needs": ["config.json"]},
+        {"dir": "Muse-Glimmer-1.5-30B-EXL3-3.5bpw", "bytes": 16500000000, "marker": "Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw@c8628e49422e77f2ab5ce3742f21decffddbda18", "previous_revisions": ["60b5857589f3b9b815dc2023ad496fcc088e0741", "ffb93dfef2ec43c607047fd5ec5552f90965dede"], "needs": ["config.json"]},
         {"dir": "draft/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed", "bytes": 1710000000, "marker": "aktor-lab/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed@8412b274ab5db8d7e8ef2603a87ad240fed26adb", "needs": ["config.json"], "unless_draft": ["none"]}
       ]
     },
@@ -225,6 +233,170 @@
       ],
       "files": [
         {"dir": "NemoChonk-Nano-95B-A7B-EXL3-SC2.60bpw", "bytes": 34100000000, "marker": "turboderp/NemoChonk-Nano-95B-A7B-Preview-exl3@e92fe3db7ecb052d952d619c8f533dbe530f6a40", "needs": ["config.json"]}
+      ]
+    },
+    {
+      "id": "qwen4-radiance-iq4r-256k",
+      "backend": "radiance",
+      "ablation_profile": "qwen4-radiance",
+      "name": "Qwen4 35B · Radiance IQ4R",
+      "tagline": "Higher precision Radiance quant with a bundled DFlash2 drafter",
+      "context": 262144,
+      "slots": 1,
+      "vision": false,
+      "tools": true,
+      "min_ram_gb": 32,
+      "download_gb": 43.5,
+      "speed_tps": 204,
+      "vram_peak_mib": null,
+      "served_model": "qwen4-35b-a3b",
+      "container_model": "radiance-iq4r",
+      "env": {"MODEL": "radiance-iq4r"},
+      "requires": {"ram_gib": 28, "available_gib": 24, "ssd": true},
+      "modes": {
+        "desktop": {"fit": "none", "env": {}, "note": "Choose Full GPU for Radiance and close other GPU apps"},
+        "full_gpu": {"max_held_mib": 128, "fit": "tight", "env": {}, "note": "Text only. Keep the card free and use a local NVMe SSD for the 19 GiB n-gram table"}
+      },
+      "overrides": {"RADIANCE_CONTROL_VECTOR": {"label": "Per-request control vector", "values": ["0", "1"]}},
+      "presets": [],
+      "files": [
+        {"dir": "radiance-iq4r", "bytes": 43512446976, "marker": "StillDeadcode/qwen4-35b-a3b-iqr-v4@55a158458c48806f745b01dc5112ec418991bf88 42c97ce4664d49c44579f32807631cf003ee82dc49c9c21de20c72ced1739f3d", "needs": ["qwen4-35b-a3b-iq4r-v4-df2-1215.rad"]}
+      ]
+    },
+    {
+      "id": "qwen4-radiance-iq3r-256k",
+      "backend": "radiance",
+      "ablation_profile": "qwen4-radiance",
+      "name": "Qwen4 35B · Radiance IQ3R",
+      "tagline": "Smaller Radiance download with a bundled DFlash2 drafter",
+      "context": 262144,
+      "slots": 1,
+      "vision": false,
+      "tools": true,
+      "min_ram_gb": 32,
+      "download_gb": 40.7,
+      "speed_tps": 225.8,
+      "vram_peak_mib": null,
+      "served_model": "qwen4-35b-a3b",
+      "container_model": "radiance-iq3r",
+      "env": {"MODEL": "radiance-iq3r"},
+      "requires": {"ram_gib": 28, "available_gib": 24, "ssd": true},
+      "modes": {
+        "desktop": {"fit": "none", "env": {}, "note": "Choose Full GPU for Radiance and close other GPU apps"},
+        "full_gpu": {"max_held_mib": 128, "fit": "tight", "env": {}, "note": "Text only. Keep the card free and use a local NVMe SSD for the 19 GiB n-gram table"}
+      },
+      "overrides": {"RADIANCE_CONTROL_VECTOR": {"label": "Per-request control vector", "values": ["0", "1"]}},
+      "presets": [],
+      "files": [
+        {"dir": "radiance-iq3r", "bytes": 40746958848, "marker": "StillDeadcode/qwen4-35b-a3b-iqr-v4@55a158458c48806f745b01dc5112ec418991bf88 0be3650d8392a75be74faf43388d913a2fe76331567e2d2672c9436bfacfd852", "needs": ["qwen4-35b-a3b-iq3r-v4-df2-1215.rad"]}
+      ]
+    },
+    {
+      "id": "glimmer-radiance-256k",
+      "backend": "radiance",
+      "name": "Glimmer 1.5 · Radiance Coder393",
+      "tagline": "Coder393 IQ4R-S V4 Calib i8head with bundled DFlash2",
+      "context": 262144,
+      "slots": 1,
+      "vision": false,
+      "tools": true,
+      "min_ram_gb": 32,
+      "download_gb": 17.9,
+      "speed_tps": 150.9,
+      "vram_peak_mib": 15383,
+      "served_model": "glimmer-coder393",
+      "container_model": "radiance-glimmer",
+      "env": {"MODEL": "radiance-glimmer"},
+      "requires": {"ram_gib": 28, "available_gib": 10, "ssd": true},
+      "modes": {
+        "desktop": {"fit": "none", "env": {}, "note": "Choose Full GPU for Radiance and close other GPU apps"},
+        "full_gpu": {"max_held_mib": 128, "fit": "tight", "env": {}, "note": "Text only. INT8 KV with embeddings in system RAM. The longer rotated KV presets require a patched engine."}
+      },
+      "overrides": {},
+      "presets": [],
+      "files": [
+        {"dir": "radiance-glimmer", "bytes": 17901998080, "marker": "eumesmobernas/Muse-Glimmer-1.5-30B-Coder393-IQ4R-S-V4-Calib-Radiance@cf557def29e34584588b7f8bc63a89f94fce95ff 6410bd2238a98ac9048fddacb45bfb21db43f359c26ced9034054fefee52bc9f", "needs": ["glimmer-1.5-coder393-iq4r-s-v4-calib-i8head.rad"]}
+      ]
+    },
+    {
+      "id": "breadchonk-radiance-256k",
+      "backend": "radiance",
+      "name": "Breadchonk 95B · Radiance v3",
+      "tagline": "DownBoost 37G v3 with bundled MTP",
+      "context": 262144,
+      "slots": 1,
+      "vision": false,
+      "tools": true,
+      "min_ram_gb": 32,
+      "download_gb": 39.9,
+      "speed_tps": 100.0,
+      "vram_peak_mib": 16088,
+      "served_model": "breadchonk-95b",
+      "container_model": "radiance-breadchonk",
+      "env": {"MODEL": "radiance-breadchonk"},
+      "requires": {"ram_gib": 28, "available_gib": 24, "ssd": true},
+      "modes": {
+        "desktop": {"fit": "none", "env": {}, "note": "Choose Full GPU for Radiance and close other GPU apps"},
+        "full_gpu": {"max_held_mib": 128, "fit": "tight", "env": {}, "note": "Text only. Close memory-heavy apps first. The 20.5 GiB expert pool can cause swapping on 32 GB RAM. Thinking is capped at 6,144 tokens."}
+      },
+      "overrides": {},
+      "presets": [],
+      "files": [
+        {"dir": "radiance-breadchonk", "bytes": 39866306560, "marker": "eumesmobernas/Breadchonk-Nano-95B-v3-DownBoost-37G-Radiance@9b50c0644c131f8facebbd89418bc2ca5d4e618d 74ab25f8cf3e5be2a891ecd06b6872d04ef5f1801ca0bc47d282f3f52164d91c", "needs": ["breadchonk-v3-37g-downboost-mtp.rad"]}
+      ]
+    },
+    {
+      "id": "glimmer-radiance-wave3-512k",
+      "backend": "radiance",
+      "name": "Glimmer 1.5 · Radiance Wave 3",
+      "tagline": "Coder393 IQ4R-S V4 Calib i8head with bundled DFlash2",
+      "context": 524288,
+      "slots": 2,
+      "vision": true,
+      "tools": true,
+      "min_ram_gb": 32,
+      "download_gb": 17.9,
+      "speed_tps": 195.4,
+      "vram_peak_mib": 16140,
+      "served_model": "glimmer-coder393-wave3",
+      "container_model": "radiance-glimmer-wave3",
+      "env": {"MODEL": "radiance-glimmer-wave3"},
+      "requires": {"ram_gib": 28, "available_gib": 10, "ssd": true},
+      "modes": {
+        "desktop": {"fit": "none", "env": {}, "note": "Choose Full GPU for Radiance and close other GPU apps"},
+        "full_gpu": {"max_held_mib": 128, "fit": "tight", "env": {}, "note": "Two slots share one cache. Use a single session for the full 512k window. Uses the same download as the 256k recipe."}
+      },
+      "overrides": {},
+      "presets": [],
+      "files": [
+        {"dir": "radiance-glimmer", "bytes": 17901998080, "marker": "eumesmobernas/Muse-Glimmer-1.5-30B-Coder393-IQ4R-S-V4-Calib-Radiance@cf557def29e34584588b7f8bc63a89f94fce95ff 6410bd2238a98ac9048fddacb45bfb21db43f359c26ced9034054fefee52bc9f", "needs": ["glimmer-1.5-coder393-iq4r-s-v4-calib-i8head.rad"]}
+      ]
+    },
+    {
+      "id": "breadchonk-radiance-wave3-512k",
+      "backend": "radiance",
+      "name": "Breadchonk 95B · Radiance Wave 3",
+      "tagline": "DownBoost 37G v3 with bundled MTP",
+      "context": 524288,
+      "slots": 1,
+      "vision": true,
+      "tools": true,
+      "min_ram_gb": 32,
+      "download_gb": 39.9,
+      "speed_tps": 96.6,
+      "vram_peak_mib": 16124,
+      "served_model": "breadchonk-95b-wave3",
+      "container_model": "radiance-breadchonk-wave3",
+      "env": {"MODEL": "radiance-breadchonk-wave3"},
+      "requires": {"ram_gib": 28, "available_gib": 24, "ssd": true},
+      "modes": {
+        "desktop": {"fit": "none", "env": {}, "note": "Choose Full GPU for Radiance and close other GPU apps"},
+        "full_gpu": {"max_held_mib": 128, "fit": "tight", "env": {}, "note": "Close memory-heavy apps. The 19.5 GiB expert pool and on-demand vision can cause swapping on 32 GB RAM. Uses the same download as the 256k recipe."}
+      },
+      "overrides": {},
+      "presets": [],
+      "files": [
+        {"dir": "radiance-breadchonk", "bytes": 39866306560, "marker": "eumesmobernas/Breadchonk-Nano-95B-v3-DownBoost-37G-Radiance@9b50c0644c131f8facebbd89418bc2ca5d4e618d 74ab25f8cf3e5be2a891ecd06b6872d04ef5f1801ca0bc47d282f3f52164d91c", "needs": ["breadchonk-v3-37g-downboost-mtp.rad"]}
       ]
     }
   ]

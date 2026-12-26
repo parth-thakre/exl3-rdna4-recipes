@@ -137,6 +137,7 @@ def main() -> None:
         fail(f"expected at least 5 profiles, found {len(profiles) if isinstance(profiles, list) else type(profiles)}")
 
     seen_ids = set()
+    radiance = {p["id"]: p for p in catalog if p.get("backend") == "radiance"}
     req_profile_fields = (
         "id",
         "name",
@@ -166,16 +167,45 @@ def main() -> None:
         if pid in seen_ids:
             fail(f"duplicate profile id: {pid}")
         seen_ids.add(pid)
-        for nf in ("context_tokens", "max_batch_size", "vram_after_load_mib", "vram_peak_mib", "min_ram_gb", "max_desktop_vram_gb", "disk_gb"):
+        family = data.get("serving", {}).get("families", {}).get(p["family"], {})
+        rad = family.get("backend") == "radiance"
+        for nf in ("context_tokens", "max_batch_size", "min_ram_gb", "max_desktop_vram_gb", "disk_gb"):
             check_num(p, nf, ppath)
+        for nf in ("vram_after_load_mib", "vram_peak_mib"):
+            check_num(p, nf, ppath, nullable=rad)
         check_num(p["metrics"], "code_1x_tps", f"{ppath}.metrics", nullable=True)
         check_num(p["metrics"], "code_max_batch_tps", f"{ppath}.metrics", nullable=True)
-        for cmd_key in ("install", "container", "host"):
+        commands = ("install", "container", "host")
+        if rad:
+            commands = ("container",) if family.get("local_build") else ("install", "container")
+        for cmd_key in commands:
             if not isinstance(p["commands"].get(cmd_key), str) or not p["commands"][cmd_key].strip():
                 fail(f"{ppath} missing commands.{cmd_key}")
+        if rad:
+            recipe = radiance.pop(pid, None)
+            if not recipe or family.get("served_model") != recipe["served_model"] or any(p.get(k) != recipe[v] for k, v in (
+                ("max_seq_len", "context"), ("context_tokens", "context"), ("max_batch_size", "slots"),
+                ("disk_gb", "download_gb"), ("min_ram_gb", "min_ram_gb"), ("tools", "tools"), ("vision", "vision"),
+                ("vram_peak_mib", "vram_peak_mib")
+            )):
+                fail(f"{ppath} disagrees with the Radiance companion catalog")
+            if p["metrics"]["code_1x_tps"] != recipe["speed_tps"]:
+                fail(f"{ppath} coding median disagrees with the Radiance companion catalog")
+            metrics = p["metrics"]
+            for key in ("code_1x_tps", "cold_prompt_tokens", "cold_prefill_tps"):
+                check_num(metrics, key, f"{ppath}.metrics")
+            if not 0 < metrics["cold_prompt_tokens"] < p["max_seq_len"] or metrics["cold_prefill_tps"] <= 0:
+                fail(f"{ppath} invalid cold prompt measurement")
+            model = f"MODEL={recipe['env']['MODEL']}"
+            if (set(p["commands"]) != set(commands) or p["commands"]["container"] != f"{model} container/run.sh"
+                    or bool(family.get("local_build")) != model.endswith("-wave3")
+                    or ("install" in commands and not p["commands"]["install"].endswith(f"| {model} bash"))):
+                fail(f"{ppath} invalid Radiance commands")
         if not isinstance(p["source"], str) or not p["source"].strip():
             fail(f"{ppath} missing source citation")
 
+    if radiance:
+        fail(f"missing Radiance profiles: {', '.join(radiance)}")
     missing = {"qwen4", "qwen38", "inkling", "glimmer", "glimmer35", "nemochonk"} - {p["family"] for p in profiles}
     if missing:
         fail(f"no profile for container/run.sh MODEL: {', '.join(sorted(missing))}")
@@ -300,6 +330,21 @@ def main() -> None:
         if not cfg.exists():
             fail(f"{fpath}.config {f['config']} does not exist")
         txt = cfg.read_text()
+        if f.get("backend") == "radiance":
+            if not f.get("requirements") or "    aliases: [exl3-local, x]" not in txt.splitlines():
+                fail(f"{fpath} missing hardware notes or Radiance aliases")
+            if not re.search(rf"^  {re.escape(f['served_model'])}:$", txt, re.MULTILINE):
+                fail(f"{fpath}.served_model does not match {cfg}")
+            for p in profiles:
+                if p["family"] != fam:
+                    continue
+                if p["vision"] != ("    vision-tower-placement: disk" in txt.splitlines()):
+                    fail(f"{p['id']}.vision does not match {cfg}")
+                for key, field in (("max-model-len", "max_seq_len"), ("max-num-seqs", "max_batch_size"),
+                                   ("max-num-batched-tokens", "chunk_size"), ("kv-cache-dtype", "kv_cache")):
+                    if f"    {key}: {p[field]}" not in txt.splitlines():
+                        fail(f"{p['id']}.{field} does not match {cfg}")
+            continue
         m = re.search(r"^  prompt_template: (\S+)\s*$", txt, re.MULTILINE)
         if (m.group(1) if m else None) != f.get("prompt_template"):
             fail(f"{fpath}.prompt_template={f.get('prompt_template')!r} does not match {f['config']} ({m.group(1) if m else None!r})")

@@ -1,0 +1,2 @@
+{"prompt_tokens": 32734, "cached": 0, "completion_tokens": 117, "ttft_s": 17.3204, "prefill_tps": 1889.9, "case": 1, "depth": 32, "sha256": "92ee572e7e5ac0728d6cf1cd0bcfda161f61b225396a7bf58c66e6070dfef95b", "recalled": true}
+{"prompt_tokens": 32710, "cached": 0, "completion_tokens": 72, "ttft_s": 17.5293, "prefill_tps": 1866.0, "case": 6, "depth": 32, "sha256": "301faced2ddc5ddf66eb3c6de5e3a9738d27a2085639a3756e2a87c60eed072c", "recalled": true}
