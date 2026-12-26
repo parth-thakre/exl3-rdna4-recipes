@@ -1,9 +1,9 @@
 #!/bin/bash
-# One-line install: puts this recipe in ~/.local/share/exl3-rdna4-recipe (EXL3_RECIPE_DIR to change it; the folder keeps
-# the name from before the repo was renamed to exl3-rdna4-recipes, so existing installs update in place) and starts
-# container/run.sh, which downloads the model once and serves http://127.0.0.1:8096/v1.
+# Install RDNA4 Lab in ~/.local/share/exl3-rdna4-recipe (override with EXL3_RECIPE_DIR).
+# Keep the original directory so existing installs update in place. Then start container/run.sh,
+# which downloads the model once and serves http://127.0.0.1:8096/v1.
 #
-#   curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | bash   Qwen4-35B-A3B (~39.6 GB, 256k; 32 GB RAM, SSD)
+#   curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | bash   Qwen4-35B-A3B (~39.6 GB, 256k; 32 GB RAM, SSD)
 #   curl -fsSL .../install.sh | CTX=1m bash          Qwen4-35B-A3B native 1M context preset (1024k, BATCH=1, SPLIT=240, VISION=0)
 #   curl -fsSL .../install.sh | MODEL=qwen38 bash    Qwen3.8-27B (~14.3 GB, 16 GB RAM; alias: MODEL=qwen)
 #   curl -fsSL .../install.sh | MODEL=inkling bash   Inkling 2 Mini (~13.3 GB, 16 GB RAM, 128k)
@@ -19,8 +19,14 @@ set -euo pipefail
 # Everything runs from main, called on the last line, so a download cut short runs nothing
 main() {
     local dir=${EXL3_RECIPE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/exl3-rdna4-recipe}
-    local url=https://github.com/parth-thakre/exl3-rdna4-recipes
+    local url=https://github.com/parth-thakre/rdna4-lab
     if [ -d "$dir/.git" ]; then
+        local origin_url
+        origin_url=$(git -C "$dir" remote get-url origin 2>/dev/null || true)
+        case "${origin_url%.git}" in
+            'https://github.com/parth-thakre/exl3-rdna4-recipes'|'git@github.com:parth-thakre/exl3-rdna4-recipes')
+                git -C "$dir" remote set-url origin "${origin_url/exl3-rdna4-recipes/rdna4-lab}" ;;
+        esac
         git -C "$dir" pull -q --ff-only || echo "install.sh: couldn't update $dir (local changes?); using it as it is" >&2
     elif command -v git >/dev/null; then
         [ -e "$dir" ] && [ ! -f "$dir/container/run.sh" ] && { echo "install.sh: $dir exists and isn't this recipe" >&2; exit 1; }

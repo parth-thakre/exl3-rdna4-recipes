@@ -10,7 +10,7 @@ Chat in your browser or connect your coding tools to an OpenAI-compatible API.
   <img src="docs/images/night-shift.gif" width="100%" alt="Nemo the cat sits on a monitor showing how Desktop headroom and Full GPU divide 16 GB of video memory.">
 </picture>
 
-**[Linux releases](https://github.com/parth-thakre/exl3-rdna4-recipes/releases)** · [Install guide](docs/companion.md) · [Run from source](docs/companion.md#run-from-source) · [Try the demo](docs/companion.md#explore-without-downloading-weights)
+**[Linux releases](https://github.com/parth-thakre/rdna4-lab/releases)** · [Install guide](docs/companion.md) · [Run from source](docs/companion.md#run-from-source) · [Try the demo](docs/companion.md#explore-without-downloading-weights)
 
 AppImage · Fedora RPM · Debian and Ubuntu DEB<br>
 x86-64 Linux with Docker or Podman

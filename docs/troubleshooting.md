@@ -67,7 +67,7 @@ so back up both files before resetting.
 
 ## GPU hangs and wrong output
 
-Start with the GPU's voltage and clocks. In [issue #2](https://github.com/parth-thakre/exl3-rdna4-recipes/issues/2),
+Start with the GPU's voltage and clocks. In [issue #2](https://github.com/parth-thakre/rdna4-lab/issues/2),
 a −60 mV undervolt that was stable in games failed during sustained prefill. We saw no hangs or incorrect output
 on the test machine at stock settings.
 

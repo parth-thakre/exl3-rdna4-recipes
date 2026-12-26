@@ -24,7 +24,7 @@ environment in addition to the weights. The two profiles share the same build. O
 (plus Muse-Glimmer `3.0 bpw`) run via [WSL2](wsl2.md).
 
 ```bash
-git clone https://github.com/parth-thakre/exl3-rdna4-recipes && cd exl3-rdna4-recipes
+git clone https://github.com/parth-thakre/rdna4-lab && cd rdna4-lab
 setup/fetch_deps.sh && setup/make_venv.sh
 setup/build_exllamav3.sh && setup/install_tabby.sh
 ```

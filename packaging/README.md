@@ -1,6 +1,6 @@
 # Install RDNA4 Lab on Linux
 
-Get one x86-64 package from [GitHub Releases](https://github.com/parth-thakre/exl3-rdna4-recipes/releases). You'll need Docker or Podman to run a model. The inference container and weights download separately when you choose a model.
+Get one x86-64 package from [GitHub Releases](https://github.com/parth-thakre/rdna4-lab/releases). You'll need Docker or Podman to run a model. The inference container and weights download separately when you choose a model.
 
 | Distribution | File | Terminal install or launch |
 |---|---|---|

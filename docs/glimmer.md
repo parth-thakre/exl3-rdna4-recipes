@@ -16,10 +16,10 @@ Downloads the weights once into `~/.cache/exl3-rdna4/models` and serves `http://
 
 ```bash
 # 3.0 bpw, 256k context (default)
-curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=glimmer bash
+curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | MODEL=glimmer bash
 
 # 3.5 bpw, 128k context (higher precision)
-curl -fsSL https://raw.githubusercontent.com/parth-thakre/exl3-rdna4-recipes/main/install.sh | MODEL=glimmer35 bash
+curl -fsSL https://raw.githubusercontent.com/parth-thakre/rdna4-lab/main/install.sh | MODEL=glimmer35 bash
 ```
 
 From an existing clone, run `MODEL=glimmer container/run.sh` (or `MODEL=glimmer35`). See [container/README.md](../container/README.md#run) for all container flags.

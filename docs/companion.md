@@ -4,7 +4,7 @@ You'll need x86-64 Linux, Docker or Podman, and a working AMD GPU driver. We tes
 
 ## Install the app
 
-Choose one package from [GitHub Releases](https://github.com/parth-thakre/exl3-rdna4-recipes/releases). You can also [run from source](#run-from-source).
+Choose one package from [GitHub Releases](https://github.com/parth-thakre/rdna4-lab/releases). You can also [run from source](#run-from-source).
 
 - **AppImage** works across distributions and includes Python. Save it somewhere permanent, allow execution in the file's properties, then double-click it.
 - **Fedora** users can open the RPM in Software. On **Debian 12+ or Ubuntu 24.04+**, open the DEB in the package installer. Install it, then choose **RDNA4 Lab** from the app menu.
@@ -89,8 +89,8 @@ Closing the tab leaves the model running. Use **Stop** to free up the GPU. Use *
 With Git and Python 3.11 or newer installed, run the following commands. If you have a checkout, run just the last line from its root.
 
 ```bash
-git clone https://github.com/parth-thakre/exl3-rdna4-recipes
-cd exl3-rdna4-recipes
+git clone https://github.com/parth-thakre/rdna4-lab
+cd rdna4-lab
 packaging/exl3-companion open
 ```
 
