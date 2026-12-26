@@ -71,6 +71,8 @@ class Models:
         self.recipe = recipe
         self._dir_flag = models_dir
         self._lock = threading.Lock()
+        self._mode_lock = threading.Lock()
+        self._last_mode: tuple[str, str] | None = None
         self._container: tuple[float, dict[str, Any] | None] | None = None
         self._card: tuple[int, dict[str, Any]] | None = None
         self._error: dict[str, Any] | None = None
@@ -114,7 +116,8 @@ class Models:
         """The model's container, as the engine reports it."""
         with self._lock:
             if self._container is None or time.monotonic() - self._container[0] > max_age:
-                self._container = (time.monotonic(), self._inspect())
+                current = self._inspect()
+                self._container = (time.monotonic(), current)
             return self._container[1]
 
     def _inspect(self) -> dict[str, Any] | None:
@@ -134,12 +137,9 @@ class Models:
                 return None
             st = info["State"]
             live = labels.get("io.exl3.live") == "1" and labels.get(LABEL) == "1"
-            mode = None
-            if live and st.get("Running"):
-                mode = self._control(engine, info["Id"], "status")
             return {
                 "id": info["Id"],
-                "live": live, "ablation": mode,
+                "live": live,
                 "launch": labels.get(f"{LABEL}.launch"),
                 "running": bool(st.get("Running")),
                 "exit_code": int(st.get("ExitCode") or 0),
@@ -162,6 +162,18 @@ class Models:
             raise ApiError("busy", "Wait for generation to finish before changing ablation.")
         raise ApiError("unavailable", "The model did not confirm the change. Refresh to check its mode.")
 
+    def _live_mode(self, current: dict[str, Any], *, refresh: bool) -> str | None:
+        # Only explicit model queries and restarts need the control socket.
+        # The usage bar must never wait on the generator or its control lock.
+        cid = current["id"]
+        if refresh and current["running"]:
+            with self._mode_lock:
+                mode = self._control(self.engine()["selected"], cid, "status")
+                if mode:
+                    self._last_mode = (cid, mode)
+        previous = self._last_mode
+        return previous[1] if previous and previous[0] == cid else None
+
     def set_ablation(self, profile_id: str, enabled: bool) -> dict[str, bool]:
         if not isinstance(enabled, bool):
             raise ApiError("bad_request", "enabled must be true or false")
@@ -170,8 +182,10 @@ class Models:
         if (not profile.data.get("ablation_profile") or not current or not current.get("live")
                 or not current["running"] or not profile.matches(current["env"]) or self.jobs.active(RUN_JOBS)):
             raise ApiError("conflict", "Start this model with live ablation first.")
-        result = self._control(self.engine()["selected"], current["id"], "on" if enabled else "off")
-        self.container(max_age=0)
+        with self._mode_lock:
+            result = self._control(self.engine()["selected"], current["id"], "on" if enabled else "off")
+            if result:
+                self._last_mode = (current["id"], result)
         return {"ablation": result == "on"}
 
     def session_hint(self) -> tuple[str, int | None] | None:
@@ -210,7 +224,7 @@ class Models:
         same = [p for p in self.catalog.profiles if p.backend == "tabby" and p["served_model"] == card.get("served_model")]
         return next((p for p in same if p["context"] == card.get("context")), same[0] if same else None)
 
-    def active(self) -> dict[str, Any]:
+    def active(self, *, refresh_mode: bool = False) -> dict[str, Any]:
         snap = self.state.usage.snapshot()
         job = self.jobs.active(("start_model", "stop_model"))
         out: dict[str, Any] = {"id": None, "state": "stopped", "mode": None, "since": None, "context": None, "error": None}
@@ -231,7 +245,9 @@ class Models:
                 env = container["env"]
                 if "EXL3_ABLATION" in profile["overrides"]:
                     out["live_ablation"] = container.get("live", False)
-                    value = container.get("ablation") if out["live_ablation"] else env.get("EXL3_ABLATION", "0")
+                    value = env.get("EXL3_ABLATION", "0")
+                    if out["live_ablation"]:
+                        value = self._live_mode(container, refresh=refresh_mode and not self._in_flight())
                     out["ablation"] = None if value is None else value in ("1", "on")
                 if "RADIANCE_CONTROL_VECTOR" in profile["overrides"]:
                     out["control_vector"] = env.get("RADIANCE_CONTROL_VECTOR") == "1"
@@ -362,7 +378,7 @@ class Models:
             modes = {}
             for mode in MODES:
                 recipe, fit = p.recipe(mode), p.fit(m, self.catalog.card_mib, mode)
-                if wave3_issue and p["container_model"].endswith("-wave3"):
+                if wave3_issue and fit["fit"] != "none" and p["container_model"].endswith("-wave3"):
                     fit = {"fit": "none", "reason": wave3_issue}
                 modes[mode] = {
                     "supported": recipe["fit"] != "none", "fit": fit["fit"], "fit_reason": fit["reason"],
@@ -388,7 +404,7 @@ class Models:
                 "speed_tps": modes[default]["speed_tps"], "vision": modes[default]["vision"], "recommended": p.id == best,
                 "advanced": {k: v for k, v in env.items() if k != "MODEL"}, "modes": modes,
             })
-        return {"active": self.active(), "alias": MODEL_ALIAS, "default_mode": default, "models": rows}
+        return {"active": self.active(refresh_mode=True), "alias": MODEL_ALIAS, "default_mode": default, "models": rows}
 
     # ---- Actions ----
 
@@ -441,20 +457,20 @@ class Models:
             raise ApiError("bad_request", f"mode must be {' or '.join(MODES)}")
         overrides = profile.check_overrides(body.get("overrides", {}))
         last = self.store.get("last_start") or {}
-        current = self.container() or {}
+        current = self.container(max_age=0) or {}
         runs = current.get("env") or {}  # the user may have started another server since
         same = all(runs.get(k) == v for k, v in (last.get("env") or {}).items() if k != "MODEL")
         if body.get("restart") and same and last.get("profile_id") == profile.id and last.get("mode") in MODES:
             mode, usual = last["mode"], profile.settings(last["mode"])
             saved = {k: v for k, v in (last.get("env") or {}).items() if k in profile["overrides"] and usual.get(k) != v}
-            # The container environment records launch state. A live switch
-            # can have changed it since, including turning a profile off.
-            if current.get("live") and profile.matches(runs) and "EXL3_ABLATION" not in overrides:
-                if current.get("ablation") not in ("on", "off"):
-                    raise ApiError("busy", "Wait for the server to report its current mode before restarting.")
-                saved["EXL3_ABLATION"] = "1" if current["ablation"] == "on" else "0"
-                saved["EXL3_LIVE_ABLATION"] = "1"
             overrides = {**saved, **overrides}
+        # Preserve an idle switch across recovery and preset changes. A crashed
+        # server cannot answer, so fall back to its last confirmed or launch mode.
+        if (current.get("live") and profile.matches(runs) and (body.get("restart") or current["running"])
+                and "EXL3_ABLATION" not in body.get("overrides", {})):
+            live_mode = self._live_mode(current, refresh=True)
+            enabled = live_mode == "on" if live_mode else runs.get("EXL3_ABLATION") == "1"
+            overrides.update(EXL3_ABLATION="1" if enabled else "0", EXL3_LIVE_ABLATION="1")
         confirmed = confirm_list(body)
         other = self.jobs.active(RUN_JOBS)
         if other:

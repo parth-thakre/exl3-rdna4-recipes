@@ -8,7 +8,7 @@ In the original benchmarks, Meta's DFlash2 assistant drafter and two RDNA4/DFlas
 
 ## Quick start
 
-The launchers below keep complete downloads from December 19 and 24. For new downloads they pin Honkware’s December 25 releases. The older revisions in the published image and legacy host downloader returned HTTP 404 on December 26. Use the current checkout’s launchers for fresh installs.
+The launchers below keep complete downloads from December 19 and 24. For new downloads they pin Honkware’s December 25 releases. The published image’s own downloader still references revisions that returned HTTP 404 on December 26. The host downloader now uses the updated pins. Use the current checkout’s launchers for fresh installs.
 
 ### Container
 

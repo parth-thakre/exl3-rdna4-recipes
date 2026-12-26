@@ -48,10 +48,11 @@ const measured = m => m.speed_tps ? number(m.speed_tps, 0) + ' tok/s' : 'Unmeasu
 
 function ablationControl(m, running, active) {
   const enabled = active?.ablation;
-  if (!m.ablation_profile || m.fit === 'none') return '';
+  if (!m.ablation_profile || (!running && m.fit === 'none')) return '';
   if (m.ablation_profile === 'qwen4-radiance') {
     if (running && active.control_vector) {
-      return `<p>Per-request projection is available. Use <code>qwen4-35b-a3b:edited</code> or send <code>"control_vector": true</code>. The base model stays stock.</p>`;
+      return `<div class="line"><strong>Qwen4 vector loaded</strong>
+        ${mutate('ablation', 'Restart without vector', m.id)}</div><p>Per-request projection is available. Use <code>qwen4-35b-a3b:edited</code> or send <code>"control_vector": true</code>. The base model stays stock.</p>`;
     }
     const label = running ? 'Restart with vector' : m.downloaded ? 'Start with vector' : 'Download & start with vector';
     return `<div class="line"><strong>Qwen4 control vector</strong>
@@ -112,7 +113,7 @@ function row(s, m, featured) {
   const mark = m.id.startsWith('glimmer') ? 'glimmer' : m.id.startsWith('qwen') ? 'qwen'
     : m.id.startsWith('inkling') ? 'inkling' : m.id.startsWith('nemochonk') || m.id.startsWith('breadchonk') ? 'nemo' : 'models';
   const subtitle = (running
-    ? [context(s.active), slotCount(s.active.slots), modes[s.active.mode] || 'Preset unknown', s.active.ablation && 'Ablation on']
+    ? [context(s.active), slotCount(s.active.slots), modes[s.active.mode] || 'Preset unknown', s.active.ablation && 'Ablation on', s.active.control_vector && 'Vector loaded']
     : [context(m), slotCount(m.slots), m.fit !== 'none' && measured(m)]).filter(Boolean).join(' · ');
   const status = running ? '' : [selected && 'Recommended', canUseFullGpu(m) ? 'Full GPU only' : m.fit !== 'good' && fitLabels[m.fit]].filter(Boolean).join(' · ');
   return `<div class="model${running ? ' running' : ''}">

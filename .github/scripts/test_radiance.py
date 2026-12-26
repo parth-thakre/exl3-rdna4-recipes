@@ -28,7 +28,7 @@ CURL = r"""
 case "$*" in
     */metrics*) printf 'radiance:kv_cache_max_tokens{model_name="%s",engine="0"} %s\n' "$EXPECTED" "${CACHE:-524288}" ;;
     */health*) printf '{"status":"ok","models":{"%s":"resident"}}' "${RESIDENT:-$EXPECTED}" ;;
-    */v1/models*) printf '{"data":[{"id":"%s"},{"id":"exl3-local"},{"id":"%s:edited"}]}' "${SERVED:-$EXPECTED}" "$EXPECTED" ;;
+    */v1/models*) printf '{"data":[{"id":"%s"},{"id":"exl3-local"},{"id":"%s:edited"}]}' "${SERVED:-$EXPECTED}" "${VARIANT:-$EXPECTED}" ;;
     *huggingface.co/*)
         while [[ $# -gt 0 && $1 != -o && $1 != --output ]]; do shift; done
         printf %s "${PAYLOAD:-$MODEL}" > "$2" ;;
@@ -99,6 +99,7 @@ class RadianceTest(unittest.TestCase):
             self.assertIn("/models/profile.gguf:ro", calls)
             self.assertIn("/models/profile.json:ro", calls)
         self.assertNotIn("podman rm", self.launch(model="radiance-glimmer", RADIANCE_CONTROL_VECTOR="1", ok=False))
+        self.assertIn(f"podman rm -f {2:064d}", self.launch(RADIANCE_CONTROL_VECTOR="1", VARIANT="other", ok=False))
 
     def test_download_and_cached_launch(self):
         for model in self.files:
@@ -128,7 +129,9 @@ class RadianceTest(unittest.TestCase):
                         self.assertIn("RADIANCE_TOWER_DISK_HOLD_MS=0", calls)
                 else:
                     self.assertRegex(calls, r"podman run -d .*docker\.io/stilldeadcode/radiance@sha256:[0-9a-f]{64}")
-                config = Path(re.search(r"-v (\S+):/radiance.yaml:ro", calls)[1]).read_text()
+                path = Path(re.search(r"-v (\S+):/radiance.yaml:ro", calls)[1])
+                self.assertFalse(path.is_relative_to(self.root / "container"))
+                config = path.read_text()
                 self.assertIn(f"  {self.expected[model]}:\n", config)
                 mount = re.search(r"^    model: (\S+)$", config, re.M)[1]
                 self.assertIn(f"{file}:{mount}:ro", calls)

@@ -23,7 +23,7 @@ See the [stock tests](../notes/measurements.md#radiance-2130-on-glimmer-and-brea
 ## Start a stock recipe
 
 Use Linux with Docker or Podman, a compatible amdgpu driver, **32 GB system RAM** and a local
-SSD, preferably NVMe. Close other GPU applications first. The launcher needs Bash, curl, flock
+SSD, preferably NVMe. We tested the launcher with rootless Podman. Rootful Docker remains unverified. Close other GPU applications first. The launcher needs Bash, curl, flock
 and sha256sum. Breadchonk also uses cmp to check the included license. It pulls the [Radiance 2.13.0 image](https://hub.docker.com/r/stilldeadcode/radiance/tags)
 (about 523 MB compressed) and the selected file. No host ROCm install is needed.
 
@@ -56,7 +56,7 @@ Both IQ4R and IQ3R can load a local Qwen4 control vector. Put a compatible `cont
 MODEL=radiance-iq4r RADIANCE_CONTROL_VECTOR=1 container/run.sh
 ```
 
-In RDNA4 Lab, choose **Start with vector**. Keep using `qwen4-35b-a3b` for stock requests. Select `qwen4-35b-a3b:edited` or send `"control_vector": true` on an individual chat request to project the residuals. No reload is needed between requests. Omit the launch flag to start without loading a vector. Only these two Radiance recipes expose the option. Glimmer's EXL3 edit targets different layers and cannot be loaded here.
+In RDNA4 Lab, choose **Start with vector**. Connected clients can select `exl3-local` for stock or `qwen4-35b-a3b:edited` for projection. Choose **Restart without vector** to unload the profile. Keep using `qwen4-35b-a3b` for stock requests. Select `qwen4-35b-a3b:edited` or send `"control_vector": true` on an individual chat request to project the residuals. No reload is needed between requests. Omit the launch flag to start without loading a vector. Only these two Radiance recipes expose the option. Glimmer's EXL3 edit targets different layers and cannot be loaded here.
 
 ## Wave 3 local build
 
@@ -99,7 +99,7 @@ container/wave3/archive.sh save wave3.oci.tar
 container/wave3/archive.sh load wave3.oci.tar "$SHA256"
 ```
 
-Set `CT=docker` on a Docker host. The importer checks the archive digest, platform, GPU target and patched source tree, and refuses to replace an existing image tag. The archive contains the runtime only. Model files and vectors stay separate. No public image is published by this script.
+The script selects a usable Docker daemon first, then Podman. Set `CT=podman` or `CT=docker` to choose explicitly. The importer checks the archive digest, platform, GPU target and patched source tree, and refuses to replace an existing image tag. The archive contains the runtime only. Model files and vectors stay separate. No public image is published by this script.
 
 We tested export and import with Podman in a separate empty local store on the RX 9070 XT. Both Wave 3 recipes passed the startup cache check and answered a short GPU request with the imported image. The Docker transfer path has not been tested.
 

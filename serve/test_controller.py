@@ -543,7 +543,7 @@ radiance:prefill_tokens_total{model_name="qwen4-35b-a3b",engine="0"} 402
 radiance:decode_tokens_total{model_name="qwen4-35b-a3b",engine="0"} 100
 vllm:request_success_total{model_name="qwen4-35b-a3b",engine="0",finished_reason="stop"} 3
 vllm:request_success_total{model_name="qwen4-35b-a3b",engine="0",finished_reason="length"} 1
-vllm:num_requests_running{model_name="qwen4-35b-a3b",engine="0"} 1
+vllm:num_requests_running{model_name="qwen4-35b-a3b",engine="0"} 2
 radiance:decode_tokens_per_second{model_name="qwen4-35b-a3b",engine="0"} 131.7
 """
         replies = {"/health": health, "/v1/models": {"data": [{**card, "id": "x", "parent": model}, card]},
@@ -555,6 +555,10 @@ radiance:decode_tokens_per_second{model_name="qwen4-35b-a3b",engine="0"} 131.7
         with mock.patch.object(self.state, "fetch_upstream_json", fetch):
             self.assertEqual(self.state.poll_status_once(), "ok")
             self.assertEqual(self.get("/v1/models")["data"][0]["max_model_len"], 262144)
+            self.assertEqual(len(self.get("/v1/models")["data"]), 1)
+            replies["/v1/models"]["data"].append({**card, "state": None, "id": model + ":edited", "parent": model})
+            self.assertEqual([m["id"] for m in self.get("/v1/models")["data"]], ["exl3-local", model + ":edited"])
+            self.assertEqual(self.get("/api/usage/bar")["speed"]["jobs"], 2)
             self.assertEqual(self.state.models.model_card()["served_model"], model)
             self.assertEqual(self.state.usage.counters, (100, 402, 4))
             self.assertEqual(self.get("/api/usage/bar")["speed"]["now_tps"], 131.7)
@@ -605,9 +609,15 @@ radiance:decode_tokens_per_second{model_name="qwen4-35b-a3b",engine="0"} 131.7
         self.installed("glimmer-256k")
         self.start_model("glimmer-256k", mode="desktop", overrides={"EXL3_ABLATION": "1"})
         server = self.state.models.container(max_age=0)
-        server.update(live=True, ablation="off")
-        with mock.patch.object(self.state.models, "container", return_value=server):
+        server.update(live=True)
+        with mock.patch.object(self.state.models, "container", return_value=server), mock.patch.object(
+            self.state.models, "_control", side_effect=["off", None]
+        ) as control:
+            self.get("/api/usage/bar")
+            control.assert_not_called()
+            self.assertFalse(self.get("/api/models")["active"]["ablation"])
             job = self.post("/api/models/glimmer-256k/start", {"restart": True, "confirm": ["replace_running"]})
+            self.assertEqual(control.call_count, 2)
         self.assertEqual(self.wait_job(job["job_id"])["state"], "succeeded")
         self.assertEqual(self.run_env()["EXL3_ABLATION"], "0")
         self.assertEqual(self.run_env()["EXL3_LIVE_ABLATION"], "1")

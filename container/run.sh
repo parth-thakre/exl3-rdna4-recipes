@@ -90,7 +90,11 @@ remove_server() {
     local info id
     if ! info=$("$CT" inspect --type container --format '{{.Id}} {{index .Config.Labels "io.exl3.companion"}} {{json .Config.Entrypoint}}' "$NAME" 2>/dev/null); then
         # The usual first launch. A name conflict at run time will still fail safely.
-        [ "$1" = replace ] || die "couldn't find $NAME to stop with $CT"
+        if [ "$1" = stop ]; then
+            info=$("$CT" ps -aq --filter "name=^$NAME\$") || die "can't reach $CT"
+            [ -z "$info" ] || die "couldn't inspect $NAME"
+            echo "$NAME is not running"
+        fi
         return 0
     fi
     id=${info%% *}
@@ -227,6 +231,21 @@ case ${PINNED:-} in '' | 0 | 1) ;; *) bad "PINNED should be 0 or 1, not $PINNED"
 case ${VISION:-} in '' | 0 | 1) ;; *) bad "VISION should be 0 or 1, not $VISION" ;; esac
 case ${BALANCE:-} in '' | 0 | 1) ;; *) bad "BALANCE should be 0 or 1, not $BALANCE" ;; esac
 case ${NOSWAP:-} in '' | 0 | 1) ;; *) bad "NOSWAP should be 0 or 1, not $NOSWAP" ;; esac
+# The AppImage mount is private to the caller and goes away with the app.
+# Keep the exact files a detached container uses across restarts and upgrades.
+stage_runtime() (
+    set -eu
+    cache=${XDG_CACHE_HOME:-$HOME/.cache}/exl3-rdna4/runtime
+    mkdir -p -m 700 "$cache" || exit 1
+    tmp=$(mktemp -d "$cache/.stage.XXXXXXXX") || exit 1
+    trap 'rm -rf -- "$tmp"' EXIT
+    install -m 0644 -- "$@" "$tmp/" || exit 1
+    key=$(cd "$tmp" && sha256sum -- * | sha256sum) || exit 1
+    dest=$cache/${key%% *}
+    mv -Tn -- "$tmp" "$dest" || exit 1
+    printf '%s\n' "$dest"
+)
+
 model_args=()
 if [ "$MODEL" = qwen4 ]; then
     model_args=(${SPLIT:+-e "SPLIT=$SPLIT"} ${NGRAM_RAM:+-e "NGRAM_RAM=$NGRAM_RAM"} ${PINNED:+-e "PINNED=$PINNED"} ${VISION:+-e "VISION=$VISION"})
@@ -238,7 +257,8 @@ fi
 if $live; then
     source "$ROOT/serve/ablation/prepare.sh"
     prepare_profile "$MODELS" "$MODEL" || die "couldn't prepare the ablation profile"
-    model_args+=(--label io.exl3.live=1 -v "$ROOT/serve/ablation:/opt/rdna4:ro"
+    hooks=$(stage_runtime "$ROOT"/serve/ablation/*.py) || die "cannot stage live ablation files"
+    model_args+=(--label io.exl3.live=1 -v "$hooks:/opt/rdna4:ro"
         -v "$RDNA4_EDIT:/opt/rdna4-edit.safetensors:ro"
         -e PYTHONPATH=/opt/rdna4 -e RDNA4_PROFILE="$RDNA4_PROFILE"
         -e RDNA4_EDIT=/opt/rdna4-edit.safetensors -e RDNA4_CONTROL=/tmp/rdna4.sock)
@@ -310,7 +330,9 @@ DOWNLOAD_NAME=$NAME-download
 download() {
     local args=() cmd=(download "$1")
     if [[ $1 == glimmer || $1 == glimmer35 ]]; then
-        args=(--entrypoint bash -v "$ROOT/container/glimmer.sh:/opt/glimmer.sh:ro"
+        local scripts
+        scripts=$(stage_runtime "$ROOT/container/glimmer.sh") || die "cannot stage the Glimmer downloader"
+        args=(--entrypoint bash -v "$scripts/glimmer.sh:/opt/glimmer.sh:ro"
             -e PATH=/opt/recipe/.venv/bin:/usr/local/bin:/usr/bin:/bin -e "DRAFT=${DRAFT:-}")
         cmd=(/opt/glimmer.sh "$1" /models /models/draft)
     fi
@@ -526,8 +548,10 @@ for _ in $(seq 1 "$polls"); do
             grep -Eq "\"id\"[[:space:]]*:[[:space:]]*\"$want\"" <<<"$cards" ||
                 die "Radiance did not load $want; see: $0 logs"
             if [[ ${RADIANCE_CONTROL_VECTOR:-0} == 1 ]]; then
-                grep -Eq "\"id\"[[:space:]]*:[[:space:]]*\"$want:edited\"" <<<"$cards" ||
+                if ! grep -Eq "\"id\"[[:space:]]*:[[:space:]]*\"$want:edited\"" <<<"$cards"; then
+                    [[ $server_id =~ ^[0-9a-f]{64}$ ]] && "$CT" rm -f "$server_id" >/dev/null
                     die "Radiance did not register $want:edited"
+                fi
             fi
             if [[ $MODEL == *-wave3 ]]; then check_wave3_cache; fi
         else

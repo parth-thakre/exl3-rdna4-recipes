@@ -849,10 +849,12 @@ def radiance_status(model: str, metrics: str) -> Dict[str, Any]:
     for field, name in zip(COUNTERS, ("radiance:decode_tokens_total", "radiance:prefill_tokens_total", "vllm:request_success_total")):
         if name in values:
             out[field] = int(values[name])
-    if values.get("vllm:num_requests_running", 0) > 0:
-        rate = values.get("radiance:decode_tokens_per_second", 0)
-        out["jobs"].append({"stage": "generating" if rate else "prefill", "tokens_per_second": rate or None})
-    if values.get("vllm:num_requests_waiting", 0) > 0:
+    # The rate is already aggregate. Count individual requests without multiplying it.
+    rate = values.get("radiance:decode_tokens_per_second", 0)
+    for i in range(min(1024, int(values.get("vllm:num_requests_running", 0)))):
+        out["jobs"].append({"stage": "generating" if rate else "prefill",
+                            "tokens_per_second": rate if rate and i == 0 else None})
+    for _ in range(min(1024, int(values.get("vllm:num_requests_waiting", 0)))):
         out["jobs"].append({"stage": "queued"})
     capacity = values.get("radiance:kv_cache_max_tokens")
     if capacity and "vllm:kv_cache_usage_perc" in values:
@@ -1338,7 +1340,10 @@ class TelemetryState:
             if card.get("state") == "resident" and not card.get("parent") and card.get("id"):
                 caps = card.get("capabilities") or {}
                 params = {"max_seq_len": card.get("max_model_len"), "use_vision": caps.get("image")}
-                return code, {**card, "backend": "radiance", "parameters": params}, err, ms
+                edited = f"{card['id']}:edited"
+                variant = any(c.get("parent") == card["id"] and c.get("id") == edited for c in cards)
+                return code, {**card, "backend": "radiance", "parameters": params,
+                              "edited_model": edited if variant else None}, err, ms
         return 503, None, "no resident model", ms
 
     def fetch_status(self, auth_headers=None, timeout=3.0):

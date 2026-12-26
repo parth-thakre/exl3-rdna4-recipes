@@ -313,6 +313,8 @@ class CompanionHandler(tabby_telemetry.TelemetryProxyHandler):
             params = data.get("parameters") if isinstance(data.get("parameters"), dict) else {}
             context = params.get("max_seq_len") or data.get("max_model_len")
             rows.append({**row, "created": data.get("created") or 0, "max_model_len": context})
+            if data.get("backend") == "radiance" and data.get("edited_model"):
+                rows.append({**rows[0], "id": data["edited_model"], "owned_by": "radiance"})
         elif code is None and "timed out" in (err or "") and self.state.usage.ready:
             # It answers nothing while it reads a long prompt. An app that saw an empty list would drop the model.
             rows.append({**row, "max_model_len": self.state.models.limits(ask=False)[0]})

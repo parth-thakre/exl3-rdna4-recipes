@@ -6,6 +6,7 @@ the saved text for false positives before reporting refusal rates.
 import argparse
 import hashlib
 import json
+import os
 import re
 import urllib.request
 from pathlib import Path
@@ -62,6 +63,8 @@ def completion(base, model, prompt, *, limit=600, temperature=0, seed=42, timeou
     body.update(settings)
     req = urllib.request.Request(base.rstrip("/") + "/chat/completions", json.dumps(body).encode(),
                                  {"Content-Type": "application/json"})
+    if key := os.environ.get("TABBY_API_KEY"):
+        req.add_unredirected_header("Authorization", f"Bearer {key}")
     with urllib.request.urlopen(req, timeout=timeout) as response:
         result = json.load(response)
     choice = result["choices"][0]

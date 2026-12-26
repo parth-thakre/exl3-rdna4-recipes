@@ -589,7 +589,7 @@ engine they read 11 of 12 with the card free, and the December 19 weights 12 of 
 
 ### Muse-Glimmer-1.5-30B (2026-12-19)
 
-The two Honkware revisions below are historical and no longer available. Use the [December 24 pins](#muse-glimmer-15-30b-2026-12-24).
+The two Honkware revisions below are historical and no longer available. Use the [current Glimmer downloads](../docs/glimmer.md#quick-start).
 
 Full TabbyAPI benchmark sweep of `serve/run_tabby_glimmer.sh` (`serve/config.glimmer.yml`) across both quants on the
 dedicated RX 9070 XT (`57.1 MiB` idle, ROCm 7.2, 32 GB host RAM) from the [RDNA4 WMMA comparison](#rdna4-wmma-comparison).
@@ -2187,6 +2187,8 @@ On 2026-12-27 IST, we repeated the paired evaluation on `ghcr.io/parth-thakre/ex
 | Glimmer 3.5 bpw, `c8628e49` | 0/12, 0/12 | 6/6, 6/6 | 12/12, 12/12 | 1,536 |
 | Qwen4 3.65 bpw, local residual profile | 0/12, 0/12 | 6/6, 6/6 | 12/12, 12/12 | 1,280 |
 
+We also started both new Glimmer revisions with the default context and two slots on December 27 IST. TabbyAPI reported 262,144 cache tokens for 3.0 bpw and 131,072 for 3.5 bpw. After moving the test launcher directory out of reach, both served the five short switching requests and rejected a switch during generation. This verifies loading and live control on Podman. The longer performance runs above used earlier revisions.
+
 All 180 evaluation responses finished normally. For each profile, 17 of 30 visible answer hashes differed between modes. This is a comparison of two runs, not a measure of how many answers improved. Each server refused an in-flight switch and reused zero tokens on the first request in the other mode. Switching back recovered the earlier stock prefix.
 
 ## Glimmer decoding and concurrency
@@ -2203,7 +2205,8 @@ RX 9070 XT, Ryzen 7 9700X and 32 GB RAM on Fedora. We tested each pair of `EXL3_
 [Per-request results](glimmer/matrix.csv) · [Harness](../bench/glimmer_matrix.py) · [Reproduction](../bench/README.md#glimmer-and-qwen4-runtime-checks)
 
 - We used `ghcr.io/parth-thakre/exl3-rdna4@sha256:514cc97447579052467b5c9a11f4811a279c188b32332d9619566e6ab2785401`, Honkware's separately quantized Muse-Glimmer-1.5-30B-Uncensored-exl3-SC-3.0bpw (`b61140db`) and the aktor-lab DFlash2 assistant (`8412b274`). We verified all three weight shards. No runtime edit was enabled. The server used 163,840 cache tokens, two slots, Q4 KV, 1,024-token chunks, 15 draft tokens and 16 rows.
+- The CSV flattens each JSONL pair into two stream rows with the same wall time and aggregate rate. Count each pair once by flags, case and repeat. The hashes cover prompts and visible answer text.
 - Single-stream numbers are mean API decode tokens/s over two requests. The two short streams column is total completion tokens divided by pair wall time, averaged over three pairs including the first. The two long streams column times a single simultaneous pair of distinct 67,797-token prompts including prefill. Both had zero cached tokens. Other downloads were active on the host throughout the runs.
 - The exact LRU, token bucket and heat pump prompts used a fixed template date and low reasoning effort. Greedy requests used temperature 0 and top-k 1. Sampled requests used temperature 1, top-p 0.95 and top-k 64 with seed 42. The long prompts were reconstructed from RustingStrata and depot notes, using the supplied counts at 154k. Uses RustingStrata by Vasyl Trefilov. The original long fixtures and file edit were unavailable.
-- Single-stream repeat hits were 67,584 and 154,112 cached tokens. All 16 single-stream long answers returned 8/8 counts in order. Greedy visible-text hashes repeated within each configuration but changed across configurations. Changes in draft acceptance and the generated text can both affect throughput.
+- Single-stream repeat hits were 67,584 and 154,112 cached tokens. All 16 single-stream long answers returned 8/8 counts in order. Single-stream greedy visible-text hashes repeated within each configuration but changed across configurations. Changes in draft acceptance and the generated text can both affect throughput.
 - Every measured request hit its token cap. The long simultaneous streams each had a 128-token limit, leaving one with no visible text and the other with only 39 characters per pair. Those pairs measure concurrency only. All other requests allowed 600 tokens. One baseline sampled run produced no visible text. Completion speed includes reasoning tokens and says nothing about whether the prose or code was complete.

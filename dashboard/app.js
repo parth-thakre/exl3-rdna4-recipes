@@ -802,7 +802,7 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
         <form class="rig__bar" aria-label="Your rig">
           <div class="rig__groups" id="rig-groups"></div>
           <button type="button" class="link-btn" id="filters-reset">Reset</button>
-        </div>
+        </form>
       </details>
       <div class="wb">
         <div class="wb__detail" id="insp"></div>
@@ -873,10 +873,10 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
   function renderComparison() {
     const rows = [...state.data.comparison, ...state.data.profiles.filter(isRadiance).map(p => ({
       id:p.id, model:p.model, variant:splitName(p.name)[1] + ' · ' + p.context_label,
-      kld:null, decode:p.metrics.code_1x_tps, prefill:p.metrics.cold_prefill_tps
+      kld:null, decode:p.metrics.code_1x_tps, prefill:null
     }))];
     const metric = state.comparison || 'decode';
-    rows.sort((a,b) => metric === 'kld' ? (a.kld ?? Infinity) - (b.kld ?? Infinity) : b[metric] - a[metric]);
+    rows.sort((a,b) => metric === 'kld' ? (a.kld ?? Infinity) - (b.kld ?? Infinity) : (b[metric] ?? -1) - (a[metric] ?? -1));
     const headings = {kld:'KLD', decode:'Decode', prefill:'Prefill'};
     const buttons = Object.entries(headings).map(([key,label]) => {
       const direction = key === 'kld' ? 'ascending' : 'descending';
@@ -891,10 +891,10 @@ export function createTools(host, {demo, standalone, baseURL, openModel}) {
           ? `<button type="button" class="link-btn" data-library="${esc(row.id)}" title="View in Library">${esc(row.model)}</button>`
           : esc(row.model)}<small>${esc(row.variant)}</small></th>
           <td class="num">${row.kld == null ? '—' : fv(row,'kld')}</td>
-          ${['decode','prefill'].map(key => `<td class="num"><span class="rate">
-            <span style="width:${100 * row[key] / Math.max(...rows.map(r => r[key]))}%"></span>${fmt(row[key])}</span></td>`).join('')}</tr>`).join('')}</tbody>
+          ${['decode','prefill'].map(key => row[key] == null ? '<td class="num">—</td>' : `<td class="num"><span class="rate">
+            <span style="width:${100 * row[key] / Math.max(...rows.map(r => r[key] ?? 0))}%"></span>${fmt(row[key])}</span></td>`).join('')}</tr>`).join('')}</tbody>
       </table></div>
-      <p class="note-line">Compare KLD only within the same model and evaluation. Lower is closer to the original weights. A dash means KLD was not measured here. Speeds are from separate runs with different prompt lengths and engine versions.</p>
+      <p class="note-line">Compare KLD only within the same model and evaluation. Lower is closer to the original weights. A dash means no comparable measurement. Radiance decode uses three short Python prompts. Its single cold prefill runs use a different workload and appear only in recipe details.</p>
       <p class="source"><a href="${esc(state.data.meta.repo_url)}/blob/main/docs/companion.md#benchmark-notes" target="_blank" rel="noopener noreferrer">Measurements and model cards ↗</a></p>`;
   }
 

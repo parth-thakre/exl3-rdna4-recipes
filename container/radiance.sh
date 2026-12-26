@@ -122,8 +122,9 @@ prepare_radiance() {
         fi
         # The engine takes one YAML file. Keep the base name stock and expose
         # a second model name for clients that cannot send control_vector.
-        vector_config=$(mktemp) || die "Can't create a temporary Radiance config"
-        trap 'rm -f -- "$vector_config"' EXIT
+        vector_dir=$(mktemp -d) || die "Can't create a temporary Radiance config"
+        vector_config=$vector_dir/radiance.yaml
+        trap 'rm -rf -- "$vector_dir"' EXIT
         sed '/^    preload: true$/a\
     control-vector: "off"\
     control-vector-file: /models/profile.gguf\
@@ -131,7 +132,9 @@ prepare_radiance() {
         grep -q 'control-vector-variant: edited' "$vector_config" || die "Missing vector settings"
         config=$vector_config
     fi
-    model_args+=(-v "$config:/radiance.yaml:ro")
+    local staged
+    staged=$(stage_runtime "$config") || die "cannot stage the Radiance configuration"
+    model_args+=(-v "$staged/${config##*/}:/radiance.yaml:ro")
     if [ "$rad_weights" = radiance-breadchonk ]; then
         model_args+=(-e RADIANCE_CPU_TAIL=0)
     fi

@@ -491,9 +491,8 @@ async function handle(action, id) {
       }
       const vector = s.models.find(m => m.id === id)?.ablation_profile === 'qwen4-radiance';
       const overrides = {};
-      if (action === 'ablation' && vector) overrides.RADIANCE_CONTROL_VECTOR = '1';
+      if (action === 'ablation' && vector) overrides.RADIANCE_CONTROL_VECTOR = current && s.active.control_vector ? '0' : '1';
       else if (action === 'ablation') overrides.EXL3_ABLATION = enabled ? '0' : '1';
-      else if (enabled) overrides.EXL3_ABLATION = '1';
       const restart = action === 'ablation' && current;
       const mode = restart ? s.active.mode || s.mode : s.mode;
       return send(modelPath(id) + '/start', {mode, restart, overrides, confirm:[]});
