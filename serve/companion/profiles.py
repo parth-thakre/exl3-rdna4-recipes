@@ -119,7 +119,14 @@ class Profile:
                         return False
                     continue
                 marker = stamp.read_text(encoding="utf-8", errors="replace")
-                if (f["marker"] and f["marker"] not in marker) or not all((folder / n).is_file() for n in f["needs"]):
+                if "previous_revisions" in f:
+                    repo = f["marker"].split("@")[0]
+                    allowed = {f["marker"], *(f"{repo}@{rev}" for rev in f["previous_revisions"])}
+                    if marker.rstrip("\n") not in allowed:
+                        return False
+                elif f["marker"] and f["marker"] not in marker:
+                    return False
+                if not all((folder / n).is_file() for n in f["needs"]):
                     return False
             except OSError:
                 return False

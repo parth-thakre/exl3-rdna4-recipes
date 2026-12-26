@@ -57,7 +57,7 @@ const jobPath = id => 'jobs/' + segment(id);
 const getApp = id => s.apps.find(app => app.id === id);
 // Which tasks each button has to wait for. An app can install, and a model download, while another model starts or stops.
 const appJobs = ['_app'], modelJobs = ['_model'], runJobs = ['start_model', 'stop_model'];
-const waits = {start:runJobs, restart:runJobs, stop:runJobs, download:modelJobs, folder:modelJobs, configure:appJobs, connect:appJobs, chat:appJobs, saved:appJobs};
+const waits = {ablation:modelJobs, start:runJobs, restart:runJobs, stop:runJobs, download:modelJobs, folder:modelJobs, configure:appJobs, connect:appJobs, chat:appJobs, saved:appJobs};
 const hasActiveJob = (kinds = ['']) => [...s.jobs.values()].some(j => !finished(j) && (!j.kind || kinds.some(k => j.kind.endsWith(k))));
 const canWrite = () => s.writable && !s.offline;
 const media = matchMedia('(prefers-color-scheme: dark)');
@@ -482,7 +482,16 @@ async function handle(action, id) {
         document.getElementById(toggle.getAttribute('aria-controls')).inert = !expanded;
       }
       break;
-    case 'start': return send(modelPath(id) + '/start', {mode:s.mode, overrides:{}, confirm:[]});
+    case 'ablation':
+    case 'start': {
+      const current = s.active?.id === id && s.active.state === 'ready';
+      const enabled = current && s.active.ablation;
+      const overrides = action === 'ablation' ? {EXL3_ABLATION:enabled ? '0' : '1'}
+        : enabled ? {EXL3_ABLATION:'1'} : {};
+      const restart = action === 'ablation' && current;
+      const mode = restart ? s.active.mode || s.mode : s.mode;
+      return send(modelPath(id) + '/start', {mode, restart, overrides, confirm:[]});
+    }
     case 'restart': return send(modelPath(id) + '/start', {restart:true, mode:s.active.mode || s.mode, confirm:[]});
     case 'download': return send(modelPath(id) + '/download');
     case 'stop': return send('models/stop', {confirm:[]});

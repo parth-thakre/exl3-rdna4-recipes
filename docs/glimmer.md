@@ -1,6 +1,6 @@
 # Muse-Glimmer-1.5-30B on 16 GB VRAM
 
-[Quick start](#quick-start) · [Full GPU or headroom](#full-gpu-or-headroom) · [3.0 vs 3.5 bpw](#30-vs-35-bpw) · [Benchmarks](#benchmarks) · [Why 4.82×](#why-the-rdna4-patches-give-482) · [Sharing the GPU](#sharing-the-gpu) · [Credits](#credits)
+[Quick start](#quick-start) · [Runtime ablation](#runtime-ablation) · [Full GPU or headroom](#full-gpu-or-headroom) · [3.0 vs 3.5 bpw](#30-vs-35-bpw) · [Benchmarks](#benchmarks) · [Why 4.82×](#why-the-rdna4-patches-give-482) · [Sharing the GPU](#sharing-the-gpu) · [Credits](#credits)
 
 **Muse-Glimmer-1.5-30B** is a dense 30B multimodal reasoning model from Meta Superintelligence Labs built for coding and agentic tool use. Its hybrid 52-layer attention layout (39 sliding-window layers at 2,048 tokens + 13 global layers, 2 KV heads) keeps KV cache small enough to fit **256k context at 3.0 bpw** or **128k at 3.5 bpw** entirely inside a single 16 GB RX 9070 XT. Only the vision encoder lives in system RAM, so **16 GB of host RAM** is enough.
 
@@ -8,7 +8,7 @@ In the original benchmarks, Meta's DFlash2 assistant drafter and two RDNA4/DFlas
 
 ## Quick start
 
-Honkware replaced both quants on December 24, 2026. The 3.0 bpw model still has a 6-bit output head. The 3.5 bpw head changed from 6 to 8 bits. Both use a 6-bit vision tower. After updating the recipe, the container launcher downloads the replacement weights on the next launch. For a host install, rerun the download command below. The drafter is unchanged.
+The launchers below keep complete downloads from December 19 and 24. For new downloads they pin Honkware’s December 25 releases. The older revisions in the published image and legacy host downloader returned HTTP 404 on December 26. Use the current checkout’s launchers for fresh installs.
 
 ### Container
 
@@ -30,12 +30,34 @@ After running the [host build steps](setup.md#host-install), download a quant an
 
 | Preset | Download | Launch |
 |:---|:---|:---|
-| **3.0 bpw · 256k** (default) | `setup/download_models.sh glimmer` (`16.3 GB`) | `serve/run_tabby_glimmer.sh` |
-| **3.5 bpw · 128k** | `setup/download_models.sh glimmer35` (`18.2 GB`) | `QUANT=3.5 EXL3_INT8_SLICE_N=2048 serve/run_tabby_glimmer.sh` |
+| **3.0 bpw · 256k** (default) | `serve/glimmer.sh download` (`16.3 GB`) | `serve/glimmer.sh` |
+| **3.5 bpw · 128k** | `QUANT=3.5 serve/glimmer.sh download` (`18.2 GB`) | `QUANT=3.5 EXL3_INT8_SLICE_N=2048 serve/glimmer.sh` |
 
 Stop any running TabbyAPI instance with `serve/stop_tabby.sh` first. Query the [OpenAI-compatible endpoint](setup.md#calling-the-api) with `"model": "Muse-Glimmer-1.5-30B-EXL3-3.0bpw"` (or `-3.5bpw`) and `"reasoning_effort"` set to `low`, `medium`, `high`, or `xhigh`.
 
 On Windows 11, `3.0 bpw` also runs under WSL2 (`128k`, DFlash2, `103–115 tok/s` on the original weights) via `MODEL=glimmer setup/setup_wsl2.sh` and `MODEL=glimmer serve/run_wsl2.sh` — see [docs/wsl2.md](wsl2.md).
+
+## Runtime ablation
+
+In **RDNA4 Lab → Library**, expand either EXL3 Glimmer recipe and choose **Start with ablation**. For a running model choose **Restart with ablation** or **Restart in stock mode**. The restart discards the old prompt cache. All clients of that server use the selected mode.
+
+```bash
+# Container, either quant
+MODEL=glimmer EXL3_ABLATION=1 container/run.sh
+MODEL=glimmer35 EXL3_ABLATION=1 container/run.sh
+
+# Native host, after downloading the model
+EXL3_ABLATION=1 serve/glimmer.sh
+QUANT=3.5 EXL3_INT8_SLICE_N=2048 EXL3_ABLATION=1 serve/glimmer.sh
+```
+
+Run one command at a time. To return to stock, launch with `EXL3_ABLATION=0` or omit it. Stop a native server first with `serve/stop_tabby.sh`. Use the wrappers above because the image alone and the lower-level host runner do not install the hook.
+
+The first enabled launch downloads [OpenUncensored’s Glimmer edit](https://huggingface.co/OpenUncensored/Muse-Glimmer-1.5-30B-Uncensored/blob/efcdce88c6f18667ce7e03fc3b03a910c06586ef/abliteration_edit.safetensors) into `ablation/` under the models directory and checks its SHA-256. Both quants share this 7 MB file. If verification fails, move the damaged file aside and retry. The log should show `Glimmer ablation enabled on 52 text layers`.
+
+The edit aims to reduce refusals. It projects each attention and MLP output before post-normalization, leaving the base weights, vision encoder and DFlash2 drafter unchanged. These vectors belong to Muse-Glimmer 1.5 30B. Other model families require their own edits, and the Radiance backend does not use this EXL3 hook. Applying the edit after quantization can yield different results from quantizing an already edited checkpoint.
+
+RX 9070 XT verification used the original 3.0 and 3.5 bpw weights with ExLlamaV3 1.7.6. Each quant reproduced its stock response hashes after an enabled run and restart. Both returned all eight codes in order in cold and cached 4,096-token tests. These checks cover switching and recall. They do not measure refusal rates or verify parity with the separate Uncensored quant.
 
 ## Full GPU or headroom
 
@@ -43,10 +65,10 @@ Both Linux recipes keep DFlash2, vision and two slots sharing the Q4 cache. Choo
 
 | Quant | Recipe | Container | Host |
 |:---|:---|:---|:---|
-| 3.0 bpw | Full GPU | `MODEL=glimmer CTX=full container/run.sh` | `CTX=320k serve/run_tabby_glimmer.sh` |
-| 3.0 bpw | Headroom | `MODEL=glimmer CTX=headroom container/run.sh` | `CTX=192k serve/run_tabby_glimmer.sh` |
-| 3.5 bpw | Full GPU | `MODEL=glimmer35 CTX=full container/run.sh` | `QUANT=3.5 CTX=256k EXL3_INT8_SLICE_N=2048 serve/run_tabby_glimmer.sh` |
-| 3.5 bpw | Headroom | `MODEL=glimmer35 CTX=headroom container/run.sh` | `QUANT=3.5 CTX=96k EXL3_INT8_SLICE_N=2048 serve/run_tabby_glimmer.sh` |
+| 3.0 bpw | Full GPU | `MODEL=glimmer CTX=full container/run.sh` | `CTX=320k serve/glimmer.sh` |
+| 3.0 bpw | Headroom | `MODEL=glimmer CTX=headroom container/run.sh` | `CTX=192k serve/glimmer.sh` |
+| 3.5 bpw | Full GPU | `MODEL=glimmer35 CTX=full container/run.sh` | `QUANT=3.5 CTX=256k EXL3_INT8_SLICE_N=2048 serve/glimmer.sh` |
+| 3.5 bpw | Headroom | `MODEL=glimmer35 CTX=headroom container/run.sh` | `QUANT=3.5 CTX=96k EXL3_INT8_SLICE_N=2048 serve/glimmer.sh` |
 
 For 3.5 bpw, `container/run.sh` sets `EXL3_INT8_SLICE_N=2048` unless you override it. This splits reconstruction into smaller pieces. With the original buffer size, a 120k prompt after code and image requests failed on a 256 MiB allocation. Scope the override to the 3.5 bpw command. With it set on 3.0 bpw, 288k and 320k failed to load.
 
@@ -64,7 +86,7 @@ Rootless Podman, ExLlamaV3 1.7.5, 32 GB host RAM, 16,304 MiB VRAM (57 MiB idle).
 
 ## 3.0 vs 3.5 bpw
 
-The **3.0 bpw** default doubles the context window (256k vs 128k). **3.5 bpw** has lower mean KL divergence on [Honkware’s wiki2 evaluation](https://huggingface.co/Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw/blob/60b5857589f3b9b815dc2023ad496fcc088e0741/README.md). The download sizes and wiki2 scores below are for the new weights. The original [benchmark runs](../notes/measurements.md#muse-glimmer-15-30b-2026-12-19) used the earlier weights for both presets.
+The **3.0 bpw** default doubles the context window (256k vs 128k). **3.5 bpw** has lower mean KL divergence on [Honkware’s wiki2 evaluation](https://huggingface.co/Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw). The download sizes and wiki2 scores below are from the December 24 release. The original [benchmark runs](../notes/measurements.md#muse-glimmer-15-30b-2026-12-19) used the earlier weights for both presets.
 
 | Metric | 3.0 bpw (default) | 3.5 bpw |
 |:---|---:|---:|
@@ -81,7 +103,7 @@ For more than 256k tokens, use the 3.0 bpw full GPU recipe. For higher precision
 
 ### Launcher environment variables
 
-`serve/run_tabby_glimmer.sh` overlays [serve/config.glimmer.yml](../serve/config.glimmer.yml) onto `tabbyAPI/config.yml` (extra CLI flags are rejected because TabbyAPI ignores them alongside `--config`):
+`serve/glimmer.sh` overlays [serve/config.glimmer.yml](../serve/config.glimmer.yml) onto `tabbyAPI/config.yml` (extra CLI flags are rejected because TabbyAPI ignores them alongside `--config`):
 
 | Variable | Behavior |
 |:---|:---|
@@ -182,7 +204,7 @@ Note that `VISION=0` saves host RAM rather than VRAM because the vision encoder 
 ## Credits
 
 - **Muse-Glimmer-1.5-30B** & assistant DFlash2 drafter: Meta Superintelligence Labs ([meta-models/Muse-Glimmer-1.5-30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B), Apache-2.0).
-- **EXL3 main quants:** [Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw](https://huggingface.co/Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw) (`4302471`) & [Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw](https://huggingface.co/Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw) (`60b5857`, Apache-2.0).
+- **EXL3 main quants:** [Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw](https://huggingface.co/Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw) (`2600ac8`) & [Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw](https://huggingface.co/Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw) (`c8628e4`, Apache-2.0).
 - **EXL3 DFlash2 drafter quant:** [aktor-lab/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed](https://huggingface.co/aktor-lab/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed) (`8412b27`, Apache-2.0).
 - **Inference stack:** [ExLlamaV3](https://github.com/turboderp-org/exllamav3) (MIT), [TabbyAPI](https://github.com/theroyallab/tabbyAPI) (AGPL-3.0), [DFlash2](https://inco.ai/blog/dflash2/) by z-lab and inco.ai.
 

@@ -19,6 +19,7 @@
 #                                     MODEL=glimmer30); MODEL=glimmer35 for 3.5 bpw (~18.2 GB, 128k, higher precision)
 #   MODEL=glimmer CTX=full container/run.sh      dedicated GPU (320k, or 256k with MODEL=glimmer35)
 #   MODEL=glimmer CTX=headroom container/run.sh  leave VRAM free (192k, or 96k with MODEL=glimmer35)
+#   MODEL=glimmer EXL3_ABLATION=1 container/run.sh  apply the shared 7 MB edit (also glimmer35)
 #   container/run.sh download         only download the image and the selected model; nothing is started or replaced
 #   container/run.sh logs             follow the server log
 #   container/run.sh stop
@@ -111,6 +112,12 @@ esac
 # Every setting is checked here, before anything is pulled, downloaded or replaced: a typo must never take down a
 # server that is already running
 bad() { echo "run.sh: $*" >&2; exit 2; }
+case ${EXL3_ABLATION:-0} in
+    0) ;;
+    1) [[ $MODEL == glimmer || $MODEL == glimmer35 ]] ||
+        bad "EXL3_ABLATION=1 requires MODEL=glimmer or glimmer35" ;;
+    *) bad "EXL3_ABLATION should be 0 or 1" ;;
+esac
 [[ $PORT =~ ^[1-9][0-9]{0,4}$ && $PORT -le 65535 ]] || bad "PORT must be a number from 1 to 65535"
 if $radiance; then
     for v in CTX BATCH VISION DRAFT SPLIT CHUNK BALANCE NGRAM_RAM PINNED QUANT IMAGE; do
@@ -209,6 +216,13 @@ elif [ "$MODEL" = nemochonk ]; then
     model_args=(${SPLIT:+-e "SPLIT=$SPLIT"} ${CHUNK:+-e "CHUNK=$CHUNK"} ${PINNED:+-e "PINNED=$PINNED"} ${VISION:+-e "VISION=$VISION"} ${BALANCE:+-e "BALANCE=$BALANCE"} ${NOSWAP:+-e "NOSWAP=$NOSWAP"})
 elif [ "$MODEL" = glimmer ] || [ "$MODEL" = glimmer35 ]; then
     model_args=(${VISION:+-e "VISION=$VISION"})
+    if [ "${EXL3_ABLATION:-0}" = 1 ]; then
+        source "$ROOT/serve/ablation/prepare.sh"
+        edit=$(prepare_glimmer_edit "$MODELS") || die "couldn't prepare the Glimmer ablation edit"
+        model_args+=(-v "$ROOT/serve/ablation:/opt/glimmer-ablation:ro"
+            -v "$edit:/opt/glimmer-edit.safetensors:ro"
+            -e PYTHONPATH=/opt/glimmer-ablation -e GLIMMER_EDIT=/opt/glimmer-edit.safetensors)
+    fi
 fi
 render=
 if $serving; then
@@ -275,12 +289,18 @@ mkdir -p "$MODELS" || die "can't create $MODELS"
 # write the same files. COMPANION_JOB is EXL3 Companion's task ID: by that label it finds, and stops, only its own.
 DOWNLOAD_NAME=$NAME-download
 download() {
+    local args=() cmd=(download "$1")
+    if [[ $1 == glimmer || $1 == glimmer35 ]]; then
+        args=(--entrypoint bash -v "$ROOT/container/glimmer.sh:/opt/glimmer.sh:ro"
+            -e PATH=/opt/recipe/.venv/bin:/usr/local/bin:/usr/bin:/bin -e "DRAFT=${DRAFT:-}")
+        cmd=(/opt/glimmer.sh "$1" /models /models/draft)
+    fi
     if "$CT" ps -q -f name="^$DOWNLOAD_NAME\$" | grep -q .; then
         die "a download is already running; wait for it, or stop it with: $CT stop $DOWNLOAD_NAME"
     fi
     "$CT" rm -f "$DOWNLOAD_NAME" >/dev/null 2>&1 || true
     "$CT" run --rm --name "$DOWNLOAD_NAME" --label io.exl3.companion=1 \
-        ${COMPANION_JOB:+--label "io.exl3.companion.job=$COMPANION_JOB"} "${user_args[@]}" -v "$MODELS:/models" "$IMAGE" download "$1"
+        ${COMPANION_JOB:+--label "io.exl3.companion.job=$COMPANION_JOB"} "${user_args[@]}" -v "$MODELS:/models" "${args[@]}" "$IMAGE" "${cmd[@]}"
 }
 # The draft lives in draft/ (so the API lists only the main model); move one downloaded before that
 if ! $radiance && [ -d "$MODELS/Qwen3.8-27B-DFlash2-EXL3-3.0bpw" ] && [ ! -e "$MODELS/draft/Qwen3.8-27B-DFlash2-EXL3-3.0bpw" ]; then
@@ -392,39 +412,17 @@ elif [ "$MODEL" = qwen4 ]; then
         download "$dl_target" || die "the model download failed (rerun to resume)"
     fi
 elif [ "$MODEL" = glimmer ] || [ "$MODEL" = glimmer35 ]; then
-    # The marker names the revision setup/download_models.sh pins; another (or none) downloads again, and the weights'
-    # config.json must be there too. The drafter likewise (its pinned revision and config.json), unless DRAFT=none.
-    if [ "$MODEL" = glimmer35 ]; then
-        gl=$MODELS/Muse-Glimmer-1.5-30B-EXL3-3.5bpw gl_rev=Honkware/Muse-Glimmer-1.5-30B-exl3-3.5bpw@60b5857589f3b9b815dc2023ad496fcc088e0741
-        dl_target=glimmer35 dl_size=18.2 main_size=16.5 gl_bpw=3.5
-    else
-        gl=$MODELS/Muse-Glimmer-1.5-30B-EXL3-3.0bpw gl_rev=Honkware/Muse-Glimmer-1.5-30B-exl3-3.0bpw@43024710a25b9aafbe4f226686bf0855ae89421f
-        dl_target=glimmer dl_size=16.3 main_size=14.6 gl_bpw=3.0
-    fi
-    gld=$MODELS/draft/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed
-    need_gld=true; [ "${DRAFT:-}" = none ] && need_gld=false
-    required_rev=
-    if ! grep -qF "$gl_rev" "$gl/.download-complete" 2>/dev/null || [ ! -f "$gl/config.json" ] ||
-       { $need_gld && { ! grep -qF aktor-lab/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed@8412b274ab5db8d7e8ef2603a87ad240fed26adb "$gld/.download-complete" 2>/dev/null ||
-                         [ ! -f "$gld/config.json" ]; }; }; then
-        required_rev=${gl_rev#*@}
-    fi
-    # A cached tag can support Glimmer but still download a deleted revision. Check the pin
-    # only if we need a download, so a local image can still serve already verified weights.
+    source "$ROOT/container/glimmer.sh"
+    glimmer_paths "$MODEL" "$MODELS" "$MODELS/draft"
     require_image_feature \
         "the local image predates the required Muse-Glimmer-1.5 recipe" \
         "$IMAGE lacks the required Muse-Glimmer-1.5 recipe; set IMAGE to a newer build" \
         '[ -f "$1" ] && [ -f "$2" ] &&
-            grep -q "^  draft_model_name: Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed$" "$1" &&
-            { [ -z "$3" ] || grep -qF "$3" /opt/recipe/setup/download_models.sh; }' \
-        has_glimmer /opt/recipe/container/config.glimmer.yml /opt/recipe/serve/run_tabby_glimmer.sh "$required_rev"
-    if [ -n "$required_rev" ]; then
-        dl_desc="Muse-Glimmer-1.5-30B $gl_bpw bpw and its drafter"
-        if ! $need_gld; then
-            dl_target=$dl_target-main dl_size=$main_size dl_desc="Muse-Glimmer-1.5-30B $gl_bpw bpw"
-        fi
-        echo "downloading $dl_desc into $MODELS (about ${dl_size} GB)"
-        download "$dl_target" || die "the model download failed (rerun to resume)"
+            grep -q "^  draft_model_name: Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed$" "$1"' \
+        has_glimmer /opt/recipe/container/config.glimmer.yml /opt/recipe/serve/run_tabby_glimmer.sh
+    if ! glimmer_main_ready || ! glimmer_draft_ready; then
+        echo "downloading missing files for $gl_name into $MODELS"
+        download "$MODEL" || die "the model download failed (rerun to resume)"
     fi
 elif [ "$MODEL" = nemochonk ]; then
     require_image_feature \
@@ -513,6 +511,11 @@ for _ in $(seq 1 "$polls"); do
             # The model TabbyAPI actually loaded, so a mismatched image or config can't pass as the one asked for
             loaded=$(curl -sf -m 5 "http://127.0.0.1:$PORT/v1/model" | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
             [ "$loaded" = "$want" ] || die "the server loaded '${loaded:-nothing}', not $want; see: $0 logs"
+            if [ "${EXL3_ABLATION:-0}" = 1 ] &&
+               ! "$CT" logs "$server_id" 2>&1 | grep -F 'Glimmer ablation enabled on 52 text layers' >/dev/null; then
+                "$CT" stop "$server_id" >/dev/null || true
+                die "couldn't verify Glimmer ablation in the server log"
+            fi
         fi
         echo "ready: $want on http://127.0.0.1:$PORT/v1 (OpenAI-compatible, no API key; local only)"
         exit 0

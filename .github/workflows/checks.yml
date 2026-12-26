@@ -30,6 +30,7 @@ jobs:
         run: |
           python3 .github/scripts/test_radiance.py
           python3 serve/test_controller.py
+          python3 serve/test_ablation.py
           python3 serve/test_apps.py
           python3 packaging/test_packaging.py
       - name: Tray icon

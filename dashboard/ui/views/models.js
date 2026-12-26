@@ -46,7 +46,16 @@ const fitLabels = {good:'Good fit', tight:'Tight fit', none:'Blocked'};
 const slotCount = n => n ? n + (n === 1 ? ' slot' : ' slots') : '';
 const measured = m => m.speed_tps ? number(m.speed_tps, 0) + ' tok/s' : 'Unmeasured';
 
-function recipeDetails(m, selected) {
+function ablationControl(m, running, enabled) {
+  if (!m.overrides?.EXL3_ABLATION || m.fit === 'none' || (running && enabled == null)) return '';
+  const label = running ? (enabled ? 'Restart in stock mode' : 'Restart with ablation') : m.downloaded ? 'Start with ablation' : 'Download & start with ablation';
+  const hint = enabled ? 'Ablation is active. Restart to turn it off.' :
+    'Optional 7 MB edit from OpenUncensored. Both quants share the file. The weights stay unchanged.';
+  return `<div class="line"><strong>Runtime ablation</strong>
+    ${mutate('ablation', label, m.id)}</div><p>${hint}</p>`;
+}
+
+function recipeDetails(m, selected, running, enabled) {
   // These are launch presets. A running model may have been started with custom settings.
   const columns = Object.entries(modes).filter(([key]) => m.modes?.[key]);
   const cells = value => columns.map(([key]) => {
@@ -77,6 +86,7 @@ function recipeDetails(m, selected) {
         ${specs.map(([label,value]) => `<tr><th scope="row">${label}</th>${cells(value)}</tr>`).join('')}</tbody>
     </table>
     <p>${modes[selected]} · ${fitLabels[m.fit]} — ${esc(m.fit_reason || m.note)}</p>
+    ${ablationControl(m, running, enabled)}
   </div>`;
 }
 
@@ -86,7 +96,7 @@ function row(s, m, featured) {
   const mark = m.id.startsWith('glimmer') ? 'glimmer' : m.id.startsWith('qwen') ? 'qwen'
     : m.id.startsWith('inkling') ? 'inkling' : m.id.startsWith('nemochonk') || m.id.startsWith('breadchonk') ? 'nemo' : 'models';
   const subtitle = (running
-    ? [context(s.active), slotCount(s.active.slots), modes[s.active.mode] || 'Preset unknown']
+    ? [context(s.active), slotCount(s.active.slots), modes[s.active.mode] || 'Preset unknown', s.active.ablation && 'Ablation on']
     : [context(m), slotCount(m.slots), m.fit !== 'none' && measured(m)]).filter(Boolean).join(' · ');
   const status = running ? '' : [selected && 'Recommended', canUseFullGpu(m) ? 'Full GPU only' : m.fit !== 'good' && fitLabels[m.fit]].filter(Boolean).join(' · ');
   return `<div class="model${running ? ' running' : ''}">
@@ -100,7 +110,7 @@ function row(s, m, featured) {
           <span class="spec">${esc(subtitle)}</span>
         </span>
       </summary>
-      ${recipeDetails(m, s.mode)}
+      ${recipeDetails(m, s.mode, running, running && s.active.ablation)}
     </details>
     <div class="actions" role="group" aria-label="${esc(modelName(m))}">${!m.downloaded && !running ? `<span class="size">${esc(size(m))}</span>` : ''}
       ${running ? mutate('stop','Stop','','inline-stop') : ''}${action(s, m, selected)}</div>

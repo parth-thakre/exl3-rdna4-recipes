@@ -201,6 +201,8 @@ class Models:
             container = self.container()
             if profile and container and container["running"]:
                 env = container["env"]
+                if "EXL3_ABLATION" in profile["overrides"]:
+                    out["ablation"] = env.get("EXL3_ABLATION") == "1"
                 if not context:
                     context = profile.expected(mode or FULL_GPU, {**env, "CTX": env.get("CTX", "").lower()})["context"]
                 if not slots:
@@ -404,7 +406,8 @@ class Models:
         same = all(runs.get(k) == v for k, v in (last.get("env") or {}).items() if k != "MODEL")
         if body.get("restart") and same and last.get("profile_id") == profile.id and last.get("mode") in MODES:
             mode, usual = last["mode"], profile.settings(last["mode"])
-            overrides = {k: v for k, v in (last.get("env") or {}).items() if k in profile["overrides"] and usual.get(k) != v}
+            saved = {k: v for k, v in (last.get("env") or {}).items() if k in profile["overrides"] and usual.get(k) != v}
+            overrides = {**saved, **overrides}
         confirmed = confirm_list(body)
         other = self.jobs.active(RUN_JOBS)
         if other:
@@ -422,7 +425,8 @@ class Models:
         fit = profile.fit(m, self.catalog.card_mib, mode)
         # With settings of their own, users may know better than the table. A card that can't run it is still a no, and so is
         # a mode that the profile doesn't have.
-        if fit["fit"] == "none" and (not overrides or not m["gpu_ok"] or profile.recipe(mode)["fit"] == "none"):
+        changes_fit = overrides.keys() - {"EXL3_ABLATION"}
+        if fit["fit"] == "none" and (not changes_fit or not m["gpu_ok"] or profile.recipe(mode)["fit"] == "none"):
             raise ApiError("conflict", f"{profile.name} won't fit: {fit['reason']}")
         env = profile.settings(mode, overrides)
         to_download = self._require_space(profile, env)

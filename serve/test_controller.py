@@ -153,7 +153,7 @@ class DetectAndRecommendTest(TempCase):
 
 
 class ProfilesTest(unittest.TestCase):
-    RUN_SH = (REPO / "container/run.sh").read_text(encoding="utf-8")
+    RUN_SH = "\n".join((REPO / "container" / name).read_text(encoding="utf-8") for name in ("run.sh", "glimmer.sh"))
 
     def test_match_the_launcher(self) -> None:
         ids = ["qwen4-256k", "qwen4-1m", "glimmer-256k", "glimmer-128k", "qwen38-96k", "inkling-128k", "nemochonk-256k"]
@@ -200,6 +200,33 @@ class ProfilesTest(unittest.TestCase):
         self.assertIsNone(nemo.mode_of({"MODEL": "nemochonk"}))
         self.assertEqual(nemo.mode_of({"MODEL": "nemochonk", "SPLIT": "368", "CHUNK": "8192"}), "full_gpu")
         self.assertEqual(nemo.mode_of({"MODEL": "nemochonk", "SPLIT": "400", "CHUNK": "8192"}), "desktop")
+
+    def test_glimmer_ablation_and_revisions(self) -> None:
+        for profile in CATALOG.profiles:
+            if profile.id not in ("glimmer-256k", "glimmer-128k"):
+                with self.assertRaises(ApiError):
+                    profile.check_overrides({"EXL3_ABLATION": "1"})
+                continue
+            for switch in ("0", "1"):
+                flag = {"EXL3_ABLATION": switch}
+                self.assertEqual(profile.check_overrides(flag), flag)
+                self.assertNotIn("EXL3_ABLATION", profile.settings("desktop"))
+            for value in ("yes", "2", True, 123):
+                with self.assertRaises(ApiError):
+                    profile.check_overrides({"EXL3_ABLATION": value})
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                item = profile["files"][0]
+                folder = root / item["dir"]
+                write(folder / "config.json", "{}")
+                repo, current = item["marker"].split("@")
+                for revision in [current, *item["previous_revisions"]]:
+                    self.assertIn(revision, self.RUN_SH)
+                    stamp = write(folder / ".download-complete", f"{repo}@{revision}\n")
+                    self.assertTrue(profile.downloaded(root, {"DRAFT": "none"}))
+                    self.assertFalse(profile.downloaded(root))
+                    stamp.write_text(f"different-repo@{revision}\n")
+                    self.assertFalse(profile.downloaded(root, {"DRAFT": "none"}))
 
     def test_overrides_are_an_allowlist(self) -> None:
         p = CATALOG.require("qwen4-256k")
@@ -287,7 +314,7 @@ here=$(cat "$(dirname "$0")/bin"); env > "$here/env"
 [ "$MODEL" = qwen38 ] && MODEL=qwen
 cat > "$here/container.json" <<END
 [{"Id": "c$RANDOM$RANDOM$RANDOM", "State": {"Running": true, "ExitCode": 0, "StartedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"},
-  "Config": {"Labels": {"io.exl3.companion": "1"}, "Env": ["MODEL=$MODEL", "CTX=$CTX", "SPLIT=$SPLIT"]}}]
+  "Config": {"Labels": {"io.exl3.companion": "1"}, "Env": ["MODEL=$MODEL", "CTX=$CTX", "SPLIT=$SPLIT", "EXL3_ABLATION=$EXL3_ABLATION"]}}]
 END
 echo "starting exl3-rdna4 ($CT, $MODEL, ${CTX:-default} context)"
 echo "ready: $MODEL on http://127.0.0.1:$PORT/v1 (OpenAI-compatible, no API key; local only)"
@@ -542,6 +569,14 @@ radiance:decode_tokens_per_second{model_name="qwen4-35b-a3b",engine="0"} 131.7
             self.assertEqual(self.state.poll_status_once(), "ok")
             self.assertFalse(self.state.radiance)
             self.assertEqual(self.state.usage.model, "tabby-model")
+
+    def test_glimmer_restart_toggles_ablation(self) -> None:
+        self.installed("glimmer-256k")
+        self.start_model("glimmer-256k", mode="desktop", overrides={"EXL3_ABLATION": "1", "CTX": "64k"})
+        self.assertTrue(self.get("/api/models")["active"]["ablation"])
+        self.start_model("glimmer-256k", restart=True, overrides={"EXL3_ABLATION": "0"}, confirm=["replace_running"])
+        self.assertFalse(self.get("/api/models")["active"]["ablation"])
+        self.assertEqual(self.run_env()["CTX"], "64k")
 
     def test_start_switch_stop_usage_bar_and_proxy(self) -> None:
         self.installed("qwen4-256k", "qwen38-96k")
